@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.ScreenRotation
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.ZoomOutMap
 import androidx.compose.material3.HorizontalDivider
@@ -48,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -61,8 +63,8 @@ import kotlin.math.roundToInt
 
 /**
  * 毛玻璃控制中心抽屉容器与高频工具头栏（`ControlCenterSheet`，对标网易 UU 远程手机端）：
- * - 横屏形态：从悬浮球所在侧（左或右）滑出 `336.dp` 宽圆角毛玻璃抽屉；
- * - 竖屏形态：从屏幕底部滑出半模态面板（最高 `84%` 屏高）；
+ * - 头部主机名、链路指标与「退出远控」置顶固定，下方主体配置区独立垂直滚动并预留充足底部安全内距，消除边缘半截文字裁切；
+ * - 新增可选 **UU 虚拟鼠标左右键/拖拽锁/滚轮快捷悬浮小胶囊** 开关；
  * - 全部交互项严格满足 `>= 48.dp × 48.dp` 最小触控热区，零硬编码色值，零无效假开关。
  */
 @Composable
@@ -74,16 +76,19 @@ fun ControlCenterSheet(
     deviceMaxRefreshHz: Float,
     isCanvasZoomed: Boolean,
     showTelemetryPill: Boolean,
+    showVirtualMousePad: Boolean,
     uiState: RemoteSessionUiState,
     controller: RemoteSessionController,
     onDismiss: () -> Unit,
     onOpenVirtualKeyboard: () -> Unit,
     onResetCanvasZoom: () -> Unit,
     onToggleTelemetryPill: (Boolean) -> Unit,
+    onToggleVirtualMousePad: (Boolean) -> Unit,
     onOpenFileTransfer: () -> Unit,
     onOpenTerminal: () -> Unit,
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenPortForward: (() -> Unit)? = null,
 ) {
     val colors = NnDeskTheme.colors
     val shapes = NnDeskTheme.shapes
@@ -140,6 +145,7 @@ fun ControlCenterSheet(
             val sizeModifier = if (isLandscape) {
                 Modifier
                     .padding(cutout)
+                    .navigationBarsPadding()
                     .padding(metrics.sm)
                     .width(metrics.controlDrawerWidth)
                     .fillMaxHeight()
@@ -159,74 +165,115 @@ fun ControlCenterSheet(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {},
-                    )
-                    .verticalScroll(rememberScrollState())
-                    .padding(metrics.lg),
-                verticalArrangement = Arrangement.spacedBy(metrics.md),
+                    ),
             ) {
-                ControlCenterHeader(
-                    uiState = uiState,
-                    onExitSession = onExitSession,
-                )
-
-                ControlModeSegmentedSelector(
-                    currentMode = uiState.interactionMode,
-                    onSelectMode = { mode -> controller.setInteractionMode(mode) },
-                )
-
-                QuickActionMatrixSection(
-                    landscapeLocked = uiState.landscapeLocked,
-                    isCanvasZoomed = isCanvasZoomed,
-                    supportsTerminal = uiState.capabilities.supportsRemoteTerminal,
-                    onVirtualKeyboard = {
-                        onDismiss()
-                        onOpenVirtualKeyboard()
-                    },
-                    onSyncClipboard = {
-                        controller.syncClipboardToRemote()
-                        onDismiss()
-                    },
-                    onOpenFileTransfer = {
-                        onDismiss()
-                        onOpenFileTransfer()
-                    },
-                    onOpenTerminal = {
-                        onDismiss()
-                        onOpenTerminal()
-                    },
-                    onToggleOrientation = {
-                        controller.setLandscapeLocked(!uiState.landscapeLocked)
-                    },
-                    onRefreshIdr = {
-                        controller.requestIdr()
-                        onDismiss()
-                    },
-                    onResetZoom = {
-                        onResetCanvasZoom()
-                        onDismiss()
-                    },
-                )
+                // 置顶固定头栏（不随下方设置项滚走，且此时外部悬浮 HUD 已自动隐藏零重影）
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = metrics.lg,
+                            end = metrics.lg,
+                            top = metrics.lg,
+                            bottom = metrics.md,
+                        ),
+                ) {
+                    ControlCenterHeader(
+                        uiState = uiState,
+                        onExitSession = onExitSession,
+                    )
+                }
 
                 HorizontalDivider(color = colors.border)
 
-                DisplayManagementSection(
-                    uiState = uiState,
-                    containerWidthPx = containerWidthPx,
-                    containerHeightPx = containerHeightPx,
-                    deviceMaxRefreshHz = deviceMaxRefreshHz,
-                    controller = controller,
-                )
+                // 下方独立滚动内容区（附 clipToBounds 与充足底部呼吸内距）
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .clipToBounds()
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            start = metrics.lg,
+                            end = metrics.lg,
+                            top = metrics.md,
+                            bottom = metrics.xxl,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(metrics.md),
+                ) {
+                    ControlModeSegmentedSelector(
+                        currentMode = uiState.interactionMode,
+                        onSelectMode = { mode -> controller.setInteractionMode(mode) },
+                    )
 
-                HorizontalDivider(color = colors.border)
+                    ControlSwitchRow(
+                        title = "虚拟鼠标快捷胶囊",
+                        subtitle = "悬浮左键拖拽锁、平滑滚轮与右键快捷条（单手框选更顺手）",
+                        checked = showVirtualMousePad,
+                        enabled = uiState.interactionMode != SessionInteractionMode.VIEW_ONLY,
+                        onCheckedChange = onToggleVirtualMousePad,
+                    )
 
-                ControlCenterQualityAndSecuritySections(
-                    uiState = uiState,
-                    deviceMaxRefreshHz = deviceMaxRefreshHz,
-                    showTelemetryPill = showTelemetryPill,
-                    controller = controller,
-                    onToggleTelemetryPill = onToggleTelemetryPill,
-                    onDismissSheet = onDismiss,
-                )
+                    QuickActionMatrixSection(
+                        landscapeLocked = uiState.landscapeLocked,
+                        isCanvasZoomed = isCanvasZoomed,
+                        supportsTerminal = uiState.capabilities.supportsRemoteTerminal,
+                        onVirtualKeyboard = {
+                            onDismiss()
+                            onOpenVirtualKeyboard()
+                        },
+                        onSyncClipboard = {
+                            controller.syncClipboardToRemote()
+                            onDismiss()
+                        },
+                        onOpenFileTransfer = {
+                            onDismiss()
+                            onOpenFileTransfer()
+                        },
+                        onOpenTerminal = {
+                            onDismiss()
+                            onOpenTerminal()
+                        },
+                        onToggleOrientation = {
+                            controller.setLandscapeLocked(!uiState.landscapeLocked)
+                        },
+                        onRefreshIdr = {
+                            controller.requestIdr()
+                            onDismiss()
+                        },
+                        onResetZoom = {
+                            onResetCanvasZoom()
+                            onDismiss()
+                        },
+                        onOpenPortForward = onOpenPortForward?.let { openPf ->
+                            {
+                                onDismiss()
+                                openPf()
+                            }
+                        },
+                    )
+
+                    HorizontalDivider(color = colors.border)
+
+                    DisplayManagementSection(
+                        uiState = uiState,
+                        containerWidthPx = containerWidthPx,
+                        containerHeightPx = containerHeightPx,
+                        deviceMaxRefreshHz = deviceMaxRefreshHz,
+                        controller = controller,
+                    )
+
+                    HorizontalDivider(color = colors.border)
+
+                    ControlCenterQualityAndSecuritySections(
+                        uiState = uiState,
+                        deviceMaxRefreshHz = deviceMaxRefreshHz,
+                        showTelemetryPill = showTelemetryPill,
+                        controller = controller,
+                        onToggleTelemetryPill = onToggleTelemetryPill,
+                        onDismissSheet = onDismiss,
+                    )
+                }
             }
         }
     }
@@ -249,7 +296,10 @@ private fun ControlCenterHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
                 text = uiState.peerName,
                 style = typography.heading,
@@ -257,13 +307,17 @@ private fun ControlCenterHeader(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "${tel.pathBadgeText()} · ${tel.rttMs}ms · ${fps}fps · ${uiState.videoWidth}×${uiState.videoHeight}",
+                text = "${tel.pathBadgeText()} · ${tel.rttMs}ms · ${fps}fps",
                 style = typography.monoXs,
                 color = colors.muted,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${uiState.videoWidth}×${uiState.videoHeight} · ${tel.codecLabel}",
+                style = typography.monoXs,
+                color = colors.subtle,
+                maxLines = 1,
             )
         }
 
@@ -346,6 +400,7 @@ private fun QuickActionMatrixSection(
     onToggleOrientation: () -> Unit,
     onRefreshIdr: () -> Unit,
     onResetZoom: () -> Unit,
+    onOpenPortForward: (() -> Unit)? = null,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -367,16 +422,30 @@ private fun QuickActionMatrixSection(
                 enabled = supportsTerminal,
                 onClick = onOpenTerminal,
             )
-            QuickToolTile(
-                icon = Icons.Outlined.ScreenRotation,
-                label = if (landscapeLocked) "切为竖屏" else "切为横屏",
-                modifier = Modifier.weight(1f),
-                onClick = onToggleOrientation,
-            )
+            if (onOpenPortForward != null) {
+                QuickToolTile(Icons.Outlined.SwapHoriz, "端口映射", Modifier.weight(1f), onClick = onOpenPortForward)
+            } else {
+                QuickToolTile(
+                    icon = Icons.Outlined.ScreenRotation,
+                    label = if (landscapeLocked) "切为竖屏" else "切为横屏",
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleOrientation,
+                )
+            }
             if (isCanvasZoomed) {
                 QuickToolTile(Icons.Outlined.ZoomOutMap, "复位视角", Modifier.weight(1f), onClick = onResetZoom)
             } else {
                 QuickToolTile(Icons.Outlined.Refresh, "刷新画面", Modifier.weight(1f), onClick = onRefreshIdr)
+            }
+        }
+        if (onOpenPortForward != null) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                QuickToolTile(
+                    icon = Icons.Outlined.ScreenRotation,
+                    label = if (landscapeLocked) "切换为竖屏视图" else "切换为横屏视图",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onToggleOrientation,
+                )
             }
         }
     }

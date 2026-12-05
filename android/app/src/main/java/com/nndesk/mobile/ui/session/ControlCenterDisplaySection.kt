@@ -4,16 +4,17 @@ package com.nndesk.mobile.ui.session
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
@@ -26,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nndesk.mobile.bridge.RemoteDisplayInfo
 import com.nndesk.mobile.bridge.RemoteSessionController
@@ -35,8 +37,10 @@ import kotlin.math.roundToInt
 
 /**
  * 控制中心「屏幕管理」分区与抽屉通用高对比开关/胶囊控件（`ControlCenterDisplaySection.kt`）：
- * 支持多物理屏页签切换、单独销毁/新建虚拟屏、「自适应手机屏幕比例」一键开关及远端系统 DPI 缩放档位。
+ * - 采用 `FlowRow` 流式自动换行承载多显示器型号胶囊与 `+ 虚拟屏` 按钮，彻底消除长型号名横向腰斩裁切（`qa_08` 修复）；
+ * - 完整闭环多屏切换、单独销毁/新建虚拟屏、「自适应手机屏幕比例」开关与远端系统 DPI 缩放档位。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DisplayManagementSection(
     uiState: RemoteSessionUiState,
@@ -55,12 +59,10 @@ internal fun DisplayManagementSection(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(text = "屏幕管理", style = typography.smMedium, color = colors.muted)
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             uiState.displays.forEach { disp ->
                 DisplayTabPill(
@@ -157,6 +159,7 @@ private fun DisplayTabPill(
     Row(
         modifier = Modifier
             .heightIn(min = metrics.minTouchTarget)
+            .widthIn(max = 296.dp)
             .clip(shapes.ctrl)
             .background(if (selected) colors.selected else colors.surfaceSubtle)
             .border(
@@ -174,6 +177,8 @@ private fun DisplayTabPill(
             style = typography.smMedium,
             color = if (selected) colors.accent else colors.foreground,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
         if (onRemoveVirtual != null) {
             Box(

@@ -7,115 +7,9 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * 协议层归一化屏幕坐标（`0..=65535` 对应 `[0.0, 1.0]`），与 Rust `NormalizedCoord` 保持 1:1 数学同构。
- */
-data class SessionNormalizedCoord(
-    val x: Int,
-    val y: Int,
-) {
-    /**
-     * 还原为 `[0.0f, 1.0f]` 浮点单位坐标，供本地 0ms 光标层与桥接层共享。
-     */
-    fun toUnit(): Pair<Float, Float> {
-        val ux = (x.coerceIn(0, MAX_USHORT) / MAX_USHORT.toFloat()).coerceIn(0f, 1f)
-        val uy = (y.coerceIn(0, MAX_USHORT) / MAX_USHORT.toFloat()).coerceIn(0f, 1f)
-        return ux to uy
-    }
-
-    /**
-     * 将归一化坐标映射为远端显示器的整数像素坐标，采用与协议层完全一致的四舍五入整数算术，确保不越界。
-     */
-    fun toRemotePixel(remoteWidth: Int, remoteHeight: Int): Pair<Int, Int> {
-        if (remoteWidth <= 0 || remoteHeight <= 0) {
-            return 0 to 0
-        }
-        val maxX = (remoteWidth - 1).toLong()
-        val maxY = (remoteHeight - 1).toLong()
-        val half = MAX_USHORT.toLong() / 2L
-        val px = ((x.coerceIn(0, MAX_USHORT).toLong() * maxX) + half) / MAX_USHORT.toLong()
-        val py = ((y.coerceIn(0, MAX_USHORT).toLong() * maxY) + half) / MAX_USHORT.toLong()
-        return px.toInt() to py.toInt()
-    }
-
-    companion object {
-        const val MAX_USHORT: Int = 65535
-
-        /**
-         * 从 `[0.0f, 1.0f]` 单位浮点坐标安全夹紧转换；`NaN` 或无穷大归零以防越界漂移。
-         */
-        fun fromUnit(u: Float, v: Float): SessionNormalizedCoord {
-            val nx = if (u.isFinite()) {
-                (u.coerceIn(0f, 1f) * MAX_USHORT.toFloat()).roundToInt().coerceIn(0, MAX_USHORT)
-            } else {
-                0
-            }
-            val ny = if (v.isFinite()) {
-                (v.coerceIn(0f, 1f) * MAX_USHORT.toFloat()).roundToInt().coerceIn(0, MAX_USHORT)
-            } else {
-                0
-            }
-            return SessionNormalizedCoord(nx, ny)
-        }
-    }
-}
-
-/**
- * 纯几何浮点矩形，规避 JVM 单元测试对 `android.graphics.RectF` 桩实现的依赖。
- */
-data class SessionRect(
-    val left: Float,
-    val top: Float,
-    val width: Float,
-    val height: Float,
-) {
-    val right: Float get() = left + width
-    val bottom: Float get() = top + height
-    val centerX: Float get() = left + width * 0.5f
-    val centerY: Float get() = top + height * 0.5f
-    val isEmpty: Boolean get() = !width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f
-
-    /**
-     * 判断点 `(x, y)` 是否落在有效矩形闭区间内。
-     */
-    fun contains(x: Float, y: Float): Boolean {
-        if (isEmpty || !x.isFinite() || !y.isFinite()) return false
-        return x >= left && x <= right && y >= top && y <= bottom
-    }
-}
-
-/**
- * 会话画布的双指无级缩放（`1.0x – 4.0x`）与中心平移状态。
- * `panX`、`panY` 定义为放大后视频中心相对容器几何中心的像素偏移量。
- */
-data class ViewportTransform(
-    val zoom: Float = MIN_ZOOM,
-    val panX: Float = 0f,
-    val panY: Float = 0f,
-) {
-    val isZoomed: Boolean get() = zoom > 1.01f
-
-    companion object {
-        const val MIN_ZOOM: Float = 1.0f
-        const val MAX_ZOOM: Float = 4.0f
-    }
-}
-
-/**
- * 本地 0ms 光标在画布容器坐标系中的精确绘制边界，确保热点严格对齐目标点。
- */
-data class CursorDrawBounds(
-    val left: Float,
-    val top: Float,
-    val width: Float,
-    val height: Float,
-    val hotspotScreenX: Float,
-    val hotspotScreenY: Float,
-)
-
-/**
  * 远程桌面视口几何真值计算器：
- * 统一负责 Letterbox/Pillarbox 黑边扣除、`1.0x – 4.0x` 焦点缩放、平移边界夹紧、
- * 触控点归一化坐标正算与 0ms 本地光标屏幕坐标反算，杜绝任何倍率下的点击偏移。
+ * 统一负责 Letterbox/Pillarbox 黑边扣除、`1.0x – 4.0x` 焦点缩放、底部键盘遮挡（`bottomOccludedPx`）感知下的
+ * 视口平滑上移与 `1.0x` 垂直拖动边界夹紧、触控点归一化坐标正算及 0ms 本地光标屏幕坐标反算。
  */
 class SessionViewportGeometry(
     val containerWidthPx: Float,
@@ -123,12 +17,32 @@ class SessionViewportGeometry(
     rawRemoteWidth: Int,
     rawRemoteHeight: Int,
     rawTransform: ViewportTransform = ViewportTransform(),
+    rawBottomOccludedPx: Float = 0f,
 ) {
     val remoteWidth: Int = if (rawRemoteWidth > 0) rawRemoteWidth else DEFAULT_REMOTE_WIDTH
     val remoteHeight: Int = if (rawRemoteHeight > 0) rawRemoteHeight else DEFAULT_REMOTE_HEIGHT
 
+    /** 底部虚拟键盘或系统输入法占用的像素高度（无键盘时为 `0f`）。 */
+    val bottomOccludedPx: Float = if (
+        rawBottomOccludedPx.isFinite() &&
+        rawBottomOccludedPx > 0f &&
+        containerHeightPx.isFinite() &&
+        containerHeightPx > 1f
+    ) {
+        rawBottomOccludedPx.coerceIn(0f, (containerHeightPx - 1f).coerceAtLeast(0f))
+    } else {
+        0f
+    }
+
+    /** 扣除底部键盘面板后，上方纯净画面与光标的可视区像素高度。 */
+    val visibleHeightPx: Float = if (containerHeightPx.isFinite() && containerHeightPx > 0f) {
+        (containerHeightPx - bottomOccludedPx).coerceAtLeast(1f)
+    } else {
+        0f
+    }
+
     /**
-     * `1.0x` 基准等比居中视口矩形（扣除上下 Letterbox 或左右 Pillarbox 黑边后的纯净画面区）。
+     * `1.0x` 基准等比居中视口矩形（基于全屏参考尺寸计算，确保开关键盘时视频画面不缩成邮票且硬解不重建）。
      */
     val baseVideoRect: SessionRect = computeBaseFitRect(
         containerWidth = containerWidthPx,
@@ -138,17 +52,18 @@ class SessionViewportGeometry(
     )
 
     /**
-     * 经过倍率与边缘防露底夹紧后的有效变换参数。
+     * 经过倍率与可视区防露底夹紧后的有效变换参数（键盘展开时允许 `1.0x` 画面在 `[-bottomOccludedPx, 0]` 垂直推移）。
      */
     val transform: ViewportTransform = clampTransform(
         containerWidth = containerWidthPx,
         containerHeight = containerHeightPx,
         baseRect = baseVideoRect,
         candidate = rawTransform,
+        bottomOccludedPx = bottomOccludedPx,
     )
 
     /**
-     * 叠加当前缩放与平移后，远端桌面画面在容器坐标系中的真实有效矩形。
+     * 叠加当前缩放与平移后，远端桌面画面在可视容器顶边为原点的坐标系中的真实有效矩形。
      */
     val videoRect: SessionRect = if (baseVideoRect.isEmpty) {
         SessionRect(0f, 0f, 0f, 0f)
@@ -165,9 +80,24 @@ class SessionViewportGeometry(
         )
     }
 
+    /** 当前画面是否超出可视窗口（放大态，或 `1.0x` 下被底部键盘遮挡了下半部分），用于开启视口拖动与自动推屏。 */
+    val canPanViewport: Boolean
+        get() = !videoRect.isEmpty && (
+            transform.isZoomed ||
+                videoRect.height > visibleHeightPx + 0.5f ||
+                videoRect.width > containerWidthPx + 0.5f
+            )
+
     /**
-     * 将容器内的触控像素坐标 `(x, y)` 正算为远端桌面 `[0.0f, 1.0f]` 单位坐标。
-     * - 当 `clampToBounds == false` 且触点落在黑边区域时返回 `null`，避免触屏直点模式误触边缘；
+     * 当 `SurfaceView` 被放置在高度为 [visibleHeightPx] 的居中裁剪容器内时，
+     * 使其几何中心严格对齐 `videoRect.centerY` 所需的硬件合成 `translationY` 像素值。
+     */
+    val surfaceTranslationYInVisibleBox: Float
+        get() = bottomOccludedPx * 0.5f + transform.panY
+
+    /**
+     * 将可视容器内的触控像素坐标 `(x, y)` 正算为远端桌面 `[0.0f, 1.0f]` 单位坐标。
+     * - 当 `clampToBounds == false` 且触点落在黑边或超出可视区底边时返回 `null`；
      * - 当 `clampToBounds == true`（如已起手拖拽途中滑出画面边缘）时安全夹紧至 `[0.0f, 1.0f]`。
      */
     fun containerToUnit(
@@ -176,6 +106,9 @@ class SessionViewportGeometry(
         clampToBounds: Boolean = false,
     ): Pair<Float, Float>? {
         if (videoRect.isEmpty || !x.isFinite() || !y.isFinite()) {
+            return null
+        }
+        if (!clampToBounds && (y < 0f || y > visibleHeightPx)) {
             return null
         }
         val rawU = (x - videoRect.left) / videoRect.width
@@ -213,8 +146,8 @@ class SessionViewportGeometry(
     }
 
     /**
-     * 以双指焦点 `(focalX, focalY)` 为锚点叠加无级缩放与平移增量，并自动夹紧视口边界：
-     * 保证双指张开时手指下方的远端像素严格停留在原屏幕焦点，松手或缩回 `1.0x` 时平滑居中归零。
+     * 以焦点 `(focalX, focalY)` 为锚点叠加无级缩放与平移增量，并结合 [bottomOccludedPx] 夹紧视口边界：
+     * 不仅支持双指放大平移，也支持键盘展开时在 `1.0x` 倍率下垂直拖动查看被键盘遮挡的远端桌面下半屏。
      */
     fun applyPinchAndPan(
         focalX: Float,
@@ -237,7 +170,7 @@ class SessionViewportGeometry(
         val centerX = containerWidthPx * 0.5f
         val centerY = containerHeightPx * 0.5f
         val fx = if (focalX.isFinite()) focalX else centerX
-        val fy = if (focalY.isFinite()) focalY else centerY
+        val fy = if (focalY.isFinite()) focalY else visibleHeightPx * 0.5f
 
         val anchoredPanX = (fx - centerX) * (1f - ratio) + transform.panX * ratio + safeDx
         val anchoredPanY = (fy - centerY) * (1f - ratio) + transform.panY * ratio + safeDy
@@ -247,37 +180,43 @@ class SessionViewportGeometry(
             containerHeight = containerHeightPx,
             baseRect = baseVideoRect,
             candidate = ViewportTransform(zoom = newZoom, panX = anchoredPanX, panY = anchoredPanY),
+            bottomOccludedPx = bottomOccludedPx,
         )
     }
 
     /**
-     * 鼠标指针模式在画布放大（`zoom > 1.0x`）时的视口自动跟随计算：
-     * 当 0ms 本地光标逼近可视容器边缘安全区内侧时，平滑推移画布使光标始终处于可见视野中。
+     * 在画面放大（`zoom > 1.0x`）或底部键盘展开遮挡（`bottomOccludedPx > 0`）时的视口自动跟随计算：
+     * 根据当前光标单位坐标 `(cursorU, cursorV)` 自动将远端画面平滑上移或横移，使光标与目标输入框稳稳聚焦在键盘上方可视区内。
      */
-    fun followCursorInZoomedViewport(
+    fun followCursorInVisibleViewport(
         cursorU: Float,
         cursorV: Float,
-        marginFraction: Float = 0.08f,
+        marginFraction: Float = 0.10f,
     ): ViewportTransform {
-        if (!transform.isZoomed || videoRect.isEmpty) {
+        if (!canPanViewport || videoRect.isEmpty || visibleHeightPx <= 0f) {
             return transform
         }
         val (screenX, screenY) = unitToContainer(cursorU, cursorV)
-        val marginX = containerWidthPx * marginFraction.coerceIn(0f, 0.25f)
-        val marginY = containerHeightPx * marginFraction.coerceIn(0f, 0.25f)
+        val clampedFrac = marginFraction.coerceIn(0f, 0.28f)
+        val marginX = containerWidthPx * clampedFrac
+        val marginY = visibleHeightPx * clampedFrac
 
         var adjustX = 0f
-        if (screenX < marginX) {
-            adjustX = marginX - screenX
-        } else if (screenX > containerWidthPx - marginX) {
-            adjustX = (containerWidthPx - marginX) - screenX
+        if (videoRect.width > containerWidthPx + 0.5f) {
+            if (screenX < marginX) {
+                adjustX = marginX - screenX
+            } else if (screenX > containerWidthPx - marginX) {
+                adjustX = (containerWidthPx - marginX) - screenX
+            }
         }
 
         var adjustY = 0f
-        if (screenY < marginY) {
-            adjustY = marginY - screenY
-        } else if (screenY > containerHeightPx - marginY) {
-            adjustY = (containerHeightPx - marginY) - screenY
+        if (videoRect.height > visibleHeightPx + 0.5f) {
+            if (screenY < marginY) {
+                adjustY = marginY - screenY
+            } else if (screenY > visibleHeightPx - marginY) {
+                adjustY = (visibleHeightPx - marginY) - screenY
+            }
         }
 
         if (abs(adjustX) < 0.5f && abs(adjustY) < 0.5f) {
@@ -292,8 +231,16 @@ class SessionViewportGeometry(
                 panX = transform.panX + adjustX,
                 panY = transform.panY + adjustY,
             ),
+            bottomOccludedPx = bottomOccludedPx,
         )
     }
+
+    /** 兼容既有缩放跟随调用名，底层统一走感知底部键盘可视高度的 [followCursorInVisibleViewport]。 */
+    fun followCursorInZoomedViewport(
+        cursorU: Float,
+        cursorV: Float,
+        marginFraction: Float = 0.08f,
+    ): ViewportTransform = followCursorInVisibleViewport(cursorU, cursorV, marginFraction)
 
     /**
      * 计算本地 0ms 光标在画布上的精确绘制矩形：
@@ -359,17 +306,21 @@ class SessionViewportGeometry(
         }
 
         /**
-         * 夹紧缩放倍率至 `[1.0x, 4.0x]`，并限制平移偏移量：
-         * - 若某轴放大后画面仍窄于容器，强制该轴 `pan = 0f` 严格居中；
-         * - 若放大后画面超出容器，限制 `pan` 在 `[-maxPan, +maxPan]`，防止画面拖空露出多余黑边。
+         * 夹紧缩放倍率至 `[1.0x, 4.0x]`，并结合底部键盘遮挡高度 [bottomOccludedPx] 精确约束平移区间：
+         * - 水平方向：若放大后仍窄于容器则居中（`panX = 0`），否则约束在 `[-maxPanX, +maxPanX]`；
+         * - 垂直方向（定义可视窗口为 `[0, containerHeight - bottomOccludedPx]`）：
+         *   - 若 `scaledH <= visH`：将视频垂直居中于可视窗口（无键盘时 `panY = 0`；竖屏有键盘时自动上移 `-bottomOccludedPx/2`）；
+         *   - 若 `scaledH > visH`（如横屏 `1.0x` 打开键盘或放大态）：允许在 `[visH - (H + scaledH)/2, (scaledH - H)/2]` 间平滑上下移动，
+         *     既能看清顶部标题栏，也能将远端桌面最底部的任务栏/输入框完整推到键盘正上方！
          */
         fun clampTransform(
             containerWidth: Float,
             containerHeight: Float,
             baseRect: SessionRect,
             candidate: ViewportTransform,
+            bottomOccludedPx: Float = 0f,
         ): ViewportTransform {
-            if (baseRect.isEmpty || !containerWidth.isFinite() || !containerHeight.isFinite()) {
+            if (baseRect.isEmpty || !containerWidth.isFinite() || !containerHeight.isFinite() || containerHeight <= 0f) {
                 return ViewportTransform()
             }
             val safeZoom = if (candidate.zoom.isFinite()) {
@@ -377,33 +328,45 @@ class SessionViewportGeometry(
             } else {
                 ViewportTransform.MIN_ZOOM
             }
+            val safeOccluded = if (bottomOccludedPx.isFinite() && bottomOccludedPx > 0f) {
+                bottomOccludedPx.coerceAtMost((containerHeight - 1f).coerceAtLeast(0f))
+            } else {
+                0f
+            }
+            val visH = (containerHeight - safeOccluded).coerceAtLeast(1f)
+
             val scaledW = baseRect.width * safeZoom
             val scaledH = baseRect.height * safeZoom
             val maxPanX = max(0f, (scaledW - containerWidth) * 0.5f)
-            val maxPanY = max(0f, (scaledH - containerHeight) * 0.5f)
             val clampedPanX = if (candidate.panX.isFinite() && maxPanX > 0f) {
                 candidate.panX.coerceIn(-maxPanX, maxPanX)
             } else {
                 0f
             }
-            val clampedPanY = if (candidate.panY.isFinite() && maxPanY > 0f) {
-                candidate.panY.coerceIn(-maxPanY, maxPanY)
+
+            val clampedPanY = if (scaledH <= visH) {
+                visH * 0.5f - containerHeight * 0.5f
             } else {
-                0f
+                val upperPanY = (scaledH - containerHeight) * 0.5f
+                val lowerPanY = visH - (containerHeight + scaledH) * 0.5f
+                val rawPanY = if (candidate.panY.isFinite()) candidate.panY else 0f
+                rawPanY.coerceIn(lowerPanY, upperPanY)
             }
             return ViewportTransform(zoom = safeZoom, panX = clampedPanX, panY = clampedPanY)
         }
 
         /**
-         * 双指捏合松手时的近似归位磁吸：当缩放倍率回落至 `<= 1.02x` 时自动吸附回 `1.0x` 严格居中，
-         * 避免残留微弱放大导致边缘轻微被裁切（对齐 `design-mobile.md` §4.1）。
+         * 双指捏合松手时的近似归位磁吸：当缩放倍率回落至 `<= 1.02x` 时吸附回 `1.0x`；
+         * 若当前键盘处于展开遮挡状态（[preservePanYWhenUnzoomed] 为 `true`），保留垂直位移 `panY` 以防松手弹回遮住底部输入框。
          */
         fun snapNearIdentityTransform(
             candidate: ViewportTransform,
             snapThreshold: Float = 1.02f,
+            preservePanYWhenUnzoomed: Boolean = false,
         ): ViewportTransform {
             return if (!candidate.zoom.isFinite() || candidate.zoom <= snapThreshold) {
-                ViewportTransform(zoom = ViewportTransform.MIN_ZOOM, panX = 0f, panY = 0f)
+                val keptPanY = if (preservePanYWhenUnzoomed && candidate.panY.isFinite()) candidate.panY else 0f
+                ViewportTransform(zoom = ViewportTransform.MIN_ZOOM, panX = 0f, panY = keptPanY)
             } else {
                 candidate
             }
@@ -411,7 +374,6 @@ class SessionViewportGeometry(
 
         /**
          * 根据本机物理屏幕真实最高刷新率动态生成可选帧率档位（`30 / 60 / 90 / 120 fps`）。
-         * 留出 `2~5Hz` 面板上报浮点容差（如 `59.94Hz`、`89.9Hz`、`119.88Hz`）。
          */
         fun computeSupportedFpsTiers(displayMaxRefreshHz: Float): List<Int> {
             val hz = if (displayMaxRefreshHz.isFinite() && displayMaxRefreshHz > 0f) {
@@ -428,8 +390,7 @@ class SessionViewportGeometry(
         }
 
         /**
-         * 计算「自适应手机屏幕比例」虚拟显示器的推荐分辨率：
-         * 严格保持当前横/竖屏宽高比，限制长边不超过 `maxLongEdge`，并按 8 像素对齐以满足硬编器宏块要求。
+         * 计算「自适应手机屏幕比例」虚拟显示器的推荐分辨率（8 像素宏块对齐）。
          */
         fun computeAdaptiveMobileResolution(
             screenWidthPx: Int,

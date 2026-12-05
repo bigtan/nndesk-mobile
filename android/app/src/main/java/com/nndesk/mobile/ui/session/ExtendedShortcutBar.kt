@@ -2,6 +2,7 @@
 package com.nndesk.mobile.ui.session
 
 import android.os.SystemClock
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -40,10 +41,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
@@ -61,8 +65,6 @@ import com.nndesk.mobile.bridge.RemoteSessionController
 import com.nndesk.mobile.bridge.SessionInteractionMode
 import com.nndesk.mobile.bridge.SessionLifecyclePhase
 import com.nndesk.mobile.theme.NnDeskTheme
-
-private const val IME_ZERO_WIDTH_SENTINEL = "\u200B"
 
 /**
  * 死守「零卡键（Zero Stuck Keys）」铁律的全局生命周期与状态守卫：
@@ -89,10 +91,7 @@ fun SessionModifierReleaseGuard(
     // 1. 组件销毁与 Activity 前后台生命周期监听
     DisposableEffect(lifecycleOwner, controller) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE ||
-                event == Lifecycle.Event.ON_STOP ||
-                event == Lifecycle.Event.ON_DESTROY
-            ) {
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_DESTROY) {
                 triggerFullRelease()
             }
         }
@@ -103,16 +102,10 @@ fun SessionModifierReleaseGuard(
         }
     }
 
-    // 2. 窗口焦点丢失（如系统弹窗、分屏失焦）立即释放
-    LaunchedEffect(windowInfo.isWindowFocused) {
-        if (!windowInfo.isWindowFocused) {
-            triggerFullRelease()
-        }
-    }
-
-    // 3. 切入观看模式或脱离活跃推流阶段立即释放
-    LaunchedEffect(interactionMode, phase) {
-        if (interactionMode == SessionInteractionMode.VIEW_ONLY ||
+    // 2. 窗口焦点丢失、切入观看模式或脱离活跃推流阶段立即释放
+    LaunchedEffect(windowInfo.isWindowFocused, interactionMode, phase) {
+        if (!windowInfo.isWindowFocused ||
+            interactionMode == SessionInteractionMode.VIEW_ONLY ||
             phase != SessionLifecyclePhase.STREAMING
         ) {
             triggerFullRelease()
@@ -121,10 +114,10 @@ fun SessionModifierReleaseGuard(
 }
 
 /**
- * 电脑专属组合键三态粘滞扩展栏与软键盘中英文输入桥接宿主（`ExtendedShortcutBar`）：
- * - 紧贴输入法顶缘（`imePadding()`），行高 `42.dp`，单键视觉高 `34.dp`、最小宽 `44.dp`；
- * - 完整覆盖：`Ctrl | Alt | Win(Cmd) | Shift | Esc | Tab | ↑ ↓ ← → | Del | Enter | Ctrl+C | Ctrl+V | Ctrl+X | Ctrl+Z | Ctrl+A | Alt+Tab | F1-F12 | 收起`；
- * - 内置零宽哨兵字符 `"\u200B"` 隐藏输入捕获框，确保国产与原生中文输入法下按退格键、单字符 ASCII 与中文整句上屏 100% 可靠工作。
+ * 系统输入法（`SYSTEM_IME`）模式下的紧凑组合键粘滞扩展栏与零双发输入桥接宿主（`ExtendedShortcutBar`）：
+ * - 通过 [SessionImeInputArbiter] 统一仲裁 `onPreviewKeyEvent`（`KeyDown` 与 `KeyUp` 成对返回 `true` 彻底消费）
+ *   与 `BasicTextField.onValueChange`（同步快照 LCP 增量比对），从底层锁死物理按键、`adb input text` 与各类中文输入法零双发；
+ * - 横向滚动区严格施加 `clipToBounds()` 与分隔线，右端常驻 `[PC 键盘]` 一键切回内置紧凑键盘与 `[收起 ⌄]` 按钮。
  */
 @Composable
 fun ExtendedShortcutBar(
@@ -133,58 +126,80 @@ fun ExtendedShortcutBar(
     modifierStates: Map<SessionModifierKey, StickyModifierState>,
     imeFocusRequester: FocusRequester,
     onModifierTap: (SessionModifierKey, Long) -> Unit,
-    onOrdinaryKeyTap: (Int) -> Unit,
+    onOrdinaryKeyTap: (Int, Boolean) -> Unit,
+    onHardwareKeyEdge: (Int, Boolean, Int) -> Unit,
     onChordTap: (List<SessionModifierKey>, Int) -> Unit,
     onSoftTextCommitted: (String) -> Unit,
+    onSwitchToPcKeyboard: () -> Unit,
     onCollapseBar: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     val haptics = LocalHapticFeedback.current
     val colors = NnDeskTheme.colors
-    val typography = NnDeskTheme.typography
     val shapes = NnDeskTheme.shapes
     val metrics = NnDeskTheme.metrics
+    val layoutDirection = LocalLayoutDirection.current
     val cutout = WindowInsets.displayCutout.asPaddingValues()
     val isMacRemote = peerOs == DeviceOsKind.MACOS
 
-    // 维护带零宽哨兵的隐藏输入框值，以便在空白状态下也能精准捕获软键盘 Backspace
-    var imeField by remember {
-        mutableStateOf(
-            TextFieldValue(
-                text = IME_ZERO_WIDTH_SENTINEL,
-                selection = TextRange(IME_ZERO_WIDTH_SENTINEL.length),
-            ),
-        )
+    val imeArbiter = remember { SessionImeInputArbiter() }
+    val latestOnOrdinaryKey = rememberUpdatedState(onOrdinaryKeyTap)
+    val latestOnHardwareEdge = rememberUpdatedState(onHardwareKeyEdge)
+    val latestOnSoftText = rememberUpdatedState(onSoftTextCommitted)
+
+    fun dispatchArbiterActions(actions: List<SessionImeInputArbiter.Action>) {
+        for (act in actions) {
+            when (act) {
+                is SessionImeInputArbiter.Action.OrdinaryHidKey -> {
+                    latestOnOrdinaryKey.value(act.hidUsage, act.implicitShift)
+                }
+                is SessionImeInputArbiter.Action.HardwareHidKeyEdge -> {
+                    latestOnHardwareEdge.value(act.hidUsage, act.pressed, act.hardwareModifiersMask)
+                }
+                is SessionImeInputArbiter.Action.CommitText -> {
+                    latestOnSoftText.value(act.text)
+                }
+            }
+        }
     }
 
-    // 隐藏软键盘捕获锚点（尺寸 1dp 且完全透明，仅在 visible 时请求输入法焦点）
+    var imeField by remember {
+        val initSentinel = imeArbiter.resetAndGetSentinelText()
+        mutableStateOf(TextFieldValue(text = initSentinel, selection = TextRange(initSentinel.length)))
+    }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            val resetSentinel = imeArbiter.resetAndGetSentinelText()
+            imeField = TextFieldValue(text = resetSentinel, selection = TextRange(resetSentinel.length))
+            runCatching { imeFocusRequester.requestFocus() }
+            keyboardController?.show()
+        } else {
+            imeArbiter.resetAndGetSentinelText()
+            keyboardController?.hide()
+        }
+    }
+
+    if (!visible) return
+
+    // 隐藏软键盘捕获锚点（仅在 SYSTEM_IME 模式激活时挂载，通过唯一权威通道杜绝双发字符）
     BasicTextField(
         value = imeField,
         onValueChange = { next ->
-            val raw = next.text
-            when {
-                // 正在拼音组词（composition != null）期间暂不截断，等候选词确认上屏后再整句发送
-                next.composition != null -> {
-                    imeField = next
-                }
-                raw.isEmpty() -> {
-                    onOrdinaryKeyTap(HidKeyCatalog.BACKSPACE)
-                    imeField = sentinelFieldValue()
-                }
-                raw != IME_ZERO_WIDTH_SENTINEL -> {
-                    val added = raw.replace(IME_ZERO_WIDTH_SENTINEL, "")
-                    if (added.isNotEmpty()) {
-                        onSoftTextCommitted(added)
-                    } else if (raw.length < IME_ZERO_WIDTH_SENTINEL.length) {
-                        onOrdinaryKeyTap(HidKeyCatalog.BACKSPACE)
-                    }
-                    imeField = sentinelFieldValue()
-                }
-                else -> {
-                    imeField = sentinelFieldValue()
-                }
-            }
+            val comp = next.composition
+            val outcome = imeArbiter.onTextFieldValueChanged(
+                rawText = next.text,
+                compositionStart = comp?.min ?: -1,
+                compositionEnd = comp?.max ?: -1,
+                nowMs = SystemClock.uptimeMillis(),
+            )
+            imeField = TextFieldValue(
+                text = outcome.nextFieldText,
+                selection = TextRange(outcome.nextSelectionCursor),
+                composition = if (outcome.resetComposition) null else comp,
+            )
+            dispatchArbiterActions(outcome.actions)
         },
         keyboardOptions = KeyboardOptions(
             capitalization = KeyboardCapitalization.None,
@@ -193,37 +208,44 @@ fun ExtendedShortcutBar(
             imeAction = ImeAction.Send,
         ),
         keyboardActions = KeyboardActions(
-            onSend = { onOrdinaryKeyTap(HidKeyCatalog.ENTER) },
-            onDone = { onOrdinaryKeyTap(HidKeyCatalog.ENTER) },
+            onSend = { latestOnOrdinaryKey.value(HidKeyCatalog.ENTER, false) },
+            onDone = { latestOnOrdinaryKey.value(HidKeyCatalog.ENTER, false) },
         ),
         modifier = Modifier
             .size(1.dp)
             .alpha(0f)
-            .focusRequester(imeFocusRequester),
+            .focusRequester(imeFocusRequester)
+            .onPreviewKeyEvent { keyEvent ->
+                val native = keyEvent.nativeKeyEvent
+                val dev = native.device
+                val isVirtual = dev == null || dev.isVirtual
+                val (consumed, actions) = imeArbiter.onInterceptKeyEvent(
+                    keyCode = native.keyCode,
+                    isKeyDown = native.action == AndroidKeyEvent.ACTION_DOWN,
+                    isKeyUp = native.action == AndroidKeyEvent.ACTION_UP,
+                    unicodeChar = native.unicodeChar,
+                    isVirtualDevice = isVirtual,
+                    isCtrlPressed = native.isCtrlPressed,
+                    isAltPressed = native.isAltPressed,
+                    isMetaPressed = native.isMetaPressed,
+                    isShiftPressed = native.isShiftPressed,
+                    repeatCount = native.repeatCount,
+                    nowMs = SystemClock.uptimeMillis(),
+                )
+                dispatchArbiterActions(actions)
+                consumed
+            },
     )
-
-    LaunchedEffect(visible) {
-        if (visible) {
-            imeField = sentinelFieldValue()
-            runCatching { imeFocusRequester.requestFocus() }
-            keyboardController?.show()
-        } else {
-            keyboardController?.hide()
-        }
-    }
-
-    if (!visible) return
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .imePadding()
             .navigationBarsPadding()
             .background(colors.hudSurface)
             .border(width = metrics.hairline, color = colors.hudBorder)
             .padding(
-                start = cutout.calculateLeftPadding(androidx.compose.ui.platform.LocalLayoutDirection.current) + 6.dp,
-                end = cutout.calculateRightPadding(androidx.compose.ui.platform.LocalLayoutDirection.current) + 6.dp,
+                start = cutout.calculateLeftPadding(layoutDirection) + 6.dp,
+                end = cutout.calculateRightPadding(layoutDirection) + 6.dp,
             )
             .height(metrics.shortcutBarHeight),
         verticalAlignment = Alignment.CenterVertically,
@@ -231,24 +253,23 @@ fun ExtendedShortcutBar(
         Row(
             modifier = Modifier
                 .weight(1f)
+                .clipToBounds()
                 .horizontalScroll(rememberScrollState())
-                .padding(vertical = 4.dp),
+                .padding(vertical = 4.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            // 1. 基础高频键 Esc / Tab
-            ShortcutKeyChip(label = "Esc", onClick = {
+            ShortcutKeyChip(label = "Esc") {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onOrdinaryKeyTap(HidKeyCatalog.ESCAPE)
-            })
-            ShortcutKeyChip(label = "Tab", onClick = {
+                onOrdinaryKeyTap(HidKeyCatalog.ESCAPE, false)
+            }
+            ShortcutKeyChip(label = "Tab") {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onOrdinaryKeyTap(HidKeyCatalog.TAB)
-            })
+                onOrdinaryKeyTap(HidKeyCatalog.TAB, false)
+            }
 
             ShortcutBarDivider()
 
-            // 2. 三态粘滞修饰键区 Ctrl / Alt / Win(Cmd) / Shift
             SessionModifierKey.entries.forEach { modKey ->
                 val state = modifierStates[modKey] ?: StickyModifierState.Idle
                 StickyModifierChip(
@@ -269,17 +290,15 @@ fun ExtendedShortcutBar(
 
             ShortcutBarDivider()
 
-            // 3. 方向键与编辑键 ↑ ↓ ← → / Del / Enter
-            ShortcutKeyChip("↑") { onOrdinaryKeyTap(HidKeyCatalog.ARROW_UP) }
-            ShortcutKeyChip("↓") { onOrdinaryKeyTap(HidKeyCatalog.ARROW_DOWN) }
-            ShortcutKeyChip("←") { onOrdinaryKeyTap(HidKeyCatalog.ARROW_LEFT) }
-            ShortcutKeyChip("→") { onOrdinaryKeyTap(HidKeyCatalog.ARROW_RIGHT) }
-            ShortcutKeyChip("Del") { onOrdinaryKeyTap(HidKeyCatalog.DELETE) }
-            ShortcutKeyChip("Enter") { onOrdinaryKeyTap(HidKeyCatalog.ENTER) }
+            ShortcutKeyChip("↑") { onOrdinaryKeyTap(HidKeyCatalog.ARROW_UP, false) }
+            ShortcutKeyChip("↓") { onOrdinaryKeyTap(HidKeyCatalog.ARROW_DOWN, false) }
+            ShortcutKeyChip("←") { onOrdinaryKeyTap(HidKeyCatalog.ARROW_LEFT, false) }
+            ShortcutKeyChip("→") { onOrdinaryKeyTap(HidKeyCatalog.ARROW_RIGHT, false) }
+            ShortcutKeyChip("Del") { onOrdinaryKeyTap(HidKeyCatalog.DELETE, false) }
+            ShortcutKeyChip("Enter") { onOrdinaryKeyTap(HidKeyCatalog.ENTER, false) }
 
             ShortcutBarDivider()
 
-            // 4. 高频一键组合胶囊
             val primaryChordMod = if (isMacRemote) SessionModifierKey.Win else SessionModifierKey.Ctrl
             val chordPrefix = if (isMacRemote) "Cmd+" else "Ctrl+"
             ShortcutKeyChip("${chordPrefix}C") {
@@ -307,22 +326,51 @@ fun ExtendedShortcutBar(
 
             ShortcutBarDivider()
 
-            // 5. F1 - F12 全套功能键
             for (fnIndex in 1..12) {
                 ShortcutKeyChip("F$fnIndex") {
-                    onOrdinaryKeyTap(HidKeyCatalog.functionKey(fnIndex))
+                    onOrdinaryKeyTap(HidKeyCatalog.functionKey(fnIndex), false)
                 }
             }
         }
 
-        // 右端常驻收起键盘按钮
+        ShortcutBarDivider()
+
+        // 右侧常驻：[PC 键盘] 一键切回内置全键盘 + [收起 ⌄]
+        Row(
+            modifier = Modifier
+                .padding(start = 4.dp)
+                .height(34.dp)
+                .clip(shapes.sm)
+                .background(colors.accentSoft)
+                .border(metrics.hairline, colors.accent.copy(alpha = 0.65f), shapes.sm)
+                .clickable(role = Role.Button) {
+                    keyboardController?.hide()
+                    onSwitchToPcKeyboard()
+                }
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Keyboard,
+                contentDescription = null,
+                tint = colors.hudForeground,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = "PC 键盘",
+                style = NnDeskTheme.typography.micro,
+                color = colors.hudForeground,
+            )
+        }
+
         Box(
             modifier = Modifier
-                .padding(start = 6.dp)
+                .padding(start = 4.dp)
                 .height(34.dp)
-                .widthIn(min = 44.dp)
+                .widthIn(min = 42.dp)
                 .clip(shapes.sm)
-                .background(colors.surfaceSubtle.copy(alpha = 0.24f))
+                .background(colors.hudForeground.copy(alpha = 0.14f))
                 .border(metrics.hairline, colors.hudBorder, shapes.sm)
                 .clickable(role = Role.Button) {
                     keyboardController?.hide()
@@ -353,7 +401,7 @@ private fun StickyModifierChip(
     val metrics = NnDeskTheme.metrics
 
     val bg = when (state) {
-        StickyModifierState.Idle -> colors.surfaceSubtle.copy(alpha = 0.22f)
+        StickyModifierState.Idle -> colors.hudForeground.copy(alpha = 0.14f)
         StickyModifierState.Latched -> colors.accentSoft
         StickyModifierState.Locked -> colors.accent
     }
@@ -415,7 +463,7 @@ private fun ShortcutKeyChip(
             .height(34.dp)
             .widthIn(min = 44.dp)
             .clip(shapes.sm)
-            .background(colors.surfaceSubtle.copy(alpha = 0.18f))
+            .background(colors.hudForeground.copy(alpha = 0.12f))
             .border(metrics.hairline, colors.hudBorder, shapes.sm)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp),
@@ -439,9 +487,3 @@ private fun ShortcutBarDivider() {
             .background(NnDeskTheme.colors.hudBorder),
     )
 }
-
-private fun sentinelFieldValue(): TextFieldValue =
-    TextFieldValue(
-        text = IME_ZERO_WIDTH_SENTINEL,
-        selection = TextRange(IME_ZERO_WIDTH_SENTINEL.length),
-    )

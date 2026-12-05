@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -29,9 +30,9 @@ import kotlinx.coroutines.launch
 
 /**
  * 远程桌面三态触控与蓝牙/USB 物理键鼠统一交互引擎（`TouchGestureEngine`）：
- * 1. **鼠标指针模式（`POINTER`）**：单指速度加速度曲线 + 0ms 光标跟手 + 双击按住拖拽 + 双指/长按右键 + 双指滚轮；
- * 2. **触屏直点模式（`TOUCH`）**：有效视口绝对坐标直点 + 单指拖拽 + 长按右键 + 双指缩放/滚轮；
- * 3. **观看模式（`VIEW_ONLY`）**：完全阻断发往远端的键鼠事件，仅开放放大平移与双指无级缩放；
+ * 1. **鼠标指针模式（`POINTER`）**：单指速度加速度曲线 + 0ms 光标跟手 + 放大或键盘展开时自动推屏聚焦 + 双击按住拖拽 + 双指/长按右键 + 双指滚轮；
+ * 2. **触屏直点模式（`TOUCH`）**：有效视口绝对坐标直点 + 单指拖拽（当底部键盘展开遮挡画面时，单指滑动自动切换为 `1.0x` 视口平移以便拉出底部输入框，单指轻点仍直达输入框！）+ 长按右键 + 双指缩放/滚轮；
+ * 3. **观看模式（`VIEW_ONLY`）**：完全阻断发往远端的键鼠事件，支持放大平移及键盘展开时的 `1.0x` 垂直推移；
  * 4. **蓝牙/USB 物理键鼠直通**：委托 [handleExternalMousePointerEvent] 与 [handleHardwareKeyEvent] 零延迟直通。
  */
 @Composable
@@ -78,6 +79,7 @@ fun TouchGestureEngine(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .clipToBounds()
             .focusRequester(canvasFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
@@ -108,6 +110,7 @@ fun TouchGestureEngine(
 
                     var directTouchActive = false
                     var directTouchDragging = false
+                    var directTouchPanningViewport = false
                     var directTouchLongPressed = false
                     var directDownX = 0f
                     var directDownY = 0f
@@ -124,8 +127,8 @@ fun TouchGestureEngine(
                                 is TrackpadAction.MoveCursor -> {
                                     latestOnCursorMoved.value(act.u, act.v)
                                     val geo = latestGeometry.value
-                                    if (geo.transform.isZoomed) {
-                                        val nextTf = geo.followCursorInZoomedViewport(act.u, act.v)
+                                    if (geo.canPanViewport) {
+                                        val nextTf = geo.followCursorInVisibleViewport(act.u, act.v)
                                         if (nextTf != geo.transform) {
                                             latestOnTransformChanged.value(nextTf)
                                         }
@@ -223,7 +226,10 @@ fun TouchGestureEngine(
                                         latestOnRemoteClickCompleted.value()
                                     }
                                     if (twoFingerIntent == TwoFingerIntent.CanvasZoomPan) {
-                                        val snapped = SessionViewportGeometry.snapNearIdentityTransform(geo.transform)
+                                        val snapped = SessionViewportGeometry.snapNearIdentityTransform(
+                                            candidate = geo.transform,
+                                            preservePanYWhenUnzoomed = geo.bottomOccludedPx > 0.5f,
+                                        )
                                         if (snapped != geo.transform) {
                                             latestOnTransformChanged.value(snapped)
                                         }
@@ -246,8 +252,10 @@ fun TouchGestureEngine(
                                     if (directTouchDragging) {
                                         ctrl.sendMouseButton(RemoteMouseButton.LEFT, false, dispId)
                                         if (allowRemote) latestOnRemoteClickCompleted.value()
-                                    } else if (!directTouchLongPressed && allowRemote) {
-                                        geo.containerToNormalized(directDownX, directDownY, false)?.let { norm ->
+                                    } else if (!directTouchPanningViewport && !directTouchLongPressed && allowRemote) {
+                                        geo.containerToUnit(directDownX, directDownY, false)?.let { (u, v) ->
+                                            val norm = SessionNormalizedCoord.fromUnit(u, v)
+                                            latestOnCursorMoved.value(u, v)
                                             latestOnTapRipple.value(directDownX, directDownY)
                                             ctrl.sendMouseMove(dispId, norm.x, norm.y)
                                             ctrl.sendMouseButton(RemoteMouseButton.LEFT, true, dispId, norm.x, norm.y)
@@ -259,6 +267,7 @@ fun TouchGestureEngine(
 
                                 directTouchActive = false
                                 directTouchDragging = false
+                                directTouchPanningViewport = false
                                 directTouchLongPressed = false
                                 maxTouchCountInGesture = 0
                                 event.changes.forEach { it.consume() }
@@ -275,6 +284,7 @@ fun TouchGestureEngine(
                                     directTouchDragging = false
                                 }
                                 directTouchActive = false
+                                directTouchPanningViewport = false
 
                                 val p0 = pressedChanges[0].position
                                 val p1 = pressedChanges[1].position
@@ -386,13 +396,20 @@ fun TouchGestureEngine(
                                         if (geo.containerToNormalized(x, y, clampToBounds = false) != null) {
                                             directTouchActive = true
                                             directTouchDragging = false
+                                            directTouchPanningViewport = false
                                             directTouchLongPressed = false
                                             directDownX = x
                                             directDownY = y
+                                            prevDirectX = x
+                                            prevDirectY = y
                                             holdCheckJob?.cancel()
                                             holdCheckJob = launch {
                                                 delay(DIRECT_TOUCH_LONG_PRESS_MS)
-                                                if (directTouchActive && !directTouchDragging && latestCanSend.value) {
+                                                if (directTouchActive &&
+                                                    !directTouchDragging &&
+                                                    !directTouchPanningViewport &&
+                                                    latestCanSend.value
+                                                ) {
                                                     directTouchLongPressed = true
                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     latestGeometry.value
@@ -410,15 +427,28 @@ fun TouchGestureEngine(
                                         }
                                     } else if (directTouchActive && !directTouchLongPressed) {
                                         val dist = hypot(x - directDownX, y - directDownY)
-                                        if (!directTouchDragging && dist > 8f * density && allowRemote) {
+                                        val keyboardOccluding = geo.bottomOccludedPx > 0.5f &&
+                                            geo.videoRect.height > geo.visibleHeightPx + 0.5f
+                                        if (!directTouchDragging && !directTouchPanningViewport && dist > 8f * density) {
                                             holdCheckJob?.cancel()
-                                            directTouchDragging = true
-                                            geo.containerToNormalized(directDownX, directDownY, true)?.let { start ->
-                                                ctrl.sendMouseMove(dispId, start.x, start.y)
-                                                ctrl.sendMouseButton(RemoteMouseButton.LEFT, true, dispId, start.x, start.y)
+                                            if (keyboardOccluding) {
+                                                // 键盘展开打字期间单指滑动直接平移视口，方便把下半屏被遮挡输入框拉到键盘上方！
+                                                directTouchPanningViewport = true
+                                            } else if (allowRemote) {
+                                                directTouchDragging = true
+                                                geo.containerToNormalized(directDownX, directDownY, true)?.let { start ->
+                                                    ctrl.sendMouseMove(dispId, start.x, start.y)
+                                                    ctrl.sendMouseButton(RemoteMouseButton.LEFT, true, dispId, start.x, start.y)
+                                                }
                                             }
                                         }
-                                        if (directTouchDragging && allowRemote) {
+                                        if (directTouchPanningViewport) {
+                                            latestOnTransformChanged.value(
+                                                geo.applyPinchAndPan(x, y, 1f, x - prevDirectX, y - prevDirectY),
+                                            )
+                                            prevDirectX = x
+                                            prevDirectY = y
+                                        } else if (directTouchDragging && allowRemote) {
                                             geo.containerToNormalized(x, y, clampToBounds = true)?.let { cur ->
                                                 ctrl.sendMouseMove(dispId, cur.x, cur.y)
                                             }
@@ -430,7 +460,7 @@ fun TouchGestureEngine(
                                     if (!finger.previousPressed) {
                                         prevDirectX = x
                                         prevDirectY = y
-                                    } else if (geo.transform.isZoomed) {
+                                    } else if (geo.canPanViewport) {
                                         latestOnTransformChanged.value(
                                             geo.applyPinchAndPan(x, y, 1f, x - prevDirectX, y - prevDirectY),
                                         )

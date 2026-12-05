@@ -6,13 +6,14 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.view.Display
+import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -20,8 +21,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -29,6 +30,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.nndesk.mobile.bridge.RemoteSessionController
 import com.nndesk.mobile.theme.NnDeskTheme
+import kotlin.math.roundToInt
 
 /**
  * 远程桌面会话窗口沉浸式横竖屏、系统栏隐藏、刘海挖孔延展与屏幕常亮生命周期控制器：
@@ -126,12 +128,12 @@ fun rememberDeviceMaxRefreshHz(): Float {
 
 /**
  * 零拷贝硬件解码 `SurfaceView` 视频渲染画布：
- * 1. 容器铺满 `videoCanvasBackdrop` 纯黑衬底，`SurfaceView` 按 `geometry.baseVideoRect` 等比居中布局，
- *    从根源避免 20:9 全面屏把 16:9 电脑桌面横向拉伸变形；
- * 2. 通过原生 `SurfaceView` 的硬件合成矩阵（`scaleX / scaleY / translationX / translationY`）执行 `1.0x–4.0x`
- *    无级缩放与平移，避免在捏合手势中频繁改变 View 尺寸导致 `surfaceChanged` 反复重建解码器；
- * 3. **生命周期铁律**：`surfaceCreated / surfaceChanged` 立即绑定 `AMediaCodec`；`surfaceDestroyed` 与组件销毁时
- *    **同步立即调用 `controller.detachSurface()`**，彻底根除退后台、锁屏息屏时的 `ANativeWindow` 野指针崩溃。
+ * 1. 采用原生 `FrameLayout(clipChildren = true)` 承载固定 `baseVideoRect` 像素尺寸的 `SurfaceView`：
+ *    当底部弹出内置 PC 键盘或系统输入法使外层可视容器高度缩小时，既在硬件图层级严格裁剪底部边界防溢出，
+ *    又保持 `SurfaceView` 本身宽高恒定不变，彻底避免键盘开合触发 `surfaceChanged` 重建解码器；
+ * 2. 通过 `scaleX / scaleY / translationX / surfaceTranslationYInVisibleBox` 实时驱动无级缩放与键盘避让上移，
+ *    保证硬解画面与 [SessionViewportGeometry.videoRect] 达到 `0.0px` 绝对重合；
+ * 3. **生命周期铁律**：`surfaceDestroyed` 与组件销毁时同步立即调用 `controller.detachSurface()`。
  */
 @Composable
 fun VideoSurfaceCanvas(
@@ -140,7 +142,6 @@ fun VideoSurfaceCanvas(
     modifier: Modifier = Modifier,
 ) {
     val colors = NnDeskTheme.colors
-    val density = LocalDensity.current
     val latestController = rememberUpdatedState(controller)
 
     DisposableEffect(controller) {
@@ -150,24 +151,26 @@ fun VideoSurfaceCanvas(
     }
 
     val baseRect = geometry.baseVideoRect
-    val baseWidthDp = with(density) { baseRect.width.coerceAtLeast(1f).toDp() }
-    val baseHeightDp = with(density) { baseRect.height.coerceAtLeast(1f).toDp() }
+    val baseWidthPx = baseRect.width.roundToInt().coerceAtLeast(1)
+    val baseHeightPx = baseRect.height.roundToInt().coerceAtLeast(1)
     val zoom = geometry.transform.zoom
     val panX = geometry.transform.panX
-    val panY = geometry.transform.panY
+    val surfaceTransY = geometry.surfaceTranslationYInVisibleBox
 
     Box(
         modifier = modifier
             .fillMaxSize()
+            .clipToBounds()
             .background(colors.videoCanvasBackdrop),
         contentAlignment = Alignment.Center,
     ) {
         if (!baseRect.isEmpty) {
             AndroidView(
-                modifier = Modifier.size(width = baseWidthDp, height = baseHeightDp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds(),
                 factory = { ctx ->
-                    SurfaceView(ctx).apply {
-                        // 布局尺寸变化时同步校准缩放中心锚点，保证缩放矩阵与 SessionViewportGeometry 严格重合
+                    val surfaceView = SurfaceView(ctx).apply {
                         addOnLayoutChangeListener { v, left, top, right, bottom, _, _, _, _ ->
                             val w = (right - left).toFloat()
                             val h = (bottom - top).toFloat()
@@ -199,14 +202,29 @@ fun VideoSurfaceCanvas(
                                 }
 
                                 override fun surfaceDestroyed(h: SurfaceHolder) {
-                                    // 必须在回调返回前同步立即解绑，防止底层硬解向已失效 Surface 推帧崩溃
                                     latestController.value.detachSurface()
                                 }
                             },
                         )
                     }
+                    FrameLayout(ctx).apply {
+                        clipChildren = true
+                        clipToPadding = true
+                        addView(
+                            surfaceView,
+                            FrameLayout.LayoutParams(baseWidthPx, baseHeightPx, Gravity.CENTER),
+                        )
+                    }
                 },
-                update = { surfaceView ->
+                update = { container ->
+                    val surfaceView = container.getChildAt(0) as? SurfaceView ?: return@AndroidView
+                    val lp = surfaceView.layoutParams as? FrameLayout.LayoutParams
+                    if (lp != null && (lp.width != baseWidthPx || lp.height != baseHeightPx)) {
+                        lp.width = baseWidthPx
+                        lp.height = baseHeightPx
+                        lp.gravity = Gravity.CENTER
+                        surfaceView.layoutParams = lp
+                    }
                     if (surfaceView.width > 0 && surfaceView.height > 0) {
                         surfaceView.pivotX = surfaceView.width * 0.5f
                         surfaceView.pivotY = surfaceView.height * 0.5f
@@ -214,7 +232,7 @@ fun VideoSurfaceCanvas(
                     surfaceView.scaleX = zoom
                     surfaceView.scaleY = zoom
                     surfaceView.translationX = panX
-                    surfaceView.translationY = panY
+                    surfaceView.translationY = surfaceTransY
                 },
             )
         }

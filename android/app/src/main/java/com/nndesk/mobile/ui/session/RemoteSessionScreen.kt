@@ -3,24 +3,16 @@ package com.nndesk.mobile.ui.session
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,14 +22,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nndesk.mobile.bridge.RemoteSessionController
 import com.nndesk.mobile.bridge.SessionInteractionMode
@@ -47,8 +37,13 @@ import kotlinx.coroutines.launch
 
 /**
  * 沉浸式远程桌面会话顶层视窗（`RemoteSessionScreen`）：
- * 统一编排 95%+ 纯净 `SurfaceView` 硬解画布、三态触控手势与蓝牙物理键鼠引擎、0ms 本地光标叠加层、
- * 贴边半透明吸附悬浮球、毛玻璃控制中心抽屉、电脑组合键三态粘滞扩展栏及多阶段连接/异常恢复弹层。
+ * 1. **可视区严格分栏与物理防越界裁剪**：视频画布与 0ms `CursorOverlay` 严格置于底部键盘面板上方的 `clipToBounds()` 可视区内，
+ *    从布局根源杜绝远端鼠标光标越界画到虚拟键盘或抽屉按键上；
+ * 2. **1:1 UU 内置紧凑 PC 虚拟全键盘 + 系统输入法双模无缝切换**：点击「虚拟键盘」默认优先呼出仅占底约 `36%` 的
+ *    半透毛玻璃 PC 全键盘（`PcVirtualKeyboard`），顶栏一键切换系统中文/语音输入法与紧凑扩展栏；
+ * 3. **键盘展开自动推屏跟随与 `1.0x` 垂直拖动**：当键盘面板展开缩小可视高度时，自动根据当前光标归一化 `Y` 坐标将远端画面平滑上移聚焦，
+ *    收起键盘后平滑归位；
+ * 4. **零背景重影与虚拟鼠标快捷胶囊**：控制中心或外部工具抽屉打开时自动隐藏悬浮球与顶部 HUD 胶囊。
  */
 @Composable
 fun RemoteSessionScreen(
@@ -57,15 +52,16 @@ fun RemoteSessionScreen(
     onOpenTerminal: () -> Unit,
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier,
+    externalOverlayOpen: Boolean = false,
+    onOpenPortForward: (() -> Unit)? = null,
 ) {
     val uiState by controller.state.collectAsStateWithLifecycle()
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val softwareKeyboardController = LocalSoftwareKeyboardController.current
 
-    // 沉浸式横竖屏与系统状态栏/挖孔屏管理
     SessionWindowImmersiveEffect(landscapeLocked = uiState.landscapeLocked)
 
-    // 当底层会话已彻底进入 CLOSED 终态时自动退出会话页面
     LaunchedEffect(uiState.phase) {
         if (uiState.phase == SessionLifecyclePhase.CLOSED) {
             onExitSession()
@@ -76,44 +72,44 @@ fun RemoteSessionScreen(
     val canvasFocusRequester = remember { FocusRequester() }
     val imeFocusRequester = remember { FocusRequester() }
 
-    // 本地 0ms 光标实时单位坐标（手指滑动同帧立即更新，零网络 RTT 延迟）
+    // 本地 0ms 光标实时单位坐标
     var cursorU by remember { mutableFloatStateOf(uiState.cursor.xUnit.coerceIn(0f, 1f)) }
     var cursorV by remember { mutableFloatStateOf(uiState.cursor.yUnit.coerceIn(0f, 1f)) }
 
-    // 画布双指捏合无级缩放（1.0x - 4.0x）与平移状态；切换远端显示器时归位 1.0x
+    // 画布双指捏合缩放与键盘避让平移状态；切换远端显示器时归位 1.0x
     var viewportTransform by remember(uiState.activeDisplayId) {
         mutableStateOf(ViewportTransform())
     }
 
-    // 贴边悬浮球位置与面板显隐状态
+    // 贴边悬浮球、虚拟鼠标胶囊、控制中心与双模键盘显隐状态
     var dockEdge by rememberSaveable { mutableStateOf(ControlBallDockEdge.RIGHT) }
     var ballVerticalFraction by rememberSaveable { mutableFloatStateOf(0.38f) }
     var controlCenterOpen by rememberSaveable { mutableStateOf(false) }
-    var shortcutBarVisible by rememberSaveable { mutableStateOf(false) }
+    var keyboardMode by rememberSaveable { mutableStateOf(SessionKeyboardMode.HIDDEN) }
     var showTelemetryPill by rememberSaveable { mutableStateOf(true) }
+    var showVirtualMousePad by rememberSaveable { mutableStateOf(false) }
     var externalMouseActive by remember { mutableStateOf(false) }
 
-    // 触屏直点轻量点击涟漪动画
     val rippleAnim = remember { Animatable(1f) }
     var rippleOrigin by remember { mutableStateOf<Pair<Float, Float>?>(null) }
 
-    // 电脑扩展栏三态粘滞修饰键状态机
     val stickyMachine = remember { StickyModifierMachine() }
     var modifierStates by remember { mutableStateOf(stickyMachine.snapshot()) }
 
+    val canSendInput = uiState.phase == SessionLifecyclePhase.STREAMING &&
+        uiState.interactionMode != SessionInteractionMode.VIEW_ONLY
+
     fun dispatchKeyboardWireCommands(commands: List<KeyboardWireCommand>) {
         if (commands.isEmpty()) return
-        val canSend = uiState.phase == SessionLifecyclePhase.STREAMING &&
-            uiState.interactionMode != SessionInteractionMode.VIEW_ONLY
         for (cmd in commands) {
             when (cmd) {
                 is KeyboardWireCommand.HidKey -> {
-                    if (canSend || !cmd.pressed) {
+                    if (canSendInput || !cmd.pressed) {
                         controller.sendKeyHid(cmd.hidUsage, cmd.pressed, cmd.modifiersMask)
                     }
                 }
                 is KeyboardWireCommand.UnicodeText -> {
-                    if (canSend) controller.sendText(cmd.text)
+                    if (canSendInput) controller.sendText(cmd.text)
                 }
                 KeyboardWireCommand.ReleaseAllModifiers -> {
                     controller.releaseAllModifiers()
@@ -129,7 +125,6 @@ fun RemoteSessionScreen(
         dispatchKeyboardWireCommands(cmds)
     }
 
-    // 死守零卡键生命周期铁律
     SessionModifierReleaseGuard(
         controller = controller,
         interactionMode = uiState.interactionMode,
@@ -140,17 +135,25 @@ fun RemoteSessionScreen(
         },
     )
 
-    // 观看模式自动收起底部虚拟键盘扩展栏；切回指针模式时同步最新光标落点
+    // 观看模式自动收起虚拟键盘；切回内置 PC 键盘或隐藏键盘时确保系统 IME 隐藏并归还画布焦点
     LaunchedEffect(uiState.interactionMode) {
         if (uiState.interactionMode == SessionInteractionMode.VIEW_ONLY) {
-            shortcutBarVisible = false
+            keyboardMode = SessionKeyboardMode.HIDDEN
         } else if (uiState.interactionMode == SessionInteractionMode.POINTER) {
             cursorU = uiState.cursor.xUnit.coerceIn(0f, 1f)
             cursorV = uiState.cursor.yUnit.coerceIn(0f, 1f)
         }
     }
 
-    val rippleDurationMs = NnDeskTheme.motion.transitionDurationMs.coerceAtLeast(80)
+    LaunchedEffect(keyboardMode) {
+        if (keyboardMode != SessionKeyboardMode.SYSTEM_IME) {
+            softwareKeyboardController?.hide()
+            runCatching { canvasFocusRequester.requestFocus() }
+        }
+    }
+
+    val transitionMs = NnDeskTheme.motion.transitionDurationMs
+    val rippleDurationMs = transitionMs.coerceAtLeast(80)
 
     fun gracefulExitSession() {
         resetAndReleaseModifiers()
@@ -158,11 +161,14 @@ fun RemoteSessionScreen(
         onExitSession()
     }
 
-    // 系统返回手势分层处理：先关抽屉 -> 再收键盘扩展栏 -> 最后呼出控制中心确认或优雅退出
+    // 系统返回手势分层处理：先关抽屉 -> 再收虚拟键盘 -> 最后呼出控制中心确认退出
     BackHandler {
         when {
             controlCenterOpen -> controlCenterOpen = false
-            shortcutBarVisible -> shortcutBarVisible = false
+            keyboardMode != SessionKeyboardMode.HIDDEN -> {
+                resetAndReleaseModifiers()
+                keyboardMode = SessionKeyboardMode.HIDDEN
+            }
             uiState.phase != SessionLifecyclePhase.STREAMING -> gracefulExitSession()
             else -> {
                 resetAndReleaseModifiers()
@@ -171,97 +177,235 @@ fun RemoteSessionScreen(
         }
     }
 
+    val effectiveKeyboardMode = if (uiState.interactionMode == SessionInteractionMode.VIEW_ONLY) {
+        SessionKeyboardMode.HIDDEN
+    } else {
+        keyboardMode
+    }
+    val anyOverlayOpen = controlCenterOpen || externalOverlayOpen
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(NnDeskTheme.colors.videoCanvasBackdrop),
     ) {
-        val containerWidthPx = with(density) { maxWidth.toPx() }
-        val containerHeightPx = with(density) { maxHeight.toPx() }
+        val fullWidthPx = with(density) { maxWidth.toPx() }
+        val fullHeightPx = with(density) { maxHeight.toPx() }
+
+        var measuredVisibleHeightPx by remember(fullHeightPx) { mutableFloatStateOf(fullHeightPx) }
+        val rawBottomOccludedPx = (fullHeightPx - measuredVisibleHeightPx).coerceAtLeast(0f)
+
+        // 当键盘收起且未放大时自动复位平移；当键盘展开缩小可视高度时自动按当前光标 Y 平滑上移聚焦！
+        val isKeyboardOccluding = rawBottomOccludedPx > 8f
+        LaunchedEffect(isKeyboardOccluding, rawBottomOccludedPx) {
+            if (!isKeyboardOccluding) {
+                if (!viewportTransform.isZoomed && (viewportTransform.panX != 0f || viewportTransform.panY != 0f)) {
+                    viewportTransform = ViewportTransform()
+                }
+            } else {
+                val probeGeo = SessionViewportGeometry(
+                    containerWidthPx = fullWidthPx,
+                    containerHeightPx = fullHeightPx,
+                    rawRemoteWidth = uiState.videoWidth,
+                    rawRemoteHeight = uiState.videoHeight,
+                    rawTransform = viewportTransform,
+                    rawBottomOccludedPx = rawBottomOccludedPx,
+                )
+                val followed = probeGeo.followCursorInVisibleViewport(
+                    cursorU = cursorU,
+                    cursorV = cursorV,
+                    marginFraction = 0.14f,
+                )
+                if (followed != viewportTransform) {
+                    viewportTransform = followed
+                }
+            }
+        }
+
+        // 平滑过渡键盘开合带来的垂直避让偏移，手势拖拽中保持即时响应
+        val animatedPanY by animateFloatAsState(
+            targetValue = viewportTransform.panY,
+            animationSpec = tween(durationMillis = transitionMs, easing = FastOutSlowInEasing),
+            label = "sessionViewportPanY",
+        )
+        val renderedTransform = ViewportTransform(
+            zoom = viewportTransform.zoom,
+            panX = viewportTransform.panX,
+            panY = animatedPanY,
+        )
 
         val geometry = remember(
-            containerWidthPx,
-            containerHeightPx,
+            fullWidthPx,
+            fullHeightPx,
+            measuredVisibleHeightPx,
             uiState.videoWidth,
             uiState.videoHeight,
-            viewportTransform,
+            renderedTransform,
         ) {
             SessionViewportGeometry(
-                containerWidthPx = containerWidthPx,
-                containerHeightPx = containerHeightPx,
+                containerWidthPx = fullWidthPx,
+                containerHeightPx = fullHeightPx,
                 rawRemoteWidth = uiState.videoWidth,
                 rawRemoteHeight = uiState.videoHeight,
-                rawTransform = viewportTransform,
+                rawTransform = renderedTransform,
+                rawBottomOccludedPx = rawBottomOccludedPx,
             )
         }
 
-        val canSendInput = uiState.phase == SessionLifecyclePhase.STREAMING &&
-            uiState.interactionMode != SessionInteractionMode.VIEW_ONLY
-
-        // 第 1 & 2 层：三态手势与外设捕获 + 零拷贝 SurfaceView 视频画布 + 0ms 光标层
-        TouchGestureEngine(
-            controller = controller,
-            interactionMode = uiState.interactionMode,
-            canSendRemoteInput = canSendInput,
-            activeDisplayId = uiState.activeDisplayId,
-            geometry = geometry,
-            cursorU = cursorU,
-            cursorV = cursorV,
-            activeModifiersMask = stickyMachine.activeModifierMask(),
-            canvasFocusRequester = canvasFocusRequester,
-            onCursorMoved = { nextU, nextV ->
-                cursorU = nextU
-                cursorV = nextV
-            },
-            onTransformChanged = { nextTf ->
-                viewportTransform = nextTf
-            },
-            onRemoteClickCompleted = {
-                dispatchKeyboardWireCommands(stickyMachine.onPointerClickCompleted())
-            },
-            onDirectTouchTapRipple = { rx, ry ->
-                rippleOrigin = rx to ry
-                scope.launch {
-                    rippleAnim.snapTo(0f)
-                    rippleAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(rippleDurationMs),
-                    )
-                    rippleOrigin = null
-                }
-            },
-            onExternalMouseDetected = {
-                externalMouseActive = true
-                shortcutBarVisible = false
-            },
-            onExternalKeyboardDetected = {
-                shortcutBarVisible = false
-            },
+        // 上下分栏结构：上方 weight(1f) 为严格 clipToBounds 的纯净画面与光标区，下方为紧凑键盘面板
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding(),
         ) {
-            VideoSurfaceCanvas(
-                controller = controller,
-                geometry = geometry,
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clipToBounds()
+                    .onSizeChanged { sz ->
+                        if (sz.height > 0) {
+                            measuredVisibleHeightPx = sz.height.toFloat()
+                        }
+                    },
+            ) {
+                // 第 1 & 2 层：三态手势与外设捕获 + 硬件裁剪 SurfaceView + 0ms 防越界光标层
+                TouchGestureEngine(
+                    controller = controller,
+                    interactionMode = uiState.interactionMode,
+                    canSendRemoteInput = canSendInput,
+                    activeDisplayId = uiState.activeDisplayId,
+                    geometry = geometry,
+                    cursorU = cursorU,
+                    cursorV = cursorV,
+                    activeModifiersMask = stickyMachine.activeModifierMask(),
+                    canvasFocusRequester = canvasFocusRequester,
+                    onCursorMoved = { nextU, nextV ->
+                        cursorU = nextU
+                        cursorV = nextV
+                    },
+                    onTransformChanged = { nextTf ->
+                        viewportTransform = nextTf
+                    },
+                    onRemoteClickCompleted = {
+                        dispatchKeyboardWireCommands(stickyMachine.onPointerClickCompleted())
+                    },
+                    onDirectTouchTapRipple = { rx, ry ->
+                        rippleOrigin = rx to ry
+                        scope.launch {
+                            rippleAnim.snapTo(0f)
+                            rippleAnim.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(rippleDurationMs),
+                            )
+                            rippleOrigin = null
+                        }
+                    },
+                    onExternalMouseDetected = {
+                        externalMouseActive = true
+                    },
+                    onExternalKeyboardDetected = {
+                        if (keyboardMode == SessionKeyboardMode.BUILTIN_PC) {
+                            keyboardMode = SessionKeyboardMode.HIDDEN
+                        }
+                    },
+                ) {
+                    VideoSurfaceCanvas(
+                        controller = controller,
+                        geometry = geometry,
+                    )
 
-            val activeRipple = rippleOrigin?.let { (rx, ry) ->
-                DirectTouchRippleState(
-                    containerX = rx,
-                    containerY = ry,
-                    progress = rippleAnim.value,
+                    val activeRipple = rippleOrigin?.let { (rx, ry) ->
+                        DirectTouchRippleState(
+                            containerX = rx,
+                            containerY = ry,
+                            progress = rippleAnim.value,
+                        )
+                    }
+                    CursorOverlay(
+                        interactionMode = uiState.interactionMode,
+                        externalMouseActive = externalMouseActive,
+                        cursorU = cursorU,
+                        cursorV = cursorV,
+                        remoteCursor = uiState.cursor,
+                        geometry = geometry,
+                        touchRipple = activeRipple,
+                    )
+                }
+
+                // 第 3 层：顶缘状态胶囊（抽屉打开时自动隐藏，彻底消除背景重影）
+                SessionTopStatusOverlay(
+                    showTelemetryPill = showTelemetryPill,
+                    interactionMode = uiState.interactionMode,
+                    phase = uiState.phase,
+                    reconnectAttempt = uiState.reconnectAttempt,
+                    telemetry = uiState.telemetry,
+                    bannerMessage = uiState.bannerMessage,
+                    overlayOpen = anyOverlayOpen,
+                    onUnlockViewOnly = {
+                        controller.setInteractionMode(SessionInteractionMode.POINTER)
+                    },
+                    onRetryReconnect = { controller.reconnect() },
+                    onExitSession = ::gracefulExitSession,
+                    onDismissBanner = { controller.dismissBanner() },
+                )
+
+                // 第 4 层：可选 UU 虚拟鼠标左右键 / 拖拽锁 / 滚轮悬浮小胶囊
+                VirtualMouseFloatingPad(
+                    visible = showVirtualMousePad && !anyOverlayOpen,
+                    canSendRemoteInput = canSendInput,
+                    containerWidthPx = fullWidthPx,
+                    containerHeightPx = geometry.visibleHeightPx,
+                    activeDisplayId = uiState.activeDisplayId,
+                    cursorU = cursorU,
+                    cursorV = cursorV,
+                    controller = controller,
+                    onRemoteClickCompleted = {
+                        dispatchKeyboardWireCommands(stickyMachine.onPointerClickCompleted())
+                    },
+                    onRequestHide = { showVirtualMousePad = false },
+                )
+
+                // 第 5 层：2B 陶瓷白·苹果蓝几何徽标 + 延迟微胶囊悬浮球（抽屉打开时自动隐藏）
+                FloatingControlBall(
+                    containerWidthPx = fullWidthPx,
+                    containerHeightPx = geometry.visibleHeightPx,
+                    dockEdge = dockEdge,
+                    verticalFraction = ballVerticalFraction,
+                    interactionMode = uiState.interactionMode,
+                    phase = uiState.phase,
+                    telemetry = uiState.telemetry,
+                    controlCenterOpen = controlCenterOpen,
+                    hiddenByOverlay = externalOverlayOpen,
+                    onDockChanged = { nextEdge, nextFrac ->
+                        dockEdge = nextEdge
+                        ballVerticalFraction = nextFrac
+                    },
+                    onClick = {
+                        resetAndReleaseModifiers()
+                        controlCenterOpen = true
+                    },
                 )
             }
-            CursorOverlay(
-                interactionMode = uiState.interactionMode,
-                externalMouseActive = externalMouseActive,
-                cursorU = cursorU,
-                cursorV = cursorV,
-                remoteCursor = uiState.cursor,
-                geometry = geometry,
-                touchRipple = activeRipple,
+
+            // 第 6 层：底部双模虚拟键盘坞（默认内置 36% 紧凑 PC 全键盘，支持一键切换系统中文/语音输入法）
+            SessionBottomKeyboardDock(
+                effectiveKeyboardMode = effectiveKeyboardMode,
+                peerOs = uiState.peerOs,
+                fullWidthPx = fullWidthPx,
+                fullHeightPx = fullHeightPx,
+                canSendInput = canSendInput,
+                stickyMachine = stickyMachine,
+                modifierStates = modifierStates,
+                imeFocusRequester = imeFocusRequester,
+                controller = controller,
+                onDispatchCommands = ::dispatchKeyboardWireCommands,
+                onResetAndRelease = ::resetAndReleaseModifiers,
+                onChangeMode = { keyboardMode = it },
             )
         }
 
-        // 第 3 层：多阶段建连握手轻卡片 / 连接失败恢复卡（严格对齐 design-mobile.md §6）
+        // 第 7 层：多阶段建连握手轻卡片 / 连接失败恢复卡
         SessionLifecycleStateCardOverlay(
             phase = uiState.phase,
             peerName = uiState.peerName,
@@ -270,76 +414,16 @@ fun RemoteSessionScreen(
             onCancelOrExit = ::gracefulExitSession,
         )
 
-        // 第 4 层：顶部穿透式遥测微胶囊、观看模式锁标与断线重连提示条
-        SessionTopStatusOverlay(
-            showTelemetryPill = showTelemetryPill,
-            interactionMode = uiState.interactionMode,
-            phase = uiState.phase,
-            reconnectAttempt = uiState.reconnectAttempt,
-            telemetry = uiState.telemetry,
-            bannerMessage = uiState.bannerMessage,
-            onUnlockViewOnly = {
-                controller.setInteractionMode(SessionInteractionMode.POINTER)
-            },
-            onRetryReconnect = { controller.reconnect() },
-            onExitSession = ::gracefulExitSession,
-            onDismissBanner = { controller.dismissBanner() },
-        )
-
-        // 第 5 层：贴边半透明可拖拽吸附悬浮球
-        FloatingControlBall(
-            containerWidthPx = containerWidthPx,
-            containerHeightPx = containerHeightPx,
-            dockEdge = dockEdge,
-            verticalFraction = ballVerticalFraction,
-            interactionMode = uiState.interactionMode,
-            phase = uiState.phase,
-            telemetry = uiState.telemetry,
-            controlCenterOpen = controlCenterOpen,
-            onDockChanged = { nextEdge, nextFrac ->
-                dockEdge = nextEdge
-                ballVerticalFraction = nextFrac
-            },
-            onClick = {
-                resetAndReleaseModifiers()
-                controlCenterOpen = true
-            },
-        )
-
-        // 第 6 层：紧贴软键盘顶部的电脑组合键三态粘滞扩展栏
-        ExtendedShortcutBar(
-            visible = shortcutBarVisible && uiState.interactionMode != SessionInteractionMode.VIEW_ONLY,
-            peerOs = uiState.peerOs,
-            modifierStates = modifierStates,
-            imeFocusRequester = imeFocusRequester,
-            onModifierTap = { mod, nowMs ->
-                dispatchKeyboardWireCommands(stickyMachine.onModifierTap(mod, nowMs))
-            },
-            onOrdinaryKeyTap = { hid ->
-                dispatchKeyboardWireCommands(stickyMachine.onOrdinaryKeyTap(hid))
-            },
-            onChordTap = { mods, hid ->
-                dispatchKeyboardWireCommands(stickyMachine.onChordTap(mods, hid))
-            },
-            onSoftTextCommitted = { text ->
-                dispatchKeyboardWireCommands(stickyMachine.onSoftInputText(text))
-            },
-            onCollapseBar = {
-                shortcutBarVisible = false
-                runCatching { canvasFocusRequester.requestFocus() }
-            },
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
-
-        // 第 7 层：毛玻璃控制中心抽屉
+        // 第 8 层：毛玻璃控制中心抽屉
         ControlCenterSheet(
             visible = controlCenterOpen,
             dockEdge = dockEdge,
-            containerWidthPx = containerWidthPx,
-            containerHeightPx = containerHeightPx,
+            containerWidthPx = fullWidthPx,
+            containerHeightPx = fullHeightPx,
             deviceMaxRefreshHz = deviceMaxRefreshHz,
-            isCanvasZoomed = geometry.transform.isZoomed,
+            isCanvasZoomed = geometry.transform.isZoomed || geometry.transform.panY != 0f,
             showTelemetryPill = showTelemetryPill,
+            showVirtualMousePad = showVirtualMousePad,
             uiState = uiState,
             controller = controller,
             onDismiss = { controlCenterOpen = false },
@@ -348,140 +432,31 @@ fun RemoteSessionScreen(
                     controller.setInteractionMode(SessionInteractionMode.POINTER)
                 }
                 externalMouseActive = false
-                shortcutBarVisible = true
+                keyboardMode = SessionKeyboardMode.BUILTIN_PC
             },
             onResetCanvasZoom = {
                 viewportTransform = ViewportTransform()
             },
             onToggleTelemetryPill = { showTelemetryPill = it },
+            onToggleVirtualMousePad = { showVirtualMousePad = it },
             onOpenFileTransfer = {
                 resetAndReleaseModifiers()
+                keyboardMode = SessionKeyboardMode.HIDDEN
                 onOpenFileTransfer()
             },
             onOpenTerminal = {
                 resetAndReleaseModifiers()
+                keyboardMode = SessionKeyboardMode.HIDDEN
                 onOpenTerminal()
+            },
+            onOpenPortForward = onOpenPortForward?.let { openPf ->
+                {
+                    resetAndReleaseModifiers()
+                    keyboardMode = SessionKeyboardMode.HIDDEN
+                    openPf()
+                }
             },
             onExitSession = ::gracefulExitSession,
         )
-    }
-}
-
-/**
- * 多阶段连接握手与终态失败恢复居中轻卡片（严格杜绝假进度条与不可取消死锁）。
- */
-@Composable
-private fun SessionLifecycleStateCardOverlay(
-    phase: SessionLifecyclePhase,
-    peerName: String,
-    errorMessage: String?,
-    onRetry: () -> Unit,
-    onCancelOrExit: () -> Unit,
-) {
-    val colors = NnDeskTheme.colors
-    val typography = NnDeskTheme.typography
-    val shapes = NnDeskTheme.shapes
-    val metrics = NnDeskTheme.metrics
-
-    val connectingStageText = when (phase) {
-        SessionLifecyclePhase.IDLE,
-        SessionLifecyclePhase.RESOLVING_PEER,
-        -> "正在寻址远端主机…"
-        SessionLifecyclePhase.CONNECTING_TRANSPORT -> "正在建立端到端加密通道…"
-        SessionLifecyclePhase.AUTHENTICATING -> "正在验证连接权限与身份凭证…"
-        SessionLifecyclePhase.NEGOTIATING_STREAM -> "正在协商超低延迟硬件视频流…"
-        SessionLifecyclePhase.DISCONNECTING -> "正在安全回收远控会话…"
-        else -> null
-    }
-
-    if (connectingStageText == null && phase != SessionLifecyclePhase.FAILED) {
-        return
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.scrim),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(min = 260.dp, max = 360.dp)
-                .clip(shapes.card)
-                .background(colors.popupSurface)
-                .border(metrics.hairline, colors.popupBorder, shapes.card)
-                .padding(metrics.xl),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(metrics.md),
-        ) {
-            if (phase == SessionLifecyclePhase.FAILED) {
-                Text(
-                    text = "连接未能建立",
-                    style = typography.heading,
-                    color = colors.foreground,
-                )
-                Text(
-                    text = errorMessage?.takeIf { it.isNotBlank() } ?: "远端主机未响应或网络不可达，请检查设备在线状态后重试。",
-                    style = typography.body,
-                    color = colors.muted,
-                    textAlign = TextAlign.Center,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(metrics.sm)) {
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = metrics.minTouchTarget)
-                            .clip(shapes.ctrl)
-                            .background(colors.surfaceSubtle)
-                            .border(metrics.hairline, colors.borderStrong, shapes.ctrl)
-                            .clickable(role = Role.Button, onClick = onCancelOrExit)
-                            .padding(horizontal = 18.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(text = "返回", style = typography.bodyMedium, color = colors.foreground)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = metrics.minTouchTarget)
-                            .clip(shapes.ctrl)
-                            .background(colors.accent)
-                            .clickable(role = Role.Button, onClick = onRetry)
-                            .padding(horizontal = 18.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(text = "重新连接", style = typography.bodyMedium, color = colors.primaryForeground)
-                    }
-                }
-            } else {
-                CircularProgressIndicator(
-                    color = colors.accent,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(30.dp),
-                )
-                Text(
-                    text = peerName,
-                    style = typography.heading,
-                    color = colors.foreground,
-                )
-                Text(
-                    text = connectingStageText ?: "",
-                    style = typography.sm,
-                    color = colors.muted,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = metrics.minTouchTarget)
-                        .clip(shapes.ctrl)
-                        .background(colors.surfaceSubtle)
-                        .border(metrics.hairline, colors.borderStrong, shapes.ctrl)
-                        .clickable(role = Role.Button, onClick = onCancelOrExit)
-                        .padding(horizontal = 20.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(text = "取消连接", style = typography.smMedium, color = colors.foreground)
-                }
-            }
-        }
     }
 }

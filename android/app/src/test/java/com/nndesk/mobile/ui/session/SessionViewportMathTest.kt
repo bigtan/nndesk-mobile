@@ -10,13 +10,13 @@ import kotlin.math.abs
 
 /**
  * [SessionViewportGeometry] 与 [SessionNormalizedCoord] 的外置 JVM 单元测试：
- * 覆盖黑边剔除、无级焦点缩放、平移防越界夹紧、像素级正反算闭环与高刷档位推导。
+ * 覆盖黑边剔除、无级焦点缩放、键盘顶起遮挡感知（`bottomOccludedPx`）下的自动上移聚焦与 `1.0x` 垂直拖动、
+ * 可视区外触点拦截、像素级正反算闭环与高刷档位推导。
  */
 class SessionViewportMathTest {
 
     @Test
     fun `pillarbox landscape container rejects black bar touches and maps active rect accurately`() {
-        // 2400x1080 (20:9 Pixel 8 横屏) 承载 1920x1080 (16:9 电脑桌面) -> 左右各 240px 黑边
         val geometry = SessionViewportGeometry(
             containerWidthPx = 2400f,
             containerHeightPx = 1080f,
@@ -29,16 +29,13 @@ class SessionViewportMathTest {
         assertEquals(1920f, geometry.videoRect.width, 0.01f)
         assertEquals(1080f, geometry.videoRect.height, 0.01f)
 
-        // 左右黑边触点在非夹紧模式下必须返回 null（防止触屏直点误触桌面边缘）
         assertNull(geometry.containerToNormalized(120f, 540f, clampToBounds = false))
         assertNull(geometry.containerToNormalized(2280f, 540f, clampToBounds = false))
 
-        // 拖拽途中开启夹紧时安全吸附至 0 与 65535
         val clampedLeft = geometry.containerToNormalized(80f, 540f, clampToBounds = true)
         assertNotNull(clampedLeft)
         assertEquals(0, clampedLeft!!.x)
 
-        // 画面精确左上角与右下角映射至远端首尾像素
         val topLeft = geometry.containerToNormalized(240f, 0f)!!
         assertEquals(0 to 0, topLeft.toRemotePixel(1920, 1080))
 
@@ -80,7 +77,6 @@ class SessionViewportMathTest {
 
     @Test
     fun `zoom and pan clamp enforces 1x to 4x bounds and prevents exposing empty margins`() {
-        // 1.0x 缩放下任何平移尝试均归零居中
         val at1x = SessionViewportGeometry(
             containerWidthPx = 2400f,
             containerHeightPx = 1080f,
@@ -92,7 +88,6 @@ class SessionViewportMathTest {
         assertEquals(0f, at1x.transform.panX, 0.001f)
         assertEquals(0f, at1x.transform.panY, 0.001f)
 
-        // 超出 4.0x 上限且带极端平移时，视频左右上下边缘绝不缩进容器内部
         val atMax = SessionViewportGeometry(
             containerWidthPx = 2400f,
             containerHeightPx = 1080f,
@@ -103,6 +98,78 @@ class SessionViewportMathTest {
         assertEquals(4.0f, atMax.transform.zoom, 0.001f)
         assertEquals(0f, atMax.videoRect.left, 0.05f)
         assertEquals(1080f, atMax.videoRect.bottom, 0.05f)
+    }
+
+    @Test
+    fun `keyboard bottom occlusion auto shifts lower cursor into visible area and allows 1x vertical pan`() {
+        // 横屏 2400x1080，弹出高 400px 的键盘后上方可视区高度为 680px
+        val occluded = SessionViewportGeometry(
+            containerWidthPx = 2400f,
+            containerHeightPx = 1080f,
+            rawRemoteWidth = 1920,
+            rawRemoteHeight = 1080,
+            rawBottomOccludedPx = 400f,
+        )
+        assertEquals(680f, occluded.visibleHeightPx, 0.01f)
+        assertEquals(1920f, occluded.baseVideoRect.width, 0.01f)
+        assertEquals(1080f, occluded.baseVideoRect.height, 0.01f)
+        assertTrue("键盘遮挡下半屏时 1.0x 也应允许视口垂直推移", occluded.canPanViewport)
+
+        // 落在键盘遮挡区 (y = 750 > 680) 的非夹紧触点必须返回 null，杜绝误点穿越
+        assertNull(occluded.containerToNormalized(1200f, 750f, clampToBounds = false))
+
+        // 当光标位于远端桌面底部输入框 (cursorV = 0.90 -> 初始 y = 972 > 680) 时自动平滑上移聚焦至可视区内
+        val focusedTf = occluded.followCursorInVisibleViewport(
+            cursorU = 0.5f,
+            cursorV = 0.90f,
+            marginFraction = 0.12f,
+        )
+        assertTrue("画面中心应向上负向推移: ${focusedTf.panY}", focusedTf.panY < -250f)
+
+        val afterFocus = SessionViewportGeometry(
+            containerWidthPx = 2400f,
+            containerHeightPx = 1080f,
+            rawRemoteWidth = 1920,
+            rawRemoteHeight = 1080,
+            rawTransform = focusedTf,
+            rawBottomOccludedPx = 400f,
+        )
+        val (_, cursorScreenY) = afterFocus.unitToContainer(0.5f, 0.90f)
+        assertTrue("聚焦后光标必须位于键盘顶缘 680px 之上: $cursorScreenY", cursorScreenY in 80f..600f)
+
+        // 验证 1.0x 倍率下向上拖动到底时，可将远端最底部像素 v=1.0 精确拉齐到 y = 680px（键盘顶缘）
+        val pannedToBottom = occluded.applyPinchAndPan(
+            focalX = 1200f,
+            focalY = 340f,
+            zoomChange = 1.0f,
+            panDeltaX = 0f,
+            panDeltaY = -999f,
+        )
+        assertEquals(-400f, pannedToBottom.panY, 0.01f)
+        val bottomAlignedGeo = SessionViewportGeometry(
+            containerWidthPx = 2400f,
+            containerHeightPx = 1080f,
+            rawRemoteWidth = 1920,
+            rawRemoteHeight = 1080,
+            rawTransform = pannedToBottom,
+            rawBottomOccludedPx = 400f,
+        )
+        assertEquals(680f, bottomAlignedGeo.videoRect.bottom, 0.01f)
+        // 验证居中裁剪容器内的 SurfaceView 硬件偏移量严格对齐 videoRect.centerY
+        val expectedSurfaceCenterY = bottomAlignedGeo.visibleHeightPx * 0.5f +
+            bottomAlignedGeo.surfaceTranslationYInVisibleBox
+        assertEquals(bottomAlignedGeo.videoRect.centerY, expectedSurfaceCenterY, 0.01f)
+
+        // 收起键盘（rawBottomOccludedPx = 0f）后 1.0x 平移自动归零回正
+        val restored = SessionViewportGeometry(
+            containerWidthPx = 2400f,
+            containerHeightPx = 1080f,
+            rawRemoteWidth = 1920,
+            rawRemoteHeight = 1080,
+            rawTransform = pannedToBottom,
+            rawBottomOccludedPx = 0f,
+        )
+        assertEquals(0f, restored.transform.panY, 0.01f)
     }
 
     @Test
@@ -161,6 +228,12 @@ class SessionViewportMathTest {
         )
         assertEquals(ViewportTransform(1f, 0f, 0f), snapped)
 
+        val preservedWhenOccluded = SessionViewportGeometry.snapNearIdentityTransform(
+            ViewportTransform(zoom = 1.01f, panX = 10f, panY = -260f),
+            preservePanYWhenUnzoomed = true,
+        )
+        assertEquals(ViewportTransform(1f, 0f, -260f), preservedWhenOccluded)
+
         val kept = SessionViewportGeometry.snapNearIdentityTransform(
             ViewportTransform(zoom = 1.35f, panX = 40f, panY = -20f),
         )
@@ -173,7 +246,6 @@ class SessionViewportMathTest {
             rawRemoteHeight = 1080,
             rawTransform = ViewportTransform(zoom = 2.5f, panX = 0f, panY = 0f),
         )
-        // 光标推向最右端 u=0.98 时，画布中心应向左负向平移以将右边缘拉入安全视野内
         val followed = zoomed.followCursorInZoomedViewport(cursorU = 0.98f, cursorV = 0.5f)
         assertTrue(followed.panX < 0f)
         val followedGeo = SessionViewportGeometry(2400f, 1080f, 1920, 1080, followed)

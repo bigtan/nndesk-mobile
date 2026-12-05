@@ -1,31 +1,31 @@
 // @author kongweiguang
 package com.nndesk.mobile.ui.session
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,13 +40,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.nndesk.mobile.bridge.SessionInteractionMode
@@ -67,11 +74,10 @@ enum class ControlBallDockEdge {
 }
 
 /**
- * 贴边半透明可吸附悬浮球（`FloatingControlBall`，严格对齐 `design-mobile.md` §4.3）：
- * - 视觉直径 `44.dp`，外围保证 `48.dp × 48.dp` 触控热区，安全避让摄像头挖孔区；
- * - 支持全画布自由拖拽调整高度，松手后以 `140ms` 平滑吸附至左/右最近屏幕边缘；
- * - 闲置 `3000ms` 自动降为 `0.42f` 轻透态并向贴边方向内缩 `10.dp`，触碰瞬间恢复 `0.94f` 清晰态；
- * - 观看模式下中心切换为醒目安全锁图标，右下角嵌 `8.dp` 实时链路状态圆点。
+ * 贴边半透明可吸附悬浮球与微胶囊（`FloatingControlBall`，对标网易 UU 远程与 `nndesk-logo.svg`）：
+ * - 内部采用 `Canvas` 1:1 矢量绘制 **2B 陶瓷白底·苹果蓝几何徽标 + 右上角灵动圆点**（观看模式切换为琥珀安全锁）；
+ * - 活跃展开态一体化呈现 `[2B 徽标 · ● 4ms]` 信号微胶囊，闲置 `3000ms` 自动收拢为紧凑圆球、降透至 `0.48f` 并轻收 `10.dp`；
+ * - 当 `ControlCenterSheet` 或外部工具抽屉打开（[hiddenByOverlay] 为 `true`）时自动平滑隐藏，彻底根除抽屉背景透底重影。
  */
 @Composable
 fun FloatingControlBall(
@@ -86,8 +92,10 @@ fun FloatingControlBall(
     onDockChanged: (ControlBallDockEdge, Float) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    hiddenByOverlay: Boolean = false,
 ) {
     if (containerWidthPx <= 0f || containerHeightPx <= 0f) return
+    if (controlCenterOpen || hiddenByOverlay) return
 
     val colors = NnDeskTheme.colors
     val typography = NnDeskTheme.typography
@@ -104,24 +112,20 @@ fun FloatingControlBall(
     val safeRightPx = with(density) {
         (cutoutPadding.calculateRightPadding(layoutDirection) + 6.dp).toPx()
     }
-    val safeTopPx = with(density) { (cutoutPadding.calculateTopPadding() + 12.dp).toPx() }
-    val safeBottomPx = with(density) { (cutoutPadding.calculateBottomPadding() + 16.dp).toPx() }
-    val hitSizePx = with(density) { metrics.minTouchTarget.toPx() }
-
-    val minX = safeLeftPx
-    val maxX = (containerWidthPx - safeRightPx - hitSizePx).coerceAtLeast(minX)
-    val minY = safeTopPx
-    val maxY = (containerHeightPx - safeBottomPx - hitSizePx).coerceAtLeast(minY)
+    val safeTopPx = with(density) { (cutoutPadding.calculateTopPadding() + 10.dp).toPx() }
+    val safeBottomPx = with(density) { (cutoutPadding.calculateBottomPadding() + 10.dp).toPx() }
+    val minTouchPx = with(density) { metrics.minTouchTarget.toPx() }
+    val initialExpandedWidthPx = with(density) { 94.dp.toPx() }
 
     var isDragging by remember { mutableStateOf(false) }
     var dragRawX by remember { mutableFloatStateOf(0f) }
     var dragRawY by remember { mutableFloatStateOf(0f) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var isIdleDimmed by remember { mutableStateOf(false) }
+    var measuredWidthPx by remember { mutableFloatStateOf(initialExpandedWidthPx) }
 
-    // 3000ms 无交互自动进入半隐轻透态；抽屉展开或正在拖拽期间保持高亮
-    LaunchedEffect(interactionTick, isDragging, controlCenterOpen) {
-        if (isDragging || controlCenterOpen) {
+    LaunchedEffect(interactionTick, isDragging, interactionMode) {
+        if (isDragging) {
             isIdleDimmed = false
         } else {
             isIdleDimmed = false
@@ -129,6 +133,14 @@ fun FloatingControlBall(
             isIdleDimmed = true
         }
     }
+
+    val showIntegratedLatency = !isIdleDimmed && phase == SessionLifecyclePhase.STREAMING
+    val effectiveHitWidthPx = measuredWidthPx.coerceAtLeast(minTouchPx)
+
+    val minX = safeLeftPx
+    val maxX = (containerWidthPx - safeRightPx - effectiveHitWidthPx).coerceAtLeast(minX)
+    val minY = safeTopPx
+    val maxY = (containerHeightPx - safeBottomPx - minTouchPx).coerceAtLeast(minY)
 
     val dockedTargetX = if (dockEdge == ControlBallDockEdge.LEFT) minX else maxX
     val dockedTargetY = (minY + (maxY - minY) * verticalFraction.coerceIn(0.05f, 0.92f))
@@ -145,7 +157,7 @@ fun FloatingControlBall(
         label = "ballSnapY",
     )
     val ballAlpha by animateFloatAsState(
-        targetValue = if (isIdleDimmed) 0.42f else 0.94f,
+        targetValue = if (isIdleDimmed) 0.48f else 0.96f,
         animationSpec = tween(durationMillis = transitionMs),
         label = "ballAlpha",
     )
@@ -162,7 +174,7 @@ fun FloatingControlBall(
     val linkDotColor = when {
         phase == SessionLifecyclePhase.RECONNECTING || phase == SessionLifecyclePhase.FAILED ->
             colors.danger
-        telemetry.path == TransportPathUi.RELAY -> colors.warning
+        telemetry.path == TransportPathUi.RELAY || telemetry.rttMs >= 100 -> colors.warning
         telemetry.path == TransportPathUi.DIRECT_LAN || telemetry.path == TransportPathUi.DIRECT_WAN ->
             colors.successDot
         else -> colors.warning
@@ -176,7 +188,12 @@ fun FloatingControlBall(
                     y = animatedSnapY.roundToInt(),
                 )
             }
-            .size(metrics.minTouchTarget)
+            .heightIn(min = metrics.minTouchTarget)
+            .onSizeChanged { sz ->
+                if (sz.width > 0) {
+                    measuredWidthPx = sz.width.toFloat()
+                }
+            }
             .alpha(ballAlpha)
             .semantics { contentDescription = "打开远控控制中心" }
             .pointerInput(minX, maxX, minY, maxY, dockEdge, verticalFraction) {
@@ -195,7 +212,7 @@ fun FloatingControlBall(
                     onDragEnd = {
                         isDragging = false
                         interactionTick++
-                        val center = dragRawX + hitSizePx * 0.5f
+                        val center = dragRawX + effectiveHitWidthPx * 0.5f
                         val nextEdge = if (center < containerWidthPx * 0.5f) {
                             ControlBallDockEdge.LEFT
                         } else {
@@ -217,233 +234,173 @@ fun FloatingControlBall(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(metrics.controlBallVisualSize)
-                .clip(shapes.pill)
-                .background(colors.controlBallSurface)
-                .border(metrics.hairline, colors.controlBallBorder, shapes.pill),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (interactionMode == SessionInteractionMode.VIEW_ONLY) {
-                Icon(
-                    imageVector = Icons.Outlined.Lock,
-                    contentDescription = "观看模式已锁定",
-                    tint = colors.warning,
-                    modifier = Modifier.size(20.dp),
-                )
-            } else {
-                Text(
-                    text = "2B",
-                    style = typography.smMedium.copy(fontWeight = FontWeight.Bold),
-                    color = colors.controlBallForeground,
+        Box {
+            Row(
+                modifier = Modifier
+                    .height(40.dp)
+                    .clip(shapes.pill)
+                    .background(colors.controlBallSurface)
+                    .border(metrics.hairline, colors.controlBallBorder, shapes.pill)
+                    .padding(
+                        start = 6.dp,
+                        end = if (showIntegratedLatency) 10.dp else 6.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (interactionMode == SessionInteractionMode.VIEW_ONLY) {
+                    AmberViewOnlyLockBadge(size = 28.dp)
+                } else {
+                    NnDesk2BGeometricBadge(size = 28.dp)
+                }
+
+                AnimatedVisibility(
+                    visible = showIntegratedLatency,
+                    enter = fadeIn(tween(transitionMs)),
+                    exit = fadeOut(tween(transitionMs)),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.5.dp)
+                                .clip(shapes.pill)
+                                .background(linkDotColor),
+                        )
+                        Text(
+                            text = "${telemetry.rttMs.coerceAtLeast(1)}ms",
+                            style = typography.monoXs,
+                            color = colors.controlBallForeground,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            if (!showIntegratedLatency) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(1.dp)
+                        .size(8.5.dp)
+                        .clip(shapes.pill)
+                        .background(linkDotColor)
+                        .border(metrics.hairline, colors.videoCanvasBackdrop, shapes.pill),
                 )
             }
         }
-
-        // 右下角实时链路状态圆点
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(3.dp)
-                .size(9.dp)
-                .clip(shapes.pill)
-                .background(linkDotColor)
-                .border(metrics.hairline, colors.videoCanvasBackdrop, shapes.pill),
-        )
     }
 }
 
 /**
- * 顶缘非阻塞状态微胶囊叠加层：
- * 1. 可选展示紧凑性能监控微胶囊（`LAN P2P · 4ms · 60fps`，纯穿透不阻挡下层远端点击）；
- * 2. 观看模式（`VIEW_ONLY`）顶部防误触安全锁提示与一键解锁入口；
- * 3. 网络切换重连中或系统回执横幅（支持立即重试、退出或关闭提示）。
+ * 使用 `Canvas` 1:1 复刻桌面端 `nndesk-logo.svg` 的 **2B 陶瓷白底·苹果蓝几何徽标 + 右上角小圆点**：
+ * 零位图失真，零硬编码色值，全部取自 `NnDeskTheme.colors` 语义令牌。
  */
 @Composable
-fun SessionTopStatusOverlay(
-    showTelemetryPill: Boolean,
-    interactionMode: SessionInteractionMode,
-    phase: SessionLifecyclePhase,
-    reconnectAttempt: Int,
-    telemetry: SessionTelemetryUi,
-    bannerMessage: String?,
-    onUnlockViewOnly: () -> Unit,
-    onRetryReconnect: () -> Unit,
-    onExitSession: () -> Unit,
-    onDismissBanner: () -> Unit,
+internal fun NnDesk2BGeometricBadge(
+    size: Dp,
     modifier: Modifier = Modifier,
 ) {
     val colors = NnDeskTheme.colors
-    val typography = NnDeskTheme.typography
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val s = minOf(w, h) / 128f
+
+        val bgPath = Path().apply {
+            moveTo(64f * s, 6f * s)
+            cubicTo(101f * s, 6f * s, 122f * s, 27f * s, 122f * s, 64f * s)
+            cubicTo(122f * s, 101f * s, 101f * s, 122f * s, 64f * s, 122f * s)
+            cubicTo(27f * s, 122f * s, 6f * s, 101f * s, 6f * s, 64f * s)
+            cubicTo(6f * s, 27f * s, 27f * s, 6f * s, 64f * s, 6f * s)
+            close()
+        }
+        drawPath(
+            path = bgPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(colors.primaryForeground, colors.hudForeground),
+                startY = 6f * s,
+                endY = 122f * s,
+            ),
+        )
+        drawPath(
+            path = bgPath,
+            color = colors.darkForeground.copy(alpha = 0.12f),
+            style = Stroke(width = (1.8f * s).coerceAtLeast(1f)),
+        )
+
+        drawRoundRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(
+                    colors.osWindows.copy(alpha = 0.56f),
+                    colors.accent.copy(alpha = 0.36f),
+                ),
+                startX = 28f * s,
+                endX = 94f * s,
+            ),
+            topLeft = Offset(28f * s, 80f * s),
+            size = Size(66f * s, 16f * s),
+            cornerRadius = CornerRadius(8f * s, 8f * s),
+        )
+
+        val twoPath = Path().apply {
+            moveTo(32f * s, 51f * s)
+            cubicTo(32f * s, 37.2f * s, 43.2f * s, 28f * s, 57.5f * s, 28f * s)
+            cubicTo(71.5f * s, 28f * s, 81f * s, 36.4f * s, 81f * s, 48.5f * s)
+            cubicTo(81f * s, 58.6f * s, 74.5f * s, 65.4f * s, 61.8f * s, 73.6f * s)
+            lineTo(46.4f * s, 83.4f * s)
+            cubicTo(41.8f * s, 86.3f * s, 36.2f * s, 85.4f * s, 33.4f * s, 81.2f * s)
+            cubicTo(30.8f * s, 77.2f * s, 31.9f * s, 71.9f * s, 35.9f * s, 69.2f * s)
+            lineTo(53.2f * s, 58f * s)
+            cubicTo(60.8f * s, 53f * s, 64f * s, 49.8f * s, 64f * s, 45.8f * s)
+            cubicTo(64f * s, 41.4f * s, 60.2f * s, 38.6f * s, 54.6f * s, 38.6f * s)
+            cubicTo(48.8f * s, 38.6f * s, 45f * s, 41.8f * s, 43.8f * s, 46.8f * s)
+            cubicTo(42.8f * s, 50.8f * s, 39f * s, 53.2f * s, 35.2f * s, 52.4f * s)
+            cubicTo(33.2f * s, 52f * s, 32f * s, 51.8f * s, 32f * s, 51f * s)
+            close()
+        }
+        drawPath(
+            path = twoPath,
+            brush = Brush.linearGradient(
+                colors = listOf(colors.osWindows, colors.accent),
+                start = Offset(34f * s, 28f * s),
+                end = Offset(80f * s, 86f * s),
+            ),
+        )
+
+        drawCircle(
+            brush = Brush.linearGradient(
+                colors = listOf(colors.osWindows, colors.accent),
+                start = Offset(82f * s, 28f * s),
+                end = Offset(100f * s, 46f * s),
+            ),
+            radius = 9.5f * s,
+            center = Offset(91f * s, 37f * s),
+        )
+    }
+}
+
+@Composable
+private fun AmberViewOnlyLockBadge(size: Dp) {
+    val colors = NnDeskTheme.colors
     val shapes = NnDeskTheme.shapes
     val metrics = NnDeskTheme.metrics
 
-    val cutout = WindowInsets.displayCutout.asPaddingValues()
-
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(cutout)
-            .padding(horizontal = metrics.md, vertical = metrics.sm),
+        modifier = Modifier
+            .size(size)
+            .clip(shapes.pill)
+            .background(colors.warningSoft)
+            .border(metrics.hairline, colors.warning.copy(alpha = 0.55f), shapes.pill),
+        contentAlignment = Alignment.Center,
     ) {
-        // 右上角紧凑穿透式网络遥测微胶囊（P2P/Relay · RTT ms · fps）
-        if (showTelemetryPill && phase == SessionLifecyclePhase.STREAMING) {
-            val statusDot = when {
-                telemetry.path == TransportPathUi.RELAY || telemetry.rttMs >= 90 -> colors.warning
-                telemetry.rttMs >= 180 -> colors.danger
-                else -> colors.hudAccent
-            }
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .clip(shapes.pill)
-                    .background(colors.hudSurface)
-                    .border(metrics.hairline, colors.hudBorder, shapes.pill)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(shapes.pill)
-                        .background(statusDot),
-                )
-                val fpsInt = telemetry.fps.roundToInt().coerceAtLeast(0)
-                Text(
-                    text = "${telemetry.pathBadgeText()} · ${telemetry.rttMs}ms · ${fpsInt}fps",
-                    style = typography.monoXs,
-                    color = colors.hudForeground,
-                )
-            }
-        }
-
-        // 顶部居中状态栈：观看模式锁标 / 断线重连横幅 / 系统回执提示
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(metrics.xs),
-        ) {
-            if (interactionMode == SessionInteractionMode.VIEW_ONLY &&
-                phase == SessionLifecyclePhase.STREAMING
-            ) {
-                Row(
-                    modifier = Modifier
-                        .heightIn(min = 36.dp)
-                        .clip(shapes.pill)
-                        .background(colors.hudSurface)
-                        .border(metrics.hairline, colors.hudBorder, shapes.pill)
-                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Lock,
-                        contentDescription = null,
-                        tint = colors.warning,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = "观看模式 · 防误触已锁",
-                        style = typography.xs,
-                        color = colors.hudForeground,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 32.dp)
-                            .clip(shapes.pill)
-                            .background(colors.accentSoft)
-                            .clickable(role = Role.Button, onClick = onUnlockViewOnly)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.LockOpen,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = "解锁操控",
-                            style = typography.micro,
-                            color = colors.hudForeground,
-                        )
-                    }
-                }
-            }
-
-            if (phase == SessionLifecyclePhase.RECONNECTING) {
-                Row(
-                    modifier = Modifier
-                        .clip(shapes.pill)
-                        .background(colors.hudSurface)
-                        .border(metrics.hairline, colors.warning, shapes.pill)
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val attemptLabel = if (reconnectAttempt > 0) "（第 $reconnectAttempt 次）" else ""
-                    Text(
-                        text = "网络波动，正在自动重连$attemptLabel…",
-                        style = typography.xs,
-                        color = colors.hudForeground,
-                    )
-                    Text(
-                        text = "立即重试",
-                        style = typography.smMedium,
-                        color = colors.accent,
-                        modifier = Modifier
-                            .clip(shapes.sm)
-                            .clickable(role = Role.Button, onClick = onRetryReconnect)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
-                    Text(
-                        text = "退出",
-                        style = typography.smMedium,
-                        color = colors.danger,
-                        modifier = Modifier
-                            .clip(shapes.sm)
-                            .clickable(role = Role.Button, onClick = onExitSession)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
-                }
-            }
-
-            if (!bannerMessage.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .clip(shapes.pill)
-                        .background(colors.hudSurface)
-                        .border(metrics.hairline, colors.hudBorder, shapes.pill)
-                        .padding(start = 14.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = bannerMessage,
-                        style = typography.xs,
-                        color = colors.hudForeground,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(shapes.pill)
-                            .clickable(role = Role.Button, onClick = onDismissBanner),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "关闭提示",
-                            tint = colors.muted,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-            }
-        }
+        Icon(
+            imageVector = Icons.Outlined.Lock,
+            contentDescription = "观看模式已锁定",
+            tint = colors.warning,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
