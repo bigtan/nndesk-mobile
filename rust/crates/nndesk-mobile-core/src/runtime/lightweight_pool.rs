@@ -1,15 +1,18 @@
 //! 移动端可热重绑传输枢纽与免视频流 Plane 0+3 轻量连接池：
 //! - 封装 `RwLock<Arc<IrohTransportEndpoint>>` 实现 `TransportEndpoint`，强制锁定 `accept_incoming = false`（纯主控永不开放被控入站）；
 //! - 在 Android `ConnectivityManager` 检测到 Wi-Fi ↔ 5G 切换触发 `rebind_on_network_change` 时，
-//!   以原 Ed25519 私钥原地重绑全新 UDP 端点并回收旧套接字（绕开 Android 11+ `RTM_GETLINK` Netlink 权限拦截）；
-//! - 为首页秒开「远程终端」与「文件传输」按需建立并复用 `supported_codecs = []` 的轻量 QUIC 连接。
+//!   以原 Ed25519 私钥原地重绑全新 UDP 端点并回收旧套接字；
+//! - 为首页秒开「远程终端」「文件传输」「端口映射」与「快速启动」按需建立并复用 `supported_codecs = []` 的轻量 QUIC 连接。
 //!
 //! @author kongweiguang
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, RwLock},
-    time::{Duration, Instant},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use nndesk_application::{
@@ -18,12 +21,14 @@ use nndesk_application::{
     viewer::handshake::{execute_viewer_auth, execute_viewer_stream_negotiation},
 };
 use nndesk_domain::{AccessMode, DeviceOs, EndpointIdentity, StreamProfile};
-use nndesk_protocol::{AuthMethod, CodecCapabilities, ControlMessage};
+use nndesk_protocol::{AuthMethod, CodecCapabilities, ControlMessage, SystemControlKind};
 use nndesk_transport::{
     CustomRelayHint, EndpointConfig, IrohTransportEndpoint, LanDiscoveryConfig, MdnsLanDiscovery,
 };
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
+
+use crate::runtime::control_rpc::ControlRpcHub;
 
 /// 移动端纯主控 `EndpointConfig` 统一构造器：无条件锁定 `accept_incoming = false`！
 pub fn build_viewer_only_endpoint_config(
@@ -189,14 +194,17 @@ impl TransportEndpoint for MobileTransportHub {
 }
 
 struct CachedLightweightConn {
+    generation: u64,
     transport: Arc<dyn PeerTransport>,
+    rpc_hub: Arc<ControlRpcHub>,
     cancel: CancellationToken,
 }
 
-/// 免视频流 Plane 0+3 轻量连接池（供首页直开终端与文件传输共享复用）。
+/// 免视频流 Plane 0+3 轻量连接池（供首页直开终端、文件传输、端口映射与快速启动共享复用）。
 #[derive(Default)]
 pub struct LightweightTransportPool {
-    entries: Mutex<HashMap<EndpointIdentity, CachedLightweightConn>>,
+    entries: Arc<Mutex<HashMap<EndpointIdentity, CachedLightweightConn>>>,
+    next_generation: AtomicU64,
 }
 
 impl LightweightTransportPool {
@@ -215,13 +223,36 @@ impl LightweightTransportPool {
         credential: Vec<u8>,
         client_name: String,
     ) -> Result<Arc<dyn PeerTransport>, AppError> {
+        let (transport, _) = self
+            .get_or_connect_with_rpc(
+                hub,
+                runtime_handle,
+                target,
+                auth_method,
+                credential,
+                client_name,
+            )
+            .await?;
+        Ok(transport)
+    }
+
+    /// 获取或建立免视频轻量连接，并同时返回其绑定的 `ControlRpcHub`（供 `ListInstalledApps` / `LaunchRemoteApp` 使用）。
+    pub async fn get_or_connect_with_rpc(
+        &self,
+        hub: &Arc<MobileTransportHub>,
+        runtime_handle: &tokio::runtime::Handle,
+        target: PeerAddress,
+        auth_method: AuthMethod,
+        credential: Vec<u8>,
+        client_name: String,
+    ) -> Result<(Arc<dyn PeerTransport>, Arc<ControlRpcHub>), AppError> {
         if let Some(existing) = self
             .entries
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(&target.endpoint_id)
             .filter(|c| !c.cancel.is_cancelled())
-            .map(|c| Arc::clone(&c.transport))
+            .map(|c| (Arc::clone(&c.transport), Arc::clone(&c.rpc_hub)))
         {
             return Ok(existing);
         }
@@ -265,46 +296,71 @@ impl LightweightTransportPool {
             return Err(err);
         }
 
+        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let cancel = CancellationToken::new();
-        let keepalive_transport = Arc::clone(&transport);
-        let keepalive_cancel = cancel.child_token();
-        let ep_key = target.endpoint_id.clone();
-        runtime_handle.spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = keepalive_cancel.cancelled() => break,
-                    inbound = keepalive_transport.recv_control() => {
-                        match inbound {
-                            Ok(Some(ControlMessage::Ping { seq, client_ts_us })) => {
-                                let _ = keepalive_transport.send_control(&ControlMessage::Pong {
-                                    seq,
-                                    client_ts_us,
-                                    host_rx_us: client_ts_us,
-                                }).await;
-                            }
-                            Ok(Some(ControlMessage::SessionClosing { .. })) | Ok(None) | Err(_) => {
-                                keepalive_cancel.cancel();
-                                break;
-                            }
-                            Ok(Some(_)) => {}
-                        }
-                    }
-                }
-            }
-        });
+        let rpc_hub = Arc::new(ControlRpcHub::new());
 
-        self.entries
+        let replaced = self
+            .entries
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(
-                ep_key,
+                target.endpoint_id.clone(),
                 CachedLightweightConn {
+                    generation,
                     transport: Arc::clone(&transport),
-                    cancel,
+                    rpc_hub: Arc::clone(&rpc_hub),
+                    cancel: cancel.clone(),
                 },
             );
+        if let Some(prev) = replaced {
+            prev.cancel.cancel();
+            prev.rpc_hub.fail_all("轻量连接已被新连接替换");
+            let prev_transport = prev.transport;
+            runtime_handle.spawn(async move {
+                let d = ShutdownDeadline::from_timeout(Duration::from_secs(1));
+                let _ = prev_transport.close("replaced", d.as_instant()).await;
+            });
+        }
 
-        Ok(transport)
+        spawn_lightweight_control_pump(
+            runtime_handle,
+            Arc::clone(&self.entries),
+            target.endpoint_id,
+            generation,
+            Arc::clone(&transport),
+            Arc::clone(&rpc_hub),
+            cancel,
+        );
+
+        Ok((transport, rpc_hub))
+    }
+
+    /// 检查池中当前是否持有到指定目标节点的存活轻量连接。
+    pub fn contains_active(&self, endpoint_id: &EndpointIdentity) -> bool {
+        self.entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(endpoint_id)
+            .is_some_and(|c| !c.cancel.is_cancelled())
+    }
+
+    /// 驱逐并关闭指定目标节点的缓存轻量连接。
+    pub async fn evict(&self, endpoint_id: &EndpointIdentity) {
+        let removed = self
+            .entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(endpoint_id);
+        if let Some(item) = removed {
+            item.cancel.cancel();
+            item.rpc_hub.fail_all("轻量连接已驱逐重连");
+            let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(1));
+            let _ = item
+                .transport
+                .close("evict lightweight conn", deadline.as_instant())
+                .await;
+        }
     }
 
     /// 驱逐并关闭全部缓存的轻量连接（用于切网重绑或退出应用）。
@@ -315,6 +371,7 @@ impl LightweightTransportPool {
         };
         for item in drained {
             item.cancel.cancel();
+            item.rpc_hub.fail_all("轻量连接池已清空");
             let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(1));
             let _ = item
                 .transport
@@ -322,4 +379,98 @@ impl LightweightTransportPool {
                 .await;
         }
     }
+}
+
+fn spawn_lightweight_control_pump(
+    runtime_handle: &tokio::runtime::Handle,
+    entries: Arc<Mutex<HashMap<EndpointIdentity, CachedLightweightConn>>>,
+    endpoint_id: EndpointIdentity,
+    generation: u64,
+    transport: Arc<dyn PeerTransport>,
+    rpc_hub: Arc<ControlRpcHub>,
+    cancel: CancellationToken,
+) {
+    // 独立发送任务：避免与非 cancel-safe 的 `recv_control` (`read_exact`) 在同一 `select!` 中竞争造成半包丢字节
+    let ping_transport = Arc::clone(&transport);
+    let ping_cancel = cancel.clone();
+    runtime_handle.spawn(async move {
+        let period = Duration::from_secs(6);
+        let mut ping_ticker =
+            tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut ping_seq = 1u64;
+        loop {
+            tokio::select! {
+                biased;
+                _ = ping_cancel.cancelled() => break,
+                _ = ping_ticker.tick() => {
+                    if ping_transport
+                        .send_control(&ControlMessage::Ping {
+                            seq: ping_seq,
+                            client_ts_us: now_unix_micros(),
+                        })
+                        .await
+                        .is_err()
+                    {
+                        ping_cancel.cancel();
+                        break;
+                    }
+                    ping_seq = ping_seq.wrapping_add(1);
+                }
+            }
+        }
+    });
+
+    runtime_handle.spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                inbound = transport.recv_control() => {
+                    match inbound {
+                        Ok(Some(ControlMessage::InstalledAppsList { apps })) => {
+                            rpc_hub.on_installed_apps(apps);
+                        }
+                        Ok(Some(ControlMessage::SystemControlAck {
+                            action: SystemControlKind::LaunchApp,
+                            accepted,
+                            detail,
+                        })) => {
+                            rpc_hub.on_launch_app_ack(accepted, detail);
+                        }
+                        Ok(Some(ControlMessage::Ping { seq, client_ts_us })) => {
+                            let _ = transport
+                                .send_control(&ControlMessage::Pong {
+                                    seq,
+                                    client_ts_us,
+                                    host_rx_us: now_unix_micros(),
+                                })
+                                .await;
+                        }
+                        Ok(Some(ControlMessage::SessionClosing { .. })) | Ok(None) | Err(_) => {
+                            break;
+                        }
+                        Ok(Some(_)) => {}
+                    }
+                }
+            }
+        }
+        // 共享同一个根 `cancel`：一旦远端关闭连接，立即终止独立 Ping 协程并按代次移除僵尸缓存
+        cancel.cancel();
+        rpc_hub.fail_all("远端轻量控制连接已断开");
+        let mut guard = entries.lock().unwrap_or_else(|p| p.into_inner());
+        if guard
+            .get(&endpoint_id)
+            .is_some_and(|cur| cur.generation == generation)
+        {
+            guard.remove(&endpoint_id);
+        }
+    });
+}
+
+fn now_unix_micros() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
 }

@@ -17,10 +17,13 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::MobileError,
     media::SessionMediaEngine,
-    runtime::{MobileCoreRuntime, helpers::parse_device_uuid},
+    runtime::{MobileCoreRuntime, control_rpc::ControlRpcHub, helpers::parse_device_uuid},
     session::{
-        MobileRemoteSession, NEXT_SESSION_HANDLE, SESSION_MEDIA_REGISTRY, SessionUiMirrorState,
-        lifecycle::spawn_input_pump, pumps::spawn_session_pumps,
+        MobileRemoteSession,
+        lifecycle::{
+            NEXT_SESSION_HANDLE, SESSION_MEDIA_REGISTRY, SessionUiMirrorState, spawn_input_pump,
+        },
+        pumps::spawn_session_pumps,
     },
     types::{
         MobileAsciiHidCombo, MobileConnectRequest, MobileDeviceOs, MobileInteractionMode,
@@ -194,11 +197,13 @@ impl MobileRemoteSession {
         req: MobileConnectRequest,
         listener: Arc<dyn MobileSessionListener>,
     ) -> Result<Arc<Self>, MobileError> {
-        let target = runtime.resolve_peer_address(
-            &req.ticket_or_endpoint,
-            &req.direct_addrs,
-            req.relay_url.as_deref(),
-        )?;
+        let target = runtime
+            .resolve_peer_address(
+                &req.ticket_or_endpoint,
+                &req.direct_addrs,
+                req.relay_url.as_deref(),
+            )
+            .await?;
         let device_id = req
             .device_id
             .as_deref()
@@ -244,6 +249,8 @@ impl MobileRemoteSession {
 
         let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(15));
         let snap = orchestrator.connect(viewer_req.clone(), deadline).await?;
+        // 远控视频会话建立后立即驱逐同 endpoint 的旧轻量连接，防止后续退出桌面时复用陈旧路径
+        runtime.lightweight_pool.evict(&target.endpoint_id).await;
         let handle_id = NEXT_SESSION_HANDLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let media_engine = Arc::new(SessionMediaEngine::new());
         if let Some(neg) = &snap.negotiated {
@@ -256,6 +263,8 @@ impl MobileRemoteSession {
 
         let (input_tx, input_rx) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
+        let session_closed_cancel = CancellationToken::new();
+        let rpc_hub = Arc::new(ControlRpcHub::new());
 
         let session = Arc::new(Self {
             handle_id,
@@ -263,6 +272,8 @@ impl MobileRemoteSession {
             orchestrator: Arc::clone(&orchestrator),
             media_engine: Arc::clone(&media_engine),
             listener,
+            rpc_hub,
+            session_closed_cancel: session_closed_cancel.clone(),
             mirror: std::sync::Mutex::new(SessionUiMirrorState {
                 interaction_mode: req.initial_interaction_mode,
                 quality_preset: req.quality_preset,
@@ -288,8 +299,8 @@ impl MobileRemoteSession {
         spawn_input_pump(
             runtime.tokio_rt.handle(),
             Arc::clone(&orchestrator),
-            Arc::clone(&media_engine),
             input_rx,
+            session_closed_cancel,
         );
         spawn_session_pumps(&session, snap.generation, cancel);
         runtime.register_live_session(handle_id, &session);

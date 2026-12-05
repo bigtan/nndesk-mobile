@@ -361,11 +361,13 @@ impl MobileCoreRuntime {
             return Ok(transport);
         }
 
-        let peer = self.resolve_peer_address(
-            &target.ticket_or_endpoint,
-            &target.direct_addrs,
-            target.relay_url.as_deref(),
-        )?;
+        let peer = self
+            .resolve_peer_address(
+                &target.ticket_or_endpoint,
+                &target.direct_addrs,
+                target.relay_url.as_deref(),
+            )
+            .await?;
         for sess in self.live_sessions() {
             if sess.target_endpoint() == peer.endpoint_id
                 && let Some(transport) = sess.active_transport()
@@ -387,8 +389,8 @@ impl MobileCoreRuntime {
             .await?)
     }
 
-    /// 合并分享票据、入参直传地址与自建服云端缓存，构造目标节点 `PeerAddress`。
-    pub(crate) fn resolve_peer_address(
+    /// 合并分享票据、入参直传地址、本地 SQLite 设备簿、局域网 mDNS 实时发现与自建服云端缓存，构造完整多网卡 `PeerAddress`。
+    pub(crate) async fn resolve_peer_address(
         &self,
         ticket_or_endpoint: &str,
         extra_direct: &[String],
@@ -397,22 +399,34 @@ impl MobileCoreRuntime {
         let ticket = parse_share_ticket(ticket_or_endpoint)?;
         let mut addr = ticket.address;
         for raw in extra_direct {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() && !addr.direct_addrs.iter().any(|x| x == trimmed) {
-                addr.direct_addrs.push(trimmed.to_owned());
-            }
+            push_unique_direct_addr(&mut addr.direct_addrs, raw);
         }
         if addr.relay_url.is_none()
             && let Some(r) = extra_relay.map(str::trim).filter(|s| !s.is_empty())
         {
             addr.relay_url = Some(r.to_owned());
         }
+        if let Ok(saved_devices) = self.device_repo.list_devices().await {
+            for dev in saved_devices
+                .into_iter()
+                .filter(|d| d.endpoint_id == addr.endpoint_id)
+            {
+                for lan in &dev.lan_addresses {
+                    push_unique_direct_addr(&mut addr.direct_addrs, lan);
+                }
+            }
+        }
+        for lan_peer in self.transport_hub.discovered_lan_peers().await {
+            if lan_peer.endpoint_id == addr.endpoint_id {
+                for lan in &lan_peer.addresses {
+                    push_unique_direct_addr(&mut addr.direct_addrs, lan);
+                }
+            }
+        }
         let (acct_hint, _) = self.account.lookup_peer_context(addr.endpoint_id.as_str());
         if let Some(hint) = acct_hint {
-            for d in hint.direct_addrs {
-                if !addr.direct_addrs.contains(&d) {
-                    addr.direct_addrs.push(d);
-                }
+            for d in &hint.direct_addrs {
+                push_unique_direct_addr(&mut addr.direct_addrs, d);
             }
             if addr.relay_url.is_none() {
                 addr.relay_url = hint.relay_url;
@@ -460,4 +474,11 @@ pub(crate) fn parse_device_uuid(raw: &str) -> Result<DeviceId, MobileError> {
     let parsed = Uuid::parse_str(raw.trim())
         .map_err(|err| MobileError::invalid_arg(format!("非法设备 UUID `{raw}`：{err}")))?;
     Ok(DeviceId(parsed))
+}
+
+fn push_unique_direct_addr(out: &mut Vec<String>, candidate: &str) {
+    let trimmed = candidate.trim();
+    if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+        out.push(trimmed.to_owned());
+    }
 }

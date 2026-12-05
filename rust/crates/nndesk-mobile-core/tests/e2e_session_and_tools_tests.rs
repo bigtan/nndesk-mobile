@@ -21,6 +21,12 @@ use nndesk_mobile_core::{
     MobileColorKind, MobileTerminalCell, TERM_FLAG_BOLD, TERM_FLAG_UNDERLINE, TERM_FLAG_WIDE,
     TERM_FLAG_WIDE_SPACER,
     server_client::{ControllerRegisterOutcome, MobileServerClient, RegisterControllerRequest},
+    tools::{
+        file_transfer_workers::{
+            execute_transfer_with_one_reconnect, is_recoverable_transport_error,
+        },
+        transfer_engine::run_streaming_upload,
+    },
 };
 use nndesk_protocol::{BulkFrame, FileTransferFrame, bulk::compute_blake3};
 use tempfile::tempdir;
@@ -29,6 +35,7 @@ use tokio::{
     net::TcpListener,
     sync::{Mutex as AsyncMutex, mpsc},
 };
+use tokio_util::sync::CancellationToken;
 
 struct MemoryDuplexBulkStream {
     tx: mpsc::UnboundedSender<BulkFrame>,
@@ -223,5 +230,146 @@ fn bulk_file_transfer_protocol_blake3_integrity_and_cancellation_work_end_to_end
         assert_eq!(host_bytes.len(), payload.len());
         assert!(!cancel.load(Ordering::Relaxed));
         let _ = TransferId::new;
+    });
+}
+
+#[test]
+fn streaming_upload_auto_reconnects_once_with_same_transfer_id_when_stale_conn_times_out() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let dir = tempdir().expect("tempdir");
+        let raw_data: Vec<u8> = (0..262_144).map(|i| ((i * 11 + 3) % 253) as u8).collect();
+        let expected_hash = compute_blake3(&raw_data);
+        let src_path = dir.path().join("video.mp4");
+        tokio::fs::write(&src_path, &raw_data).await.unwrap();
+
+        let cancel = CancellationToken::new();
+        assert!(is_recoverable_transport_error(
+            &AppError::Timeout("connection lost (timed out)".to_owned()),
+            &cancel
+        ));
+        assert!(!is_recoverable_transport_error(
+            &AppError::PermissionDenied("denied".to_owned()),
+            &cancel
+        ));
+
+        let tid = TransferId::new();
+        let host_part_buf: Arc<std::sync::Mutex<Vec<u8>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let refresh_flags: Arc<std::sync::Mutex<Vec<bool>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let part_ref = Arc::clone(&host_part_buf);
+        let flags_ref = Arc::clone(&refresh_flags);
+        let src_ref = src_path.clone();
+
+        let done = execute_transfer_with_one_reconnect(
+            &cancel,
+            move |force_refresh| {
+                flags_ref.lock().unwrap().push(force_refresh);
+                let part_inner = Arc::clone(&part_ref);
+                async move {
+                    let (client_stream, host_stream) = MemoryDuplexBulkStream::pair();
+                    tokio::spawn(async move {
+                        let Some(BulkFrame::FileTransfer(FileTransferFrame::Offer {
+                            transfer_id,
+                            ..
+                        })) = host_stream.recv_frame().await.unwrap()
+                        else {
+                            return;
+                        };
+                        assert_eq!(
+                            transfer_id, tid,
+                            "reconnect must reuse identical transfer_id"
+                        );
+                        let existing_len = part_inner.lock().unwrap().len() as u64;
+                        host_stream
+                            .send_frame(&BulkFrame::FileTransfer(FileTransferFrame::Accept {
+                                transfer_id,
+                                resume_offset: existing_len,
+                            }))
+                            .await
+                            .unwrap();
+
+                        if !force_refresh {
+                            // 模拟旧轻量连接收到前 2 个 64KiB 分块后上行路径卡死断流
+                            for _ in 0..2 {
+                                if let Some(BulkFrame::FileTransfer(FileTransferFrame::Chunk {
+                                    data,
+                                    ..
+                                })) = host_stream.recv_frame().await.unwrap()
+                                {
+                                    part_inner.lock().unwrap().extend_from_slice(&data);
+                                }
+                            }
+                            drop(host_stream);
+                            return;
+                        }
+
+                        // 第二次连接（force_refresh = true）从断点续传至完成
+                        loop {
+                            match host_stream.recv_frame().await.unwrap().unwrap() {
+                                BulkFrame::FileTransfer(FileTransferFrame::Chunk {
+                                    offset,
+                                    data,
+                                    ..
+                                }) => {
+                                    let mut guard = part_inner.lock().unwrap();
+                                    assert_eq!(offset as usize, guard.len());
+                                    guard.extend_from_slice(&data);
+                                }
+                                BulkFrame::FileTransfer(FileTransferFrame::Complete {
+                                    blake3_hash,
+                                    ..
+                                }) => {
+                                    let assembled = part_inner.lock().unwrap().clone();
+                                    assert_eq!(compute_blake3(&assembled), blake3_hash);
+                                    host_stream
+                                        .send_frame(&BulkFrame::FileTransfer(
+                                            FileTransferFrame::Ack {
+                                                transfer_id,
+                                                next_offset: assembled.len() as u64,
+                                            },
+                                        ))
+                                        .await
+                                        .unwrap();
+                                    break;
+                                }
+                                other => panic!("unexpected frame: {other:?}"),
+                            }
+                        }
+                    });
+                    let boxed: Box<dyn BulkStream> = Box::new(client_stream);
+                    Ok(boxed)
+                }
+            },
+            |stream| {
+                let path = src_ref.clone();
+                let c = cancel.clone();
+                async move {
+                    run_streaming_upload(
+                        stream.as_ref(),
+                        tid,
+                        &path,
+                        "video.mp4".to_owned(),
+                        "D:\\Uploads\\video.mp4".to_owned(),
+                        &c,
+                        |_, _| {},
+                    )
+                    .await
+                }
+            },
+        )
+        .await
+        .expect("auto reconnect and resume must succeed");
+
+        assert_eq!(*refresh_flags.lock().unwrap(), vec![false, true]);
+        assert_eq!(done.id, tid);
+        assert_eq!(done.state, TransferState::Completed);
+        assert_eq!(done.verified_blake3, Some(expected_hash));
+        assert_eq!(*host_part_buf.lock().unwrap(), raw_data);
     });
 }

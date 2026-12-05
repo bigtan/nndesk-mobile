@@ -715,6 +715,9 @@ internal open class UniffiForeignFutureResultVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultVoid.UniffiByValue,)
 }
+internal interface UniffiCallbackInterfaceMobilePortForwardListenerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`tunnels`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceMobileMasterKeyProviderMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -753,6 +756,25 @@ internal interface UniffiCallbackInterfaceMobileTerminalListenerMethod2 : com.su
 }
 internal interface UniffiCallbackInterfaceMobileTransferListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`items`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "onTunnelsUpdated")
+internal open class UniffiVTableCallbackInterfaceMobilePortForwardListener(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `onTunnelsUpdated`: UniffiCallbackInterfaceMobilePortForwardListenerMethod0? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `onTunnelsUpdated`: UniffiCallbackInterfaceMobilePortForwardListenerMethod0? = null,
+    ): UniffiVTableCallbackInterfaceMobilePortForwardListener(`uniffiFree`,`uniffiClone`,`onTunnelsUpdated`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceMobilePortForwardListener) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `onTunnelsUpdated` = other.`onTunnelsUpdated`
+    }
+
 }
 @Structure.FieldOrder("uniffiFree", "uniffiClone", "loadMasterKey", "storeMasterKey", "deleteMasterKey")
 internal open class UniffiVTableCallbackInterfaceMobileMasterKeyProvider(
@@ -892,6 +914,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_cache_dir_path(
     ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_check_local_tcp_port(
+    ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_clear_recent_peers(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_configure_device_wol(
@@ -904,9 +928,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_export_diagnostic_logs(
     ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_launch_remote_app(
+    ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_list_devices(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_list_recent_peers(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_list_remote_apps(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_load_settings(
     ): Int
@@ -919,6 +947,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_notify_network_changed(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_open_file_transfer_client(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_open_port_forward_client(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_open_terminal_client(
     ): Int
@@ -949,6 +979,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_detach_surface(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_disconnect(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_launch_remote_app(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_list_remote_apps(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_native_handle(
     ): Int
@@ -1024,6 +1058,20 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_retry_transfer(
     ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_add_tunnel(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_check_local_port(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_close_client(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_list_tunnels(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_remove_tunnel(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_set_tunnel_enabled(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_suggest_local_port(
+    ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileterminalclient_attach_session(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileterminalclient_close_client(
@@ -1049,6 +1097,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileterminalclient_send_stdin(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileterminalclient_send_text(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileportforwardlistener_on_tunnels_updated(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilemasterkeyprovider_load_master_key(
     ): Int
@@ -1096,6 +1146,7 @@ internal object UniffiLib {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "nndesk_mobile_core"))
         uniffiEnsureInitialized()
         uniffiCallbackInterfaceMobileMasterKeyProvider.register(this)
+        uniffiCallbackInterfaceMobilePortForwardListener.register(this)
         uniffiCallbackInterfaceMobileSessionListener.register(this)
         uniffiCallbackInterfaceMobileTerminalListener.register(this)
         uniffiCallbackInterfaceMobileTransferListener.register(this)
@@ -1113,6 +1164,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_cache_dir_path(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_check_local_tcp_port(`ptr`: Long,`preferredPort`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_clear_recent_peers(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_configure_device_wol(`ptr`: Long,`deviceId`: RustBuffer.ByValue,`macAddress`: RustBuffer.ByValue,`broadcastAddr`: RustBuffer.ByValue,`port`: RustBuffer.ByValue,
@@ -1125,10 +1178,14 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_export_diagnostic_logs(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_launch_remote_app(`ptr`: Long,`target`: RustBuffer.ByValue,`app`: RustBuffer.ByValue,
+    ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_list_devices(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_list_recent_peers(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_list_remote_apps(`ptr`: Long,`target`: RustBuffer.ByValue,
+    ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_load_settings(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_local_endpoint_id(`ptr`: Long,uniffi_out_err: Pointer, 
@@ -1140,6 +1197,8 @@ internal object UniffiLib {
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_notify_network_changed(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_open_file_transfer_client(`ptr`: Long,`target`: RustBuffer.ByValue,`listener`: Long,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_open_port_forward_client(`ptr`: Long,`target`: RustBuffer.ByValue,`listener`: Long,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_open_terminal_client(`ptr`: Long,`target`: RustBuffer.ByValue,`listener`: Long,
     ): Long
@@ -1174,6 +1233,10 @@ internal object UniffiLib {
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_detach_surface(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_disconnect(`ptr`: Long,`reason`: RustBuffer.ByValue,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_launch_remote_app(`ptr`: Long,`app`: RustBuffer.ByValue,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_list_remote_apps(`ptr`: Long,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_native_handle(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Long
@@ -1253,6 +1316,24 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nndesk_mobile_core_fn_method_mobilefiletransferclient_retry_transfer(`ptr`: Long,`transferId`: RustBuffer.ByValue,
     ): Long
+    external fun uniffi_nndesk_mobile_core_fn_clone_mobileportforwardclient(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_free_mobileportforwardclient(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_add_tunnel(`ptr`: Long,`name`: RustBuffer.ByValue,`localPort`: Int,`remoteHost`: RustBuffer.ByValue,`remotePort`: Int,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_check_local_port(`ptr`: Long,`preferredPort`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_close_client(`ptr`: Long,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_list_tunnels(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_remove_tunnel(`ptr`: Long,`ruleId`: RustBuffer.ByValue,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_set_tunnel_enabled(`ptr`: Long,`ruleId`: RustBuffer.ByValue,`enabled`: Byte,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_suggest_local_port(`ptr`: Long,`remotePort`: Int,uniffi_out_err: Pointer, 
+    ): Int
     external fun uniffi_nndesk_mobile_core_fn_clone_mobileterminalclient(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_free_mobileterminalclient(`handle`: Long,uniffi_out_err: Pointer, 
@@ -1282,6 +1363,14 @@ internal object UniffiLib {
     external fun uniffi_nndesk_mobile_core_fn_method_mobileterminalclient_send_stdin(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nndesk_mobile_core_fn_method_mobileterminalclient_send_text(`ptr`: Long,`sessionId`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_clone_mobileportforwardlistener(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_free_mobileportforwardlistener(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_init_callback_vtable_mobileportforwardlistener(`vtable`: UniffiVTableCallbackInterfaceMobilePortForwardListener,
+    ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileportforwardlistener_on_tunnels_updated(`ptr`: Long,`tunnels`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nndesk_mobile_core_fn_clone_mobilemasterkeyprovider(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
@@ -1473,6 +1562,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_cache_dir_path() and 0xFFFF) != 14113) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_check_local_tcp_port() and 0xFFFF) != 23168) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_clear_recent_peers() and 0xFFFF) != 59633) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1491,10 +1583,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_export_diagnostic_logs() and 0xFFFF) != 25243) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_launch_remote_app() and 0xFFFF) != 30785) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_list_devices() and 0xFFFF) != 714) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_list_recent_peers() and 0xFFFF) != 49675) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_list_remote_apps() and 0xFFFF) != 56094) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_load_settings() and 0xFFFF) != 12758) {
@@ -1513,6 +1611,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_open_file_transfer_client() and 0xFFFF) != 43798) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_open_port_forward_client() and 0xFFFF) != 27527) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_open_terminal_client() and 0xFFFF) != 34711) {
@@ -1558,6 +1659,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_disconnect() and 0xFFFF) != 53144) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_launch_remote_app() and 0xFFFF) != 59771) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_list_remote_apps() and 0xFFFF) != 57316) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_native_handle() and 0xFFFF) != 59505) {
@@ -1641,7 +1748,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_switch_display() and 0xFFFF) != 23041) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_cancel_transfer() and 0xFFFF) != 23377) {
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_cancel_transfer() and 0xFFFF) != 8991) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_clear_completed_transfers() and 0xFFFF) != 47957) {
@@ -1653,10 +1760,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_create_remote_dir() and 0xFFFF) != 38346) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_enqueue_download() and 0xFFFF) != 52958) {
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_enqueue_download() and 0xFFFF) != 19467) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_enqueue_upload() and 0xFFFF) != 55486) {
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_enqueue_upload() and 0xFFFF) != 24894) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_list_remote_dir() and 0xFFFF) != 16913) {
@@ -1668,7 +1775,28 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_list_transfers() and 0xFFFF) != 30660) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_retry_transfer() and 0xFFFF) != 31293) {
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilefiletransferclient_retry_transfer() and 0xFFFF) != 55920) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_add_tunnel() and 0xFFFF) != 28992) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_check_local_port() and 0xFFFF) != 25496) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_close_client() and 0xFFFF) != 33063) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_list_tunnels() and 0xFFFF) != 18896) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_remove_tunnel() and 0xFFFF) != 28523) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_set_tunnel_enabled() and 0xFFFF) != 58759) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileportforwardclient_suggest_local_port() and 0xFFFF) != 16890) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileterminalclient_attach_session() and 0xFFFF) != 59789) {
@@ -1708,6 +1836,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileterminalclient_send_text() and 0xFFFF) != 23966) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileportforwardlistener_on_tunnels_updated() and 0xFFFF) != 35673) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilemasterkeyprovider_load_master_key() and 0xFFFF) != 2108) {
@@ -2264,6 +2395,11 @@ public interface MobileCoreRuntimeInterface {
     fun `cacheDirPath`(): kotlin.String
     
     /**
+     * 检测手机本地 `127.0.0.1:<preferred_port>` 是否可绑定监听，并自动推荐可用空闲端口。
+     */
+    fun `checkLocalTcpPort`(`preferredPort`: kotlin.Int): MobileLocalPortCheck
+    
+    /**
      * 清空全部最近连接记录。
      */
     fun `clearRecentPeers`()
@@ -2294,6 +2430,11 @@ public interface MobileCoreRuntimeInterface {
     fun `exportDiagnosticLogs`(): kotlin.String
     
     /**
+     * 一键拉起目标电脑上的指定桌面应用（支持设备详情页免视频预拉起或活跃会话内启动）。
+     */
+    suspend fun `launchRemoteApp`(`target`: MobileToolTarget, `app`: MobileRemoteAppItem)
+    
+    /**
      * 返回合并后的「设备」与局域网受控主机列表（收藏置顶 -> 在线优先，绝不含本机自身）。
      */
     fun `listDevices`(): List<MobileDeviceItem>
@@ -2302,6 +2443,11 @@ public interface MobileCoreRuntimeInterface {
      * 查询最近连接胶囊列表。
      */
     fun `listRecentPeers`(): List<MobileRecentPeer>
+    
+    /**
+     * 枚举目标电脑已安装桌面应用列表（自动优先复用活跃远控会话，否则建立免视频 Plane 0 轻量连接）。
+     */
+    suspend fun `listRemoteApps`(`target`: MobileToolTarget): List<MobileRemoteAppItem>
     
     /**
      * 读取当前生效的移动端偏好设置。
@@ -2332,6 +2478,11 @@ public interface MobileCoreRuntimeInterface {
      * 打开流式双向文件浏览与传输客户端。
      */
     suspend fun `openFileTransferClient`(`target`: MobileToolTarget, `listener`: MobileTransferListener): MobileFileTransferClient
+    
+    /**
+     * 打开移动端本地 TCP 端口映射客户端（Plane 3 `PortForward`）。
+     */
+    suspend fun `openPortForwardClient`(`target`: MobileToolTarget, `listener`: MobilePortForwardListener): MobilePortForwardClient
     
     /**
      * 打开远程持久化终端客户端。
@@ -2539,6 +2690,23 @@ open class MobileCoreRuntime: Disposable, AutoCloseable, MobileCoreRuntimeInterf
 
     
     /**
+     * 检测手机本地 `127.0.0.1:<preferred_port>` 是否可绑定监听，并自动推荐可用空闲端口。
+     */override fun `checkLocalTcpPort`(`preferredPort`: kotlin.Int): MobileLocalPortCheck {
+            return FfiConverterTypeMobileLocalPortCheck.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_check_local_tcp_port(
+        it,
+        
+        FfiConverterInt.lower(`preferredPort`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * 清空全部最近连接记录。
      */
     @Throws(MobileException::class)override fun `clearRecentPeers`()
@@ -2675,6 +2843,33 @@ open class MobileCoreRuntime: Disposable, AutoCloseable, MobileCoreRuntimeInterf
 
     
     /**
+     * 一键拉起目标电脑上的指定桌面应用（支持设备详情页免视频预拉起或活跃会话内启动）。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `launchRemoteApp`(`target`: MobileToolTarget, `app`: MobileRemoteAppItem) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_launch_remote_app(
+                uniffiHandle,
+                
+        FfiConverterTypeMobileToolTarget.lower(`target`),
+        FfiConverterTypeMobileRemoteAppItem.lower(`app`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_void(future) },
+        // lift function
+        { },
+        
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * 返回合并后的「设备」与局域网受控主机列表（收藏置顶 -> 在线优先，绝不含本机自身）。
      */
     @Throws(MobileException::class)override fun `listDevices`(): List<MobileDeviceItem> {
@@ -2705,6 +2900,31 @@ open class MobileCoreRuntime: Disposable, AutoCloseable, MobileCoreRuntimeInterf
     )
     }
     
+
+    
+    /**
+     * 枚举目标电脑已安装桌面应用列表（自动优先复用活跃远控会话，否则建立免视频 Plane 0 轻量连接）。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `listRemoteApps`(`target`: MobileToolTarget) : List<MobileRemoteAppItem> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_list_remote_apps(
+                uniffiHandle,
+                
+        FfiConverterTypeMobileToolTarget.lower(`target`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeMobileRemoteAppItem.lift(it) },
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
 
     
     /**
@@ -2826,6 +3046,32 @@ open class MobileCoreRuntime: Disposable, AutoCloseable, MobileCoreRuntimeInterf
         { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_u64(future) },
         // lift function
         { FfiConverterTypeMobileFileTransferClient.lift(it) },
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 打开移动端本地 TCP 端口映射客户端（Plane 3 `PortForward`）。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `openPortForwardClient`(`target`: MobileToolTarget, `listener`: MobilePortForwardListener) : MobilePortForwardClient {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_open_port_forward_client(
+                uniffiHandle,
+                
+        FfiConverterTypeMobileToolTarget.lower(`target`),
+        FfiConverterTypeMobilePortForwardListener.lower(`listener`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_u64(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_u64(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_u64(future) },
+        // lift function
+        { FfiConverterTypeMobilePortForwardClient.lift(it) },
         // Error FFI converter
         MobileException.ErrorHandler,
     )
@@ -3258,7 +3504,7 @@ public object FfiConverterTypeMobileCoreRuntime: FfiConverter<MobileCoreRuntime,
 public interface MobileFileTransferClientInterface {
     
     /**
-     * 取消进行中或排队中的传输任务。
+     * 取消进行中或排队中的传输任务（0ms 唤醒后台协程并立即清理残缺 `.nndpart`）。
      */
     fun `cancelTransfer`(`transferId`: kotlin.String)
     
@@ -3278,12 +3524,12 @@ public interface MobileFileTransferClientInterface {
     suspend fun `createRemoteDir`(`parentPath`: kotlin.String, `name`: kotlin.String): kotlin.String
     
     /**
-     * 将远端文件加入流式下载队列，立即返回 `transfer_id` 并在后台分块写入与校验 BLAKE3。
+     * 将远端文件加入 64 KiB 真流式下载队列，立即返回 `transfer_id`（先落盘 `.nndpart`，校验通过后原子 `rename`）。
      */
     suspend fun `enqueueDownload`(`remoteFilePath`: kotlin.String, `localDestPath`: kotlin.String): kotlin.String
     
     /**
-     * 将手机本地文件加入流式上传队列，立即返回 `transfer_id` 并在后台分块传输与校验 BLAKE3。
+     * 将手机本地文件加入 64 KiB 真流式上传队列，立即返回 `transfer_id` 并在后台边传边算 BLAKE3。
      */
     suspend fun `enqueueUpload`(`localFilePath`: kotlin.String, `displayFileName`: kotlin.String?, `remoteDirPath`: kotlin.String): kotlin.String
     
@@ -3303,7 +3549,7 @@ public interface MobileFileTransferClientInterface {
     fun `listTransfers`(): List<MobileTransferItem>
     
     /**
-     * 一键重试已失败或已取消的传输任务，返回新任务 `transfer_id`。
+     * 一键重试已失败或已取消的传输任务：复用原 `transfer_id` 使被控端命中 `.{id}.nndesk.part` 真断点续传且零孤儿残留。
      */
     suspend fun `retryTransfer`(`transferId`: kotlin.String): kotlin.String
     
@@ -3421,7 +3667,7 @@ open class MobileFileTransferClient: Disposable, AutoCloseable, MobileFileTransf
 
     
     /**
-     * 取消进行中或排队中的传输任务。
+     * 取消进行中或排队中的传输任务（0ms 唤醒后台协程并立即清理残缺 `.nndpart`）。
      */override fun `cancelTransfer`(`transferId`: kotlin.String)
         = 
     callWithHandle {
@@ -3502,7 +3748,7 @@ open class MobileFileTransferClient: Disposable, AutoCloseable, MobileFileTransf
 
     
     /**
-     * 将远端文件加入流式下载队列，立即返回 `transfer_id` 并在后台分块写入与校验 BLAKE3。
+     * 将远端文件加入 64 KiB 真流式下载队列，立即返回 `transfer_id`（先落盘 `.nndpart`，校验通过后原子 `rename`）。
      */
     @Throws(MobileException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -3528,7 +3774,7 @@ open class MobileFileTransferClient: Disposable, AutoCloseable, MobileFileTransf
 
     
     /**
-     * 将手机本地文件加入流式上传队列，立即返回 `transfer_id` 并在后台分块传输与校验 BLAKE3。
+     * 将手机本地文件加入 64 KiB 真流式上传队列，立即返回 `transfer_id` 并在后台边传边算 BLAKE3。
      */
     @Throws(MobileException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -3620,7 +3866,7 @@ open class MobileFileTransferClient: Disposable, AutoCloseable, MobileFileTransf
 
     
     /**
-     * 一键重试已失败或已取消的传输任务，返回新任务 `transfer_id`。
+     * 一键重试已失败或已取消的传输任务：复用原 `transfer_id` 使被控端命中 `.{id}.nndesk.part` 真断点续传且零孤儿残留。
      */
     @Throws(MobileException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4171,6 +4417,773 @@ public object FfiConverterTypeMobileMasterKeyProvider: FfiConverter<MobileMaster
 
 
 /**
+ * 移动端本地 TCP 端口映射客户端对象（UniFFI 导出）。
+ */
+public interface MobilePortForwardClientInterface {
+    
+    /**
+     * 添加并立即开启一条本地 TCP 转发规则（`local_port = 0` 时自动按 `remote_port` 智能分配空闲端口）。
+     */
+    suspend fun `addTunnel`(`name`: kotlin.String, `localPort`: kotlin.Int, `remoteHost`: kotlin.String, `remotePort`: kotlin.Int): MobilePortForwardTunnel
+    
+    /**
+     * 检测手机本机 `127.0.0.1:<preferred_port>` 是否可直接绑定，并在冲突或 `< 1024` 特权受限时返回推荐空闲端口。
+     */
+    fun `checkLocalPort`(`preferredPort`: kotlin.Int): MobileLocalPortCheck
+    
+    /**
+     * 关闭端口映射客户端，立即停止全部本地监听 Socket 与活跃子流。
+     */
+    suspend fun `closeClient`()
+    
+    /**
+     * 同步读取当前全部端口映射隧道列表与实时连接/流量指标快照。
+     */
+    fun `listTunnels`(): List<MobilePortForwardTunnel>
+    
+    /**
+     * 移除指定端口映射规则并立即释放其本地监听 Socket（返回后同一本地端口可零延迟重新绑定）。
+     */
+    suspend fun `removeTunnel`(`ruleId`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * 动态启用或暂停指定端口映射规则；暂停时立即释放手机本地监听 Socket 并断开在途转发连接。
+     */
+    suspend fun `setTunnelEnabled`(`ruleId`: kotlin.String, `enabled`: kotlin.Boolean): MobilePortForwardTunnel
+    
+    /**
+     * 根据远端目标端口智能推荐一个手机本机当前可用的本地监听端口（例如 `5173 -> 5173`，`22 -> 10022`）。
+     */
+    fun `suggestLocalPort`(`remotePort`: kotlin.Int): kotlin.Int
+    
+    companion object
+}
+
+/**
+ * 移动端本地 TCP 端口映射客户端对象（UniFFI 导出）。
+ */
+open class MobilePortForwardClient: Disposable, AutoCloseable, MobilePortForwardClientInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_nndesk_mobile_core_fn_free_mobileportforwardclient(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_clone_mobileportforwardclient(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
+        }
+    }
+
+    
+    /**
+     * 添加并立即开启一条本地 TCP 转发规则（`local_port = 0` 时自动按 `remote_port` 智能分配空闲端口）。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `addTunnel`(`name`: kotlin.String, `localPort`: kotlin.Int, `remoteHost`: kotlin.String, `remotePort`: kotlin.Int) : MobilePortForwardTunnel {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_add_tunnel(
+                uniffiHandle,
+                
+        FfiConverterString.lower(`name`),
+        FfiConverterInt.lower(`localPort`),
+        FfiConverterString.lower(`remoteHost`),
+        FfiConverterInt.lower(`remotePort`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeMobilePortForwardTunnel.lift(it) },
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 检测手机本机 `127.0.0.1:<preferred_port>` 是否可直接绑定，并在冲突或 `< 1024` 特权受限时返回推荐空闲端口。
+     */override fun `checkLocalPort`(`preferredPort`: kotlin.Int): MobileLocalPortCheck {
+            return FfiConverterTypeMobileLocalPortCheck.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_check_local_port(
+        it,
+        
+        FfiConverterInt.lower(`preferredPort`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 关闭端口映射客户端，立即停止全部本地监听 Socket 与活跃子流。
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `closeClient`() {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_close_client(
+                uniffiHandle,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_void(future) },
+        // lift function
+        { },
+        
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 同步读取当前全部端口映射隧道列表与实时连接/流量指标快照。
+     */override fun `listTunnels`(): List<MobilePortForwardTunnel> {
+            return FfiConverterSequenceTypeMobilePortForwardTunnel.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_list_tunnels(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 移除指定端口映射规则并立即释放其本地监听 Socket（返回后同一本地端口可零延迟重新绑定）。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `removeTunnel`(`ruleId`: kotlin.String) : kotlin.Boolean {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_remove_tunnel(
+                uniffiHandle,
+                
+        FfiConverterString.lower(`ruleId`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_i8(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_i8(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_i8(future) },
+        // lift function
+        { FfiConverterBoolean.lift(it) },
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 动态启用或暂停指定端口映射规则；暂停时立即释放手机本地监听 Socket 并断开在途转发连接。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `setTunnelEnabled`(`ruleId`: kotlin.String, `enabled`: kotlin.Boolean) : MobilePortForwardTunnel {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_set_tunnel_enabled(
+                uniffiHandle,
+                
+        FfiConverterString.lower(`ruleId`),
+        FfiConverterBoolean.lower(`enabled`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeMobilePortForwardTunnel.lift(it) },
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 根据远端目标端口智能推荐一个手机本机当前可用的本地监听端口（例如 `5173 -> 5173`，`22 -> 10022`）。
+     */override fun `suggestLocalPort`(`remotePort`: kotlin.Int): kotlin.Int {
+            return FfiConverterInt.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileportforwardclient_suggest_local_port(
+        it,
+        
+        FfiConverterInt.lower(`remotePort`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobilePortForwardClient: FfiConverter<MobilePortForwardClient, Long> {
+    override fun lower(value: MobilePortForwardClient): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): MobilePortForwardClient {
+        return MobilePortForwardClient(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): MobilePortForwardClient {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: MobilePortForwardClient) = 8UL
+
+    override fun write(value: MobilePortForwardClient, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * 移动端本地端口映射状态与实时活跃连接数变更回调接口。
+ */
+public interface MobilePortForwardListener {
+    
+    /**
+     * 隧道列表、监听状态、活跃连接数或错误信息更新时回调。
+     */
+    fun `onTunnelsUpdated`(`tunnels`: List<MobilePortForwardTunnel>)
+    
+    companion object
+}
+
+/**
+ * 移动端本地端口映射状态与实时活跃连接数变更回调接口。
+ */
+open class MobilePortForwardListenerImpl: Disposable, AutoCloseable, MobilePortForwardListener
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_nndesk_mobile_core_fn_free_mobileportforwardlistener(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_clone_mobileportforwardlistener(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
+        }
+    }
+
+    
+    /**
+     * 隧道列表、监听状态、活跃连接数或错误信息更新时回调。
+     */override fun `onTunnelsUpdated`(`tunnels`: List<MobilePortForwardTunnel>)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileportforwardlistener_on_tunnels_updated(
+        it,
+        
+        FfiConverterSequenceTypeMobilePortForwardTunnel.lower(`tunnels`),_status)
+}
+    }
+    
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceMobilePortForwardListener {
+    internal object `onTunnelsUpdated`: UniffiCallbackInterfaceMobilePortForwardListenerMethod0 {
+        override fun callback(`uniffiHandle`: Long,`tunnels`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeMobilePortForwardListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onTunnelsUpdated`(
+                    FfiConverterSequenceTypeMobilePortForwardTunnel.lift(`tunnels`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeMobilePortForwardListener.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeMobilePortForwardListener.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceMobilePortForwardListener.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `onTunnelsUpdated`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_nndesk_mobile_core_fn_init_callback_vtable_mobileportforwardlistener(vtable)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobilePortForwardListener: FfiConverter<MobilePortForwardListener, Long> {
+    internal val handleMap = UniffiHandleMap<MobilePortForwardListener>()
+
+    override fun lower(value: MobilePortForwardListener): Long {
+        if (value is MobilePortForwardListenerImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
+    }
+
+    override fun lift(value: Long): MobilePortForwardListener {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return MobilePortForwardListenerImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
+    }
+
+    override fun read(buf: ByteBuffer): MobilePortForwardListener {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: MobilePortForwardListener) = 8UL
+
+    override fun write(value: MobilePortForwardListener, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
  * 移动端活跃远控会话对象（UniFFI 导出）。
  */
 public interface MobileRemoteSessionInterface {
@@ -4189,6 +5202,16 @@ public interface MobileRemoteSessionInterface {
      * 优雅退出远控会话：停硬解、释放修饰键、拔除自适应虚拟屏、按需锁屏并关闭 QUIC 连接。
      */
     suspend fun `disconnect`(`reason`: kotlin.String)
+    
+    /**
+     * 在活跃远控会话内一键拉起远端电脑指定应用。
+     */
+    suspend fun `launchRemoteApp`(`app`: MobileRemoteAppItem)
+    
+    /**
+     * 在活跃远控会话内枚举远端电脑已安装应用列表。
+     */
+    suspend fun `listRemoteApps`(): List<MobileRemoteAppItem>
     
     /**
      * 返回与 JNI `NnDeskNativeBridge` 绑定的安全整数句柄。
@@ -4501,6 +5524,56 @@ open class MobileRemoteSession: Disposable, AutoCloseable, MobileRemoteSessionIn
         // lift function
         { },
         
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 在活跃远控会话内一键拉起远端电脑指定应用。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `launchRemoteApp`(`app`: MobileRemoteAppItem) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_launch_remote_app(
+                uniffiHandle,
+                
+        FfiConverterTypeMobileRemoteAppItem.lower(`app`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_void(future) },
+        // lift function
+        { },
+        
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 在活跃远控会话内枚举远端电脑已安装应用列表。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `listRemoteApps`() : List<MobileRemoteAppItem> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_list_remote_apps(
+                uniffiHandle,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeMobileRemoteAppItem.lift(it) },
         // Error FFI converter
         MobileException.ErrorHandler,
     )
@@ -7632,6 +8705,69 @@ public object FfiConverterTypeMobileHostCapabilities: FfiConverterRustBuffer<Mob
 
 
 /**
+ * 手机本机 `127.0.0.1` 端口可用性检测与智能冲突规避推荐结果。
+ */
+data class MobileLocalPortCheck (
+    /**
+     * 请求检测的本地端口号。
+     */
+    var `requestedPort`: kotlin.Int
+    , 
+    /**
+     * 当前是否可在手机 `127.0.0.1` 上直接绑定监听。
+     */
+    var `available`: kotlin.Boolean
+    , 
+    /**
+     * 推荐使用的可用本地端口号（当 `< 1024` 特权受限或端口被占用时自动给出空闲端口）。
+     */
+    var `suggestedPort`: kotlin.Int
+    , 
+    /**
+     * 不可用时的可读中文原因提示。
+     */
+    var `reason`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileLocalPortCheck: FfiConverterRustBuffer<MobileLocalPortCheck> {
+    override fun read(buf: ByteBuffer): MobileLocalPortCheck {
+        return MobileLocalPortCheck(
+            FfiConverterInt.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileLocalPortCheck) = (
+            FfiConverterInt.allocationSize(value.`requestedPort`) +
+            FfiConverterBoolean.allocationSize(value.`available`) +
+            FfiConverterInt.allocationSize(value.`suggestedPort`) +
+            FfiConverterOptionalString.allocationSize(value.`reason`)
+    )
+
+    override fun write(value: MobileLocalPortCheck, buf: ByteBuffer) {
+            FfiConverterInt.write(value.`requestedPort`, buf)
+            FfiConverterBoolean.write(value.`available`, buf)
+            FfiConverterInt.write(value.`suggestedPort`, buf)
+            FfiConverterOptionalString.write(value.`reason`, buf)
+    }
+}
+
+
+
+/**
  * 「远程协助」单框输入或剪贴板文本智能拆填结果。
  */
 data class MobileParsedAssistInput (
@@ -7708,6 +8844,149 @@ public object FfiConverterTypeMobileParsedAssistInput: FfiConverterRustBuffer<Mo
 
 
 /**
+ * 单条移动端本地 TCP 端口映射隧道实时快照。
+ */
+data class MobilePortForwardTunnel (
+    /**
+     * 规则唯一标识（UUID 字符串）。
+     */
+    var `ruleId`: kotlin.String
+    , 
+    /**
+     * 规则可读名称（如 `"Web 5173"`）。
+     */
+    var `name`: kotlin.String
+    , 
+    /**
+     * 手机本地监听绑定地址（固定为 `"127.0.0.1"`）。
+     */
+    var `bindHost`: kotlin.String
+    , 
+    /**
+     * 手机本地监听端口。
+     */
+    var `localPort`: kotlin.Int
+    , 
+    /**
+     * 远端电脑侧连接的目标主机（默认 `"127.0.0.1"`）。
+     */
+    var `remoteHost`: kotlin.String
+    , 
+    /**
+     * 远端电脑侧连接的目标端口。
+     */
+    var `remotePort`: kotlin.Int
+    , 
+    /**
+     * 是否启用该转发规则。
+     */
+    var `enabled`: kotlin.Boolean
+    , 
+    /**
+     * 当前本地监听运行状态。
+     */
+    var `state`: MobilePortTunnelState
+    , 
+    /**
+     * 当前正在并发转发的活跃 TCP 连接数。
+     */
+    var `activeConnections`: kotlin.Int
+    , 
+    /**
+     * 累计建立的本地入站连接总数。
+     */
+    var `totalConnections`: kotlin.Long
+    , 
+    /**
+     * 累计上行（手机 -> 远端）字节数。
+     */
+    var `bytesTx`: kotlin.Long
+    , 
+    /**
+     * 累计下行（远端 -> 手机）字节数。
+     */
+    var `bytesRx`: kotlin.Long
+    , 
+    /**
+     * 若识别为常见 Web/HTTP 服务端口，自动填充 `"http://127.0.0.1:<local_port>"` 供一键浏览器打开。
+     */
+    var `localUrlHint`: kotlin.String?
+    , 
+    /**
+     * 最近一次连接或绑定异常说明。
+     */
+    var `lastError`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobilePortForwardTunnel: FfiConverterRustBuffer<MobilePortForwardTunnel> {
+    override fun read(buf: ByteBuffer): MobilePortForwardTunnel {
+        return MobilePortForwardTunnel(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterTypeMobilePortTunnelState.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobilePortForwardTunnel) = (
+            FfiConverterString.allocationSize(value.`ruleId`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`bindHost`) +
+            FfiConverterInt.allocationSize(value.`localPort`) +
+            FfiConverterString.allocationSize(value.`remoteHost`) +
+            FfiConverterInt.allocationSize(value.`remotePort`) +
+            FfiConverterBoolean.allocationSize(value.`enabled`) +
+            FfiConverterTypeMobilePortTunnelState.allocationSize(value.`state`) +
+            FfiConverterInt.allocationSize(value.`activeConnections`) +
+            FfiConverterLong.allocationSize(value.`totalConnections`) +
+            FfiConverterLong.allocationSize(value.`bytesTx`) +
+            FfiConverterLong.allocationSize(value.`bytesRx`) +
+            FfiConverterOptionalString.allocationSize(value.`localUrlHint`) +
+            FfiConverterOptionalString.allocationSize(value.`lastError`)
+    )
+
+    override fun write(value: MobilePortForwardTunnel, buf: ByteBuffer) {
+            FfiConverterString.write(value.`ruleId`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`bindHost`, buf)
+            FfiConverterInt.write(value.`localPort`, buf)
+            FfiConverterString.write(value.`remoteHost`, buf)
+            FfiConverterInt.write(value.`remotePort`, buf)
+            FfiConverterBoolean.write(value.`enabled`, buf)
+            FfiConverterTypeMobilePortTunnelState.write(value.`state`, buf)
+            FfiConverterInt.write(value.`activeConnections`, buf)
+            FfiConverterLong.write(value.`totalConnections`, buf)
+            FfiConverterLong.write(value.`bytesTx`, buf)
+            FfiConverterLong.write(value.`bytesRx`, buf)
+            FfiConverterOptionalString.write(value.`localUrlHint`, buf)
+            FfiConverterOptionalString.write(value.`lastError`, buf)
+    }
+}
+
+
+
+/**
  * 「远程协助」最近连接胶囊记录。
  */
 data class MobileRecentPeer (
@@ -7768,6 +9047,69 @@ public object FfiConverterTypeMobileRecentPeer: FfiConverterRustBuffer<MobileRec
             FfiConverterTypeMobileDeviceOs.write(value.`os`, buf)
             FfiConverterBoolean.write(value.`starred`, buf)
             FfiConverterLong.write(value.`lastConnectedUnixSecs`, buf)
+    }
+}
+
+
+
+/**
+ * 远端受控电脑可快速启动的已安装桌面应用或自定义启动项。
+ */
+data class MobileRemoteAppItem (
+    /**
+     * 应用展示名称（如 `"Visual Studio Code"`）。
+     */
+    var `name`: kotlin.String
+    , 
+    /**
+     * 远端可执行文件或应用包绝对路径。
+     */
+    var `executablePath`: kotlin.String
+    , 
+    /**
+     * 可选分类图标标识（供客户端匹配分类矢量图标）。
+     */
+    var `iconKey`: kotlin.String? = null 
+    , 
+    /**
+     * 可选启动命令行参数列表。
+     */
+    var `args`: List<kotlin.String> = listOf() 
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileRemoteAppItem: FfiConverterRustBuffer<MobileRemoteAppItem> {
+    override fun read(buf: ByteBuffer): MobileRemoteAppItem {
+        return MobileRemoteAppItem(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileRemoteAppItem) = (
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`executablePath`) +
+            FfiConverterOptionalString.allocationSize(value.`iconKey`) +
+            FfiConverterSequenceString.allocationSize(value.`args`)
+    )
+
+    override fun write(value: MobileRemoteAppItem, buf: ByteBuffer) {
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`executablePath`, buf)
+            FfiConverterOptionalString.write(value.`iconKey`, buf)
+            FfiConverterSequenceString.write(value.`args`, buf)
     }
 }
 
@@ -9277,6 +10619,45 @@ public object FfiConverterTypeMobileMouseButton: FfiConverterRustBuffer<MobileMo
 
 
 /**
+ * 移动端本地 TCP 端口映射隧道监听状态。
+ */
+
+enum class MobilePortTunnelState {
+    
+    STARTING,
+    LISTENING,
+    STOPPED,
+    ERROR;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobilePortTunnelState: FfiConverterRustBuffer<MobilePortTunnelState> {
+    override fun read(buf: ByteBuffer) = try {
+        MobilePortTunnelState.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: MobilePortTunnelState) = 4UL
+
+    override fun write(value: MobilePortTunnelState, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * 远端电源与安全组合键动作。
  */
 
@@ -9993,6 +11374,34 @@ public object FfiConverterSequenceTypeMobileFsEntry: FfiConverterRustBuffer<List
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeMobilePortForwardTunnel: FfiConverterRustBuffer<List<MobilePortForwardTunnel>> {
+    override fun read(buf: ByteBuffer): List<MobilePortForwardTunnel> {
+        val len = buf.getInt()
+        return List<MobilePortForwardTunnel>(len) {
+            FfiConverterTypeMobilePortForwardTunnel.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MobilePortForwardTunnel>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMobilePortForwardTunnel.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MobilePortForwardTunnel>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMobilePortForwardTunnel.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeMobileRecentPeer: FfiConverterRustBuffer<List<MobileRecentPeer>> {
     override fun read(buf: ByteBuffer): List<MobileRecentPeer> {
         val len = buf.getInt()
@@ -10011,6 +11420,34 @@ public object FfiConverterSequenceTypeMobileRecentPeer: FfiConverterRustBuffer<L
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeMobileRecentPeer.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMobileRemoteAppItem: FfiConverterRustBuffer<List<MobileRemoteAppItem>> {
+    override fun read(buf: ByteBuffer): List<MobileRemoteAppItem> {
+        val len = buf.getInt()
+        return List<MobileRemoteAppItem>(len) {
+            FfiConverterTypeMobileRemoteAppItem.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MobileRemoteAppItem>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMobileRemoteAppItem.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MobileRemoteAppItem>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMobileRemoteAppItem.write(it, buf)
         }
     }
 }

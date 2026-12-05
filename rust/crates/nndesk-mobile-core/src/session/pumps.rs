@@ -10,7 +10,8 @@ use std::{
 
 use nndesk_domain::{SessionGeneration, TelemetrySnapshot, TransportPathKind};
 use nndesk_protocol::{
-    ClipboardPayload, ControlMessage, DatagramPacket, IdrReason, compute_frame_delay_ms,
+    ClipboardPayload, ControlMessage, DatagramPacket, IdrReason, SystemControlKind,
+    compute_frame_delay_ms,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -132,11 +133,17 @@ async fn handle_inbound_control(
         ControlMessage::ClipboardUpdate(ClipboardPayload::Text(text)) => {
             session.listener.on_remote_clipboard_text(text);
         }
+        ControlMessage::InstalledAppsList { apps } => {
+            session.rpc_hub.on_installed_apps(apps);
+        }
         ControlMessage::SystemControlAck {
             action,
             accepted,
             detail,
         } => {
+            if action == SystemControlKind::LaunchApp {
+                session.rpc_hub.on_launch_app_ack(accepted, detail.clone());
+            }
             session
                 .listener
                 .on_system_control_ack(format!("{action:?}"), accepted, detail);

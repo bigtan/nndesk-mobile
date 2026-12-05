@@ -25,5 +25,5 @@ pub use session::{
     MobileRemoteSession,
     controls::{ascii_char_to_hid_combo, lookup_hid_usage_by_name},
 };
-pub use tools::{MobileFileTransferClient, MobileTerminalClient};
+pub use tools::{MobileFileTransferClient, MobilePortForwardClient, MobileTerminalClient};
 pub use types::*;

@@ -1,11 +1,16 @@
-//! 远控会话生命周期内聚实现：非阻塞输入发送泵、切网平滑重连、退场修饰键释放与自适应虚拟屏清理。
+//! 远控会话生命周期内聚实现：安全媒体句柄表、非阻塞输入发送泵、切网平滑重连、退场修饰键释放与自适应虚拟屏清理。
 //!
 //! @author kongweiguang
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, LazyLock, RwLock, Weak, atomic::AtomicI64},
+    time::Duration,
+};
 
 use nndesk_application::{
-    ShutdownDeadline, ViewerSessionOrchestrator, ports::transport::PeerTransport,
+    ShutdownDeadline, ViewerConnectRequest, ViewerSessionOrchestrator,
+    ports::transport::PeerTransport,
 };
 use nndesk_domain::{EndpointIdentity, SessionGeneration, SessionPhase};
 use nndesk_protocol::{ControlMessage, DisplayDescriptor, ReliableInputEvent, RemotePowerAction};
@@ -15,27 +20,76 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::MobileError,
     media::SessionMediaEngine,
-    session::{
-        MobileRemoteSession, NonBlockingInputCmd, SESSION_MEDIA_REGISTRY,
-        pumps::spawn_session_pumps,
-    },
+    runtime::control_rpc::{launch_remote_app_over_transport, query_remote_apps_over_transport},
+    session::{MobileRemoteSession, pumps::spawn_session_pumps},
     types::{
         MobileDeviceOs, MobileDisplayItem, MobileHostCapabilities, MobileInteractionMode,
-        MobileSessionPhase, MobileSessionSnapshot, MobileTelemetry, MobileTransportPath,
-        format_codec_label, is_full_control,
+        MobileQualityPreset, MobileRemoteAppItem, MobileSessionPhase, MobileSessionSnapshot,
+        MobileTelemetry, MobileTransportPath, format_codec_label, is_full_control,
     },
 };
 
-/// 启动单会话专用的无锁/非阻塞输入消费任务（兼顾 Plane 1 零延迟鼠标位移与 Plane 0 可靠按键顺序）。
+pub(crate) static NEXT_SESSION_HANDLE: AtomicI64 = AtomicI64::new(1);
+pub(crate) static SESSION_MEDIA_REGISTRY: LazyLock<
+    RwLock<BTreeMap<i64, Weak<SessionMediaEngine>>>,
+> = LazyLock::new(|| RwLock::new(BTreeMap::new()));
+
+/// 根据整数句柄从全局弱引用表安全查找会话媒体引擎（绝不裸指针强转，免疫悬垂指针 UAF）。
+pub fn lookup_session_media_engine(handle: i64) -> Option<Arc<SessionMediaEngine>> {
+    SESSION_MEDIA_REGISTRY
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&handle)
+        .and_then(Weak::upgrade)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SessionUiMirrorState {
+    pub(crate) interaction_mode: MobileInteractionMode,
+    pub(crate) quality_preset: MobileQualityPreset,
+    pub(crate) adaptive_display_enabled: bool,
+    pub(crate) adaptive_virtual_display_id: Option<u16>,
+    pub(crate) pending_adaptive_attach: bool,
+    pub(crate) previous_physical_display_id: Option<u16>,
+    pub(crate) mic_passthrough_enabled: bool,
+    pub(crate) host_audio_muted: bool,
+    pub(crate) privacy_curtain_enabled: bool,
+    pub(crate) auto_lock_on_disconnect: bool,
+    pub(crate) connect_request: ViewerConnectRequest,
+    pub(crate) pump_cancel: Option<CancellationToken>,
+}
+
+pub(crate) enum NonBlockingInputCmd {
+    MouseMove {
+        display_id: u16,
+        x_norm: u16,
+        y_norm: u16,
+    },
+    MouseRelative {
+        dx: i16,
+        dy: i16,
+    },
+    Reliable(ReliableInputEvent),
+    ForceReleaseModifiers,
+}
+
+/// 启动单会话专用的无锁/非阻塞输入消费任务（会话关闭取消令牌触发时立即退出，零协程残留）。
 pub(crate) fn spawn_input_pump(
     rt_handle: &tokio::runtime::Handle,
     orchestrator: Arc<ViewerSessionOrchestrator>,
-    media_engine: Arc<SessionMediaEngine>,
     mut rx: mpsc::UnboundedReceiver<NonBlockingInputCmd>,
+    session_closed: CancellationToken,
 ) {
-    let _ = media_engine;
     rt_handle.spawn(async move {
-        while let Some(cmd) = rx.recv().await {
+        loop {
+            let cmd = tokio::select! {
+                biased;
+                _ = session_closed.cancelled() => break,
+                maybe = rx.recv() => match maybe {
+                    Some(cmd) => cmd,
+                    None => break,
+                },
+            };
             match cmd {
                 NonBlockingInputCmd::MouseMove {
                     display_id,
@@ -75,10 +129,10 @@ impl MobileRemoteSession {
         snap.phase == SessionPhase::Streaming && is_full_control(snap.access_mode)
     }
 
-    /// 推送最新会话快照至外层 Kotlin 监听器。
+    /// 推送最新会话快照至外层 Kotlin 监听器（先在锁外构造快照，严防跨 JNI 重入死锁）。
     pub(crate) fn emit_snapshot_changed(&self) {
-        self.listener
-            .on_session_snapshot_changed(self.build_snapshot());
+        let snap = self.build_snapshot();
+        self.listener.on_session_snapshot_changed(snap);
     }
 
     /// 构造完整的跨语言 `MobileSessionSnapshot`。
@@ -191,6 +245,34 @@ impl MobileRemoteSession {
         Ok(transport.send_control(&msg).await?)
     }
 
+    /// 在活跃远控会话上枚举远端电脑已安装桌面应用。
+    pub(crate) async fn list_remote_apps_inner(
+        &self,
+    ) -> Result<Vec<MobileRemoteAppItem>, MobileError> {
+        let transport = self
+            .orchestrator
+            .active_transport()
+            .ok_or_else(|| MobileError::network("会话传输连接尚未就绪或已断开"))?;
+        query_remote_apps_over_transport(transport.as_ref(), &self.rpc_hub).await
+    }
+
+    /// 在活跃远控会话上一键拉起远端电脑指定桌面应用（要求拥有完整控制权限）。
+    pub(crate) async fn launch_remote_app_inner(
+        &self,
+        app: MobileRemoteAppItem,
+    ) -> Result<(), MobileError> {
+        if !is_full_control(self.orchestrator.snapshot().access_mode) {
+            return Err(MobileError::PermissionDenied {
+                reason: "当前远控会话处于只读观看授权，无法启动远端电脑应用".to_owned(),
+            });
+        }
+        let transport = self
+            .orchestrator
+            .active_transport()
+            .ok_or_else(|| MobileError::network("会话传输连接尚未就绪或已断开"))?;
+        launch_remote_app_over_transport(transport.as_ref(), &self.rpc_hub, app).await
+    }
+
     /// 底层控制流意外中断时按代次触发自动平滑重连。
     pub(crate) async fn on_transport_dropped(
         self: &Arc<Self>,
@@ -201,6 +283,7 @@ impl MobileRemoteSession {
         if snap.generation != dropped_gen || snap.phase.is_terminal() {
             return;
         }
+        self.rpc_hub.fail_all(reason);
         self.listener.on_session_error(reason.to_owned());
         let _ = self.trigger_network_reconnect().await;
     }
@@ -210,6 +293,10 @@ impl MobileRemoteSession {
         if self.orchestrator.snapshot().phase.is_terminal() {
             return Ok(());
         }
+        self.runtime
+            .lightweight_pool
+            .evict(&self.target_endpoint())
+            .await;
         let mut req = {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(old_cancel) = guard.pump_cancel.take() {
@@ -217,11 +304,15 @@ impl MobileRemoteSession {
             }
             guard.connect_request.clone()
         };
-        if let Ok(refreshed_addr) = self.runtime.resolve_peer_address(
-            req.target.endpoint_id.as_str(),
-            &req.target.direct_addrs,
-            req.target.relay_url.as_deref(),
-        ) {
+        if let Ok(refreshed_addr) = self
+            .runtime
+            .resolve_peer_address(
+                req.target.endpoint_id.as_str(),
+                &req.target.direct_addrs,
+                req.target.relay_url.as_deref(),
+            )
+            .await
+        {
             req.target = refreshed_addr;
         }
         self.emit_snapshot_changed();
@@ -246,12 +337,14 @@ impl MobileRemoteSession {
         Ok(())
     }
 
-    /// 执行有界优雅断开全套清理：停硬解 -> 释放修饰键 -> 分离自适应虚拟屏 -> 可选自动锁屏 -> 关闭传输。
+    /// 执行有界优雅断开全套清理：停硬解 -> 停输入泵与应答等待 -> 释放修饰键 -> 分离自适应虚拟屏 -> 可选自动锁屏 -> 关闭传输。
     pub(crate) async fn disconnect_inner(
         self: &Arc<Self>,
         reason: &str,
     ) -> Result<(), MobileError> {
         self.media_engine.detach_surface();
+        self.session_closed_cancel.cancel();
+        self.rpc_hub.fail_all(reason);
         let (maybe_cancel, maybe_vid, auto_lock) = {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
             guard.adaptive_display_enabled = false;
@@ -293,8 +386,11 @@ impl MobileRemoteSession {
             }
         }
 
+        let target_ep = self.target_endpoint();
         let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(2));
         let _ = self.orchestrator.disconnect(reason, deadline).await;
+        // 视频会话关闭会扰动底层 Magicsock 对同一节点的路径表，必须同步驱逐轻量池缓存迫使下次工具连接全新握手
+        self.runtime.lightweight_pool.evict(&target_ep).await;
         self.runtime.unregister_live_session(self.handle_id);
         SESSION_MEDIA_REGISTRY
             .write()
@@ -304,7 +400,7 @@ impl MobileRemoteSession {
         Ok(())
     }
 
-    /// 返回当前会话已激活的底层 QUIC 传输连接（供终端与文件传输多路复用）。
+    /// 返回当前会话已激活的底层 QUIC 传输连接（供终端、文件传输与端口映射多路复用）。
     pub(crate) fn active_transport(&self) -> Option<Arc<dyn PeerTransport>> {
         self.orchestrator.active_transport()
     }

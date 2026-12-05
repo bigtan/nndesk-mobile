@@ -1,11 +1,10 @@
 //! 移动端双向文件浏览与传输任务队列客户端（`MobileFileTransferClient`）：
-//! 暴露给 `@android-tools` 的远端目录导航、新建文件夹与流式任务入队/取消/重试 UniFFI 接口。
+//! 暴露给 Android 工具层的远端目录导航、新建文件夹与流式任务入队/取消/重试 UniFFI 接口。
 //!
 //! @author kongweiguang
 
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -13,13 +12,14 @@ use std::{
 };
 
 use chrono::Utc;
-use nndesk_domain::{TransferDirection, TransferState, TransferTask, TransferTaskSpec};
+use nndesk_domain::{TransferState, TransferTask};
 use nndesk_protocol::FileBrowserFrame;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     error::MobileError,
     runtime::MobileCoreRuntime,
-    tools::transfer_engine::{execute_browser_rpc, join_remote_file_path, parse_dir_listing_frame},
+    tools::transfer_engine::{execute_browser_rpc, parse_dir_listing_frame},
     types::{
         MobileFsDirectoryListing, MobileToolTarget, MobileTransferItem, MobileTransferListener,
     },
@@ -29,7 +29,7 @@ use crate::{
 pub(crate) struct TrackedTransferEntry {
     pub(crate) task: TransferTask,
     pub(crate) bytes_per_sec: u64,
-    pub(crate) cancel_flag: Arc<AtomicBool>,
+    pub(crate) cancel_token: CancellationToken,
     pub(crate) retry_spec: RetryTransferSpec,
 }
 
@@ -53,10 +53,12 @@ pub struct MobileFileTransferClient {
     pub(crate) target: MobileToolTarget,
     pub(crate) listener: Arc<dyn MobileTransferListener>,
     pub(crate) entries: Arc<Mutex<BTreeMap<String, TrackedTransferEntry>>>,
+    pub(crate) client_cancel: CancellationToken,
     pub(crate) closed: AtomicBool,
 }
 
 impl MobileFileTransferClient {
+    /// 构造新的文件传输客户端实例，持有根级 `CancellationToken` 以统管全部在途流任务。
     pub(crate) fn new_instance(
         runtime: Arc<MobileCoreRuntime>,
         target: MobileToolTarget,
@@ -67,6 +69,7 @@ impl MobileFileTransferClient {
             target,
             listener,
             entries: Arc::new(Mutex::new(BTreeMap::new())),
+            client_cancel: CancellationToken::new(),
             closed: AtomicBool::new(false),
         }
     }
@@ -74,6 +77,8 @@ impl MobileFileTransferClient {
 
 impl Drop for MobileFileTransferClient {
     fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        self.client_cancel.cancel();
         self.cancel_all_inflight();
     }
 }
@@ -88,8 +93,18 @@ impl MobileFileTransferClient {
         self.runtime
             .spawn_on_tokio(async move {
                 let transport = c.runtime.resolve_tool_transport(&c.target).await?;
-                let frame =
-                    execute_browser_rpc(transport.as_ref(), FileBrowserFrame::ListRoots).await?;
+                let frame = match execute_browser_rpc(
+                    transport.as_ref(),
+                    FileBrowserFrame::ListRoots,
+                )
+                .await
+                {
+                    Ok(reply) => reply,
+                    Err(_) => {
+                        let fresh = c.runtime.refresh_tool_transport(&c.target).await?;
+                        execute_browser_rpc(fresh.as_ref(), FileBrowserFrame::ListRoots).await?
+                    }
+                };
                 parse_dir_listing_frame(frame)
             })
             .await
@@ -106,14 +121,17 @@ impl MobileFileTransferClient {
         let c = Arc::clone(&self);
         self.runtime
             .spawn_on_tokio(async move {
+                let req = FileBrowserFrame::ListDir {
+                    path: path.trim().to_owned(),
+                };
                 let transport = c.runtime.resolve_tool_transport(&c.target).await?;
-                let frame = execute_browser_rpc(
-                    transport.as_ref(),
-                    FileBrowserFrame::ListDir {
-                        path: path.trim().to_owned(),
-                    },
-                )
-                .await?;
+                let frame = match execute_browser_rpc(transport.as_ref(), req.clone()).await {
+                    Ok(reply) => reply,
+                    Err(_) => {
+                        let fresh = c.runtime.refresh_tool_transport(&c.target).await?;
+                        execute_browser_rpc(fresh.as_ref(), req).await?
+                    }
+                };
                 parse_dir_listing_frame(frame)
             })
             .await
@@ -135,15 +153,18 @@ impl MobileFileTransferClient {
         let c = Arc::clone(&self);
         self.runtime
             .spawn_on_tokio(async move {
+                let req = FileBrowserFrame::CreateDir {
+                    parent_path: clean_parent,
+                    name: clean_name,
+                };
                 let transport = c.runtime.resolve_tool_transport(&c.target).await?;
-                let reply = execute_browser_rpc(
-                    transport.as_ref(),
-                    FileBrowserFrame::CreateDir {
-                        parent_path: clean_parent,
-                        name: clean_name,
-                    },
-                )
-                .await?;
+                let reply = match execute_browser_rpc(transport.as_ref(), req.clone()).await {
+                    Ok(r) => r,
+                    Err(_) => {
+                        let fresh = c.runtime.refresh_tool_transport(&c.target).await?;
+                        execute_browser_rpc(fresh.as_ref(), req).await?
+                    }
+                };
                 match reply {
                     FileBrowserFrame::OpResult { ok: true, path, .. } => Ok(path),
                     FileBrowserFrame::OpResult {
@@ -159,141 +180,34 @@ impl MobileFileTransferClient {
             .await
     }
 
-    /// 将手机本地文件加入流式上传队列，立即返回 `transfer_id` 并在后台分块传输与校验 BLAKE3。
+    /// 将手机本地文件加入 64 KiB 真流式上传队列，立即返回 `transfer_id` 并在后台边传边算 BLAKE3。
     pub async fn enqueue_upload(
         self: Arc<Self>,
         local_file_path: String,
         display_file_name: Option<String>,
         remote_dir_path: String,
     ) -> Result<String, MobileError> {
-        let path_buf = PathBuf::from(local_file_path.trim());
-        let meta = std::fs::metadata(&path_buf)
-            .map_err(|err| MobileError::storage(format!("无法访问待上传文件：{err}")))?;
-        let file_name = display_file_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                path_buf
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-            })
-            .ok_or_else(|| MobileError::invalid_arg("无法解析上传文件名"))?;
-
-        let remote_full = join_remote_file_path(&remote_dir_path, &file_name);
-        let task = TransferTask::new(
-            TransferTaskSpec {
-                direction: TransferDirection::Upload,
-                file_name: file_name.clone(),
-                local_path: local_file_path.trim().to_owned(),
-                remote_path: remote_full.clone(),
-                total_bytes: meta.len(),
-                chunk_size: 64 * 1024,
-                expected_blake3: None,
-            },
-            Utc::now(),
-        )?;
-        let tid = task.id;
-        let tid_str = tid.to_string();
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-
-        self.insert_tracked_entry(
-            tid_str.clone(),
-            TrackedTransferEntry {
-                task,
-                bytes_per_sec: 0,
-                cancel_flag: Arc::clone(&cancel_flag),
-                retry_spec: RetryTransferSpec::Upload {
-                    local_file_path: local_file_path.trim().to_owned(),
-                    display_file_name,
-                    remote_dir_path,
-                },
-            },
-        );
-
-        let client = Arc::clone(&self);
-        let key = tid_str.clone();
-        self.runtime.tokio_rt.spawn(async move {
-            client
-                .drive_upload_worker(key, tid, path_buf, file_name, remote_full, cancel_flag)
-                .await;
-        });
-
-        Ok(tid_str)
+        self.enqueue_upload_with_id(None, local_file_path, display_file_name, remote_dir_path)
+            .await
     }
 
-    /// 将远端文件加入流式下载队列，立即返回 `transfer_id` 并在后台分块写入与校验 BLAKE3。
+    /// 将远端文件加入 64 KiB 真流式下载队列，立即返回 `transfer_id`（先落盘 `.nndpart`，校验通过后原子 `rename`）。
     pub async fn enqueue_download(
         self: Arc<Self>,
         remote_file_path: String,
         local_dest_path: String,
     ) -> Result<String, MobileError> {
-        let clean_remote = remote_file_path.trim().to_owned();
-        let clean_local = local_dest_path.trim().to_owned();
-        if clean_remote.is_empty() || clean_local.is_empty() {
-            return Err(MobileError::invalid_arg("远端路径与本地保存路径均不能为空"));
-        }
-        let guess_name = clean_remote
-            .rsplit(['/', '\\'])
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("download.bin")
-            .to_owned();
-
-        let task = TransferTask::new(
-            TransferTaskSpec {
-                direction: TransferDirection::Download,
-                file_name: guess_name,
-                local_path: clean_local.clone(),
-                remote_path: clean_remote.clone(),
-                total_bytes: 0,
-                chunk_size: 64 * 1024,
-                expected_blake3: None,
-            },
-            Utc::now(),
-        )?;
-        let tid = task.id;
-        let tid_str = tid.to_string();
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-
-        self.insert_tracked_entry(
-            tid_str.clone(),
-            TrackedTransferEntry {
-                task,
-                bytes_per_sec: 0,
-                cancel_flag: Arc::clone(&cancel_flag),
-                retry_spec: RetryTransferSpec::Download {
-                    remote_file_path: clean_remote.clone(),
-                    local_dest_path: clean_local.clone(),
-                },
-            },
-        );
-
-        let client = Arc::clone(&self);
-        let key = tid_str.clone();
-        self.runtime.tokio_rt.spawn(async move {
-            client
-                .drive_download_worker(
-                    key,
-                    tid,
-                    clean_remote,
-                    PathBuf::from(clean_local),
-                    cancel_flag,
-                )
-                .await;
-        });
-
-        Ok(tid_str)
+        self.enqueue_download_with_id(None, remote_file_path, local_dest_path)
+            .await
     }
 
-    /// 取消进行中或排队中的传输任务。
+    /// 取消进行中或排队中的传输任务（0ms 唤醒后台协程并立即清理残缺 `.nndpart`）。
     pub fn cancel_transfer(&self, transfer_id: String) {
         let mut updated = false;
         {
             let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(entry) = guard.get_mut(transfer_id.trim()) {
-                entry.cancel_flag.store(true, Ordering::Release);
+                entry.cancel_token.cancel();
                 if entry
                     .task
                     .transition_to(TransferState::Cancelled, Utc::now())
@@ -309,13 +223,13 @@ impl MobileFileTransferClient {
         }
     }
 
-    /// 一键重试已失败或已取消的传输任务，返回新任务 `transfer_id`。
+    /// 一键重试已失败或已取消的传输任务：复用原 `transfer_id` 使被控端命中 `.{id}.nndesk.part` 真断点续传且零孤儿残留。
     pub async fn retry_transfer(
         self: Arc<Self>,
         transfer_id: String,
     ) -> Result<String, MobileError> {
-        let spec = {
-            let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let (orig_id, spec) = {
+            let guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
             let existing = guard
                 .get(transfer_id.trim())
                 .ok_or_else(|| MobileError::NotFound {
@@ -330,8 +244,8 @@ impl MobileFileTransferClient {
                     reason: "仅失败或已取消的任务支持重试".to_owned(),
                 });
             }
-            guard.remove(transfer_id.trim());
-            existing.retry_spec
+            existing.cancel_token.cancel();
+            (existing.task.id, existing.retry_spec)
         };
         match spec {
             RetryTransferSpec::Upload {
@@ -339,14 +253,19 @@ impl MobileFileTransferClient {
                 display_file_name,
                 remote_dir_path,
             } => {
-                self.enqueue_upload(local_file_path, display_file_name, remote_dir_path)
-                    .await
+                self.enqueue_upload_with_id(
+                    Some(orig_id),
+                    local_file_path,
+                    display_file_name,
+                    remote_dir_path,
+                )
+                .await
             }
             RetryTransferSpec::Download {
                 remote_file_path,
                 local_dest_path,
             } => {
-                self.enqueue_download(remote_file_path, local_dest_path)
+                self.enqueue_download_with_id(Some(orig_id), remote_file_path, local_dest_path)
                     .await
             }
         }
@@ -374,6 +293,7 @@ impl MobileFileTransferClient {
     /// 关闭文件传输客户端并中止进行中任务。
     pub async fn close_client(self: Arc<Self>) {
         self.closed.store(true, Ordering::Release);
+        self.client_cancel.cancel();
         self.cancel_all_inflight();
     }
 }

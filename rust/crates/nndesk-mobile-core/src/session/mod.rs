@@ -7,74 +7,27 @@ pub mod controls;
 pub mod lifecycle;
 pub mod pumps;
 
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc, LazyLock, Mutex, RwLock, Weak,
-        atomic::{AtomicI64, AtomicU32},
-    },
-};
+use std::sync::{Arc, Mutex, atomic::AtomicU32};
 
-use nndesk_application::{ViewerConnectRequest, ViewerSessionOrchestrator};
+use nndesk_application::ViewerSessionOrchestrator;
 use nndesk_domain::VirtualDisplayMode;
 use nndesk_protocol::{ControlMessage, IdrReason, KeyState, NormalizedCoord, ReliableInputEvent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+pub use lifecycle::lookup_session_media_engine;
+use lifecycle::{NonBlockingInputCmd, SESSION_MEDIA_REGISTRY, SessionUiMirrorState};
+
 use crate::{
     error::MobileError,
     media::SessionMediaEngine,
-    runtime::MobileCoreRuntime,
+    runtime::{MobileCoreRuntime, control_rpc::ControlRpcHub},
     session::controls::{build_hid_key_event, expand_key_combo_events},
     types::{
         MobileInteractionMode, MobileMouseButton, MobilePowerAction, MobileQualityPreset,
-        MobileSessionListener, MobileSessionSnapshot,
+        MobileRemoteAppItem, MobileSessionListener, MobileSessionSnapshot,
     },
 };
-
-pub(crate) static NEXT_SESSION_HANDLE: AtomicI64 = AtomicI64::new(1);
-pub(crate) static SESSION_MEDIA_REGISTRY: LazyLock<
-    RwLock<BTreeMap<i64, Weak<SessionMediaEngine>>>,
-> = LazyLock::new(|| RwLock::new(BTreeMap::new()));
-
-/// 根据整数句柄从全局弱引用表安全查找会话媒体引擎（绝不裸指针强转，免疫悬垂指针 UAF）。
-pub fn lookup_session_media_engine(handle: i64) -> Option<Arc<SessionMediaEngine>> {
-    SESSION_MEDIA_REGISTRY
-        .read()
-        .unwrap_or_else(|p| p.into_inner())
-        .get(&handle)
-        .and_then(Weak::upgrade)
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct SessionUiMirrorState {
-    pub(crate) interaction_mode: MobileInteractionMode,
-    pub(crate) quality_preset: MobileQualityPreset,
-    pub(crate) adaptive_display_enabled: bool,
-    pub(crate) adaptive_virtual_display_id: Option<u16>,
-    pub(crate) pending_adaptive_attach: bool,
-    pub(crate) previous_physical_display_id: Option<u16>,
-    pub(crate) mic_passthrough_enabled: bool,
-    pub(crate) host_audio_muted: bool,
-    pub(crate) privacy_curtain_enabled: bool,
-    pub(crate) auto_lock_on_disconnect: bool,
-    pub(crate) connect_request: ViewerConnectRequest,
-    pub(crate) pump_cancel: Option<CancellationToken>,
-}
-
-pub(crate) enum NonBlockingInputCmd {
-    MouseMove {
-        display_id: u16,
-        x_norm: u16,
-        y_norm: u16,
-    },
-    MouseRelative {
-        dx: i16,
-        dy: i16,
-    },
-    Reliable(ReliableInputEvent),
-    ForceReleaseModifiers,
-}
 
 /// 移动端活跃远控会话对象（UniFFI 导出）。
 #[derive(uniffi::Object)]
@@ -84,6 +37,8 @@ pub struct MobileRemoteSession {
     pub(crate) orchestrator: Arc<ViewerSessionOrchestrator>,
     pub(crate) media_engine: Arc<SessionMediaEngine>,
     pub(crate) listener: Arc<dyn MobileSessionListener>,
+    pub(crate) rpc_hub: Arc<ControlRpcHub>,
+    pub(crate) session_closed_cancel: CancellationToken,
     pub(crate) mirror: Mutex<SessionUiMirrorState>,
     pub(crate) input_tx: mpsc::UnboundedSender<NonBlockingInputCmd>,
     pub(crate) latest_rtt_ms: AtomicU32,
@@ -96,6 +51,17 @@ pub struct MobileRemoteSession {
 impl Drop for MobileRemoteSession {
     fn drop(&mut self) {
         self.media_engine.detach_surface();
+        self.session_closed_cancel.cancel();
+        self.rpc_hub.fail_all("远控会话对象已释放");
+        if let Some(cancel) = self
+            .mirror
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pump_cancel
+            .take()
+        {
+            cancel.cancel();
+        }
         SESSION_MEDIA_REGISTRY
             .write()
             .unwrap_or_else(|p| p.into_inner())
@@ -468,6 +434,27 @@ impl MobileRemoteSession {
         let s = Arc::clone(&self);
         self.runtime
             .spawn_on_tokio(async move { s.send_clipboard_text_inner(text).await })
+            .await
+    }
+
+    /// 在活跃远控会话内枚举远端电脑已安装应用列表。
+    pub async fn list_remote_apps(
+        self: Arc<Self>,
+    ) -> Result<Vec<MobileRemoteAppItem>, MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move { s.list_remote_apps_inner().await })
+            .await
+    }
+
+    /// 在活跃远控会话内一键拉起远端电脑指定应用。
+    pub async fn launch_remote_app(
+        self: Arc<Self>,
+        app: MobileRemoteAppItem,
+    ) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move { s.launch_remote_app_inner(app).await })
             .await
     }
 

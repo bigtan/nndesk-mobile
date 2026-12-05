@@ -1,43 +1,39 @@
 //! 移动端组合根与全局运行时（`MobileCoreRuntime`）：
-//! 统一暴露给 Kotlin `bridge/` 层的 UniFFI 顶层入口，内部实现委托给 `helpers` 子模块以保持高内聚精简结构。
+//! 统一暴露给 Kotlin `bridge/` 层的 UniFFI 顶层入口，内部实现委托给 `bootstrap`、`helpers` 与 `control_rpc` 子模块。
 //!
 //! @author kongweiguang
 
+pub mod bootstrap;
+pub mod control_rpc;
 pub mod helpers;
 pub mod lightweight_pool;
 
 use std::{
-    collections::BTreeMap,
-    fs,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex, Weak},
 };
 
-use nndesk_application::{
-    directory::DeviceDirectoryService,
-    ports::storage::{AppSettings, SettingsStore, ThemePreference},
-    ports::transport::RelayPolicy,
-};
-use nndesk_infrastructure::{
-    DataDirLayout, EncryptedSecretVault, HybridMasterKeyProvider, LocalSealedKeyFileProvider,
-    NodeIdentityStore, SqliteDeviceRepository, TomlSettingsStore, UdpWakeOnLanPort,
-};
-use nndesk_transport::CustomRelayHint;
+use nndesk_application::{directory::DeviceDirectoryService, ports::storage::AppSettings};
+use nndesk_infrastructure::{DataDirLayout, SqliteDeviceRepository, TomlSettingsStore};
 
 use crate::{
     account_manager::MobileAccountManager,
     assist_parser::{RecentPeersStore, parse_assist_input_standalone},
     error::MobileError,
     runtime::lightweight_pool::{LightweightTransportPool, MobileTransportHub},
-    security_adapter::{DiagnosticLogBuffer, ForeignKeystoreMasterKeyAdapter, MobileExtraPrefs},
-    server_client::ensure_rustls_ring_provider,
+    security_adapter::{DiagnosticLogBuffer, MobileExtraPrefs},
     session::MobileRemoteSession,
-    tools::{MobileFileTransferClient, MobileTerminalClient},
+    tools::{
+        MobileFileTransferClient, MobilePortForwardClient, MobileTerminalClient,
+        port_forward_client::check_local_tcp_port_standalone,
+    },
     types::{
         MobileAccountSnapshot, MobileConnectRequest, MobileDeviceItem, MobileDeviceOs,
-        MobileMasterKeyProvider, MobileParsedAssistInput, MobileRecentPeer, MobileRelayMode,
-        MobileRuntimeConfig, MobileServerProbe, MobileSessionListener, MobileSettings,
-        MobileTerminalListener, MobileThemeMode, MobileToolTarget, MobileTransferListener,
+        MobileLocalPortCheck, MobileMasterKeyProvider, MobileParsedAssistInput,
+        MobilePortForwardListener, MobileRecentPeer, MobileRemoteAppItem, MobileRuntimeConfig,
+        MobileServerProbe, MobileSessionListener, MobileSettings, MobileTerminalListener,
+        MobileToolTarget, MobileTransferListener,
     },
 };
 
@@ -68,110 +64,7 @@ impl MobileCoreRuntime {
         config: MobileRuntimeConfig,
         key_provider: Arc<dyn MobileMasterKeyProvider>,
     ) -> Result<Arc<Self>, MobileError> {
-        ensure_rustls_ring_provider();
-        let layout = DataDirLayout::from_root(config.files_dir.trim())?;
-        fs::create_dir_all(layout.root())
-            .map_err(|err| MobileError::storage(format!("创建应用数据目录失败：{err}")))?;
-        let cache_dir = PathBuf::from(config.cache_dir.trim());
-        if !cache_dir.as_os_str().is_empty() {
-            let _ = fs::create_dir_all(&cache_dir);
-        }
-
-        let tokio_rt = Arc::new(
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(4)
-                .enable_all()
-                .thread_name("nndesk-mobile")
-                .build()
-                .map_err(|err| MobileError::internal(format!("创建 Tokio 运行时失败：{err}")))?,
-        );
-
-        let keystore_primary = Arc::new(ForeignKeystoreMasterKeyAdapter::new(key_provider));
-        let file_fallback = Arc::new(LocalSealedKeyFileProvider::new(
-            layout.local_vault_key_path(),
-        ));
-        let hybrid_provider = Arc::new(HybridMasterKeyProvider::new(
-            keystore_primary,
-            file_fallback,
-        ));
-        let vault = Arc::new(EncryptedSecretVault::new(
-            layout.vault_path(),
-            hybrid_provider,
-        ));
-        let identity_store = NodeIdentityStore::new(vault.clone());
-        let settings_store = Arc::new(TomlSettingsStore::from_layout(&layout));
-        let device_repo = Arc::new(SqliteDeviceRepository::open(layout.devices_db_path())?);
-        let wol_port = Arc::new(UdpWakeOnLanPort::new());
-        let directory = Arc::new(DeviceDirectoryService::new(
-            device_repo.clone(),
-            None,
-            Some(wol_port),
-        ));
-        let recent_peers = Arc::new(RecentPeersStore::open(layout.root()));
-        let diagnostics = Arc::new(DiagnosticLogBuffer::new());
-        let extra_prefs = MobileExtraPrefs::load(layout.root());
-
-        let (app_settings, transport_hub, account) = tokio_rt.block_on(async {
-            let seed = identity_store.load_or_create_seed().await?;
-            let mut settings = settings_store.load().await.unwrap_or_default();
-            if !config.device_name.trim().is_empty() && settings.revision == 0 {
-                settings.device_name = config.device_name.trim().chars().take(64).collect();
-            }
-            settings.access_policy.allow_incoming = false;
-            settings.access_policy.allow_unattended = false;
-
-            let hub = MobileTransportHub::bind_initial(
-                *seed,
-                settings.relay_policy.clone(),
-                CustomRelayHint::default(),
-            )
-            .await?;
-            let acct = Arc::new(MobileAccountManager::new(
-                vault.clone(),
-                device_repo.clone(),
-                diagnostics.clone(),
-                hub.local_peer_address().endpoint_id,
-            )?);
-            Ok::<_, MobileError>((settings, hub, acct))
-        })?;
-
-        diagnostics.record(
-            "runtime",
-            format!(
-                "移动端内核已启动，节点短标识={}",
-                transport_hub.local_peer_address().endpoint_id.short_label()
-            ),
-        );
-
-        let runtime = Arc::new(Self {
-            tokio_rt: Arc::clone(&tokio_rt),
-            layout,
-            cache_dir,
-            settings_store,
-            cached_settings: Mutex::new(app_settings.clone()),
-            extra_prefs: Mutex::new(extra_prefs),
-            device_repo,
-            directory,
-            recent_peers,
-            diagnostics,
-            transport_hub: Arc::clone(&transport_hub),
-            account: Arc::clone(&account),
-            lightweight_pool: Arc::new(LightweightTransportPool::new()),
-            active_sessions: Mutex::new(BTreeMap::new()),
-        });
-
-        let bg_rt = Arc::clone(&runtime);
-        let dev_name = app_settings.device_name;
-        tokio_rt.spawn(async move {
-            let local_addr = bg_rt.transport_hub.local_peer_address();
-            bg_rt
-                .account
-                .restore_saved_session(&dev_name, &local_addr)
-                .await;
-            bg_rt.reapply_custom_relay_if_needed().await;
-        });
-
-        Ok(runtime)
+        Self::bootstrap_instance(config, key_provider)
     }
 
     /// 返回本机持久 Iroh 节点 `EndpointIdentity` 字符串。
@@ -355,41 +248,7 @@ impl MobileCoreRuntime {
 
     /// 读取当前生效的移动端偏好设置。
     pub fn load_settings(&self) -> MobileSettings {
-        let app = self
-            .cached_settings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let extra = self
-            .extra_prefs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let (relay_mode, urls) = match &app.relay_policy {
-            RelayPolicy::DefaultN0 => (
-                MobileRelayMode::DefaultPublic,
-                extra.custom_relay_urls.clone(),
-            ),
-            RelayPolicy::Disabled => (MobileRelayMode::DirectOnly, extra.custom_relay_urls.clone()),
-            RelayPolicy::Custom(u) => (MobileRelayMode::CustomServer, u.clone()),
-        };
-        MobileSettings {
-            device_name: app.device_name,
-            theme_mode: match app.theme {
-                ThemePreference::Light => MobileThemeMode::Light,
-                ThemePreference::Dark => MobileThemeMode::Dark,
-                ThemePreference::System => MobileThemeMode::System,
-            },
-            default_interaction_mode: extra.interaction_mode(),
-            default_quality_preset: extra.quality_preset(),
-            default_target_fps: i32::from(app.default_profile.target_fps),
-            default_landscape: extra.default_landscape,
-            audio_enabled: app.default_profile.audio_enabled,
-            clipboard_sync_enabled: app.default_profile.clipboard_sync,
-            auto_read_clipboard_assist: extra.auto_read_clipboard_assist,
-            relay_mode,
-            custom_relay_urls: urls,
-        }
+        self.load_settings_snapshot()
     }
 
     /// 持久化保存设置并实时热更新底层中继策略。
@@ -438,6 +297,32 @@ impl MobileCoreRuntime {
             .await;
     }
 
+    /// 枚举目标电脑已安装桌面应用列表（自动优先复用活跃远控会话，否则建立免视频 Plane 0 轻量连接）。
+    pub async fn list_remote_apps(
+        self: Arc<Self>,
+        target: MobileToolTarget,
+    ) -> Result<Vec<MobileRemoteAppItem>, MobileError> {
+        let rt = Arc::clone(&self);
+        self.spawn_on_tokio(async move { rt.list_remote_apps_inner(&target).await })
+            .await
+    }
+
+    /// 一键拉起目标电脑上的指定桌面应用（支持设备详情页免视频预拉起或活跃会话内启动）。
+    pub async fn launch_remote_app(
+        self: Arc<Self>,
+        target: MobileToolTarget,
+        app: MobileRemoteAppItem,
+    ) -> Result<(), MobileError> {
+        let rt = Arc::clone(&self);
+        self.spawn_on_tokio(async move { rt.launch_remote_app_inner(&target, app).await })
+            .await
+    }
+
+    /// 检测手机本地 `127.0.0.1:<preferred_port>` 是否可绑定监听，并自动推荐可用空闲端口。
+    pub fn check_local_tcp_port(&self, preferred_port: i32) -> MobileLocalPortCheck {
+        check_local_tcp_port_standalone(preferred_port, &BTreeSet::new())
+    }
+
     /// 打开远程持久化终端客户端。
     pub async fn open_terminal_client(
         self: Arc<Self>,
@@ -458,6 +343,19 @@ impl MobileCoreRuntime {
         let rt = Arc::clone(&self);
         self.spawn_on_tokio(
             async move { MobileFileTransferClient::open(rt, target, listener).await },
+        )
+        .await
+    }
+
+    /// 打开移动端本地 TCP 端口映射客户端（Plane 3 `PortForward`）。
+    pub async fn open_port_forward_client(
+        self: Arc<Self>,
+        target: MobileToolTarget,
+        listener: Arc<dyn MobilePortForwardListener>,
+    ) -> Result<Arc<MobilePortForwardClient>, MobileError> {
+        let rt = Arc::clone(&self);
+        self.spawn_on_tokio(
+            async move { MobilePortForwardClient::open(rt, target, listener).await },
         )
         .await
     }
