@@ -15,10 +15,8 @@ use std::{
     },
 };
 
-use nndesk_application::{
-    ViewerConnectRequest, ViewerSessionOrchestrator, ports::transport::PeerTransport,
-};
-use nndesk_domain::{EndpointIdentity, VirtualDisplayMode};
+use nndesk_application::{ViewerConnectRequest, ViewerSessionOrchestrator};
+use nndesk_domain::VirtualDisplayMode;
 use nndesk_protocol::{ControlMessage, IdrReason, KeyState, NormalizedCoord, ReliableInputEvent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -490,15 +488,5 @@ impl MobileRemoteSession {
         self.runtime
             .spawn_on_tokio(async move { s.disconnect_inner(&reason).await })
             .await
-    }
-}
-
-impl MobileRemoteSession {
-    pub(crate) fn active_transport(&self) -> Option<Arc<dyn PeerTransport>> {
-        self.orchestrator.active_transport()
-    }
-
-    pub(crate) fn target_endpoint(&self) -> EndpointIdentity {
-        self.orchestrator.snapshot().target_endpoint
     }
 }

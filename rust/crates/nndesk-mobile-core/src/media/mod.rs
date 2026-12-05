@@ -15,6 +15,8 @@ use nndesk_domain::VideoCodecKind;
 use nndesk_media::codec::annex_b::ParameterSetCache;
 use nndesk_protocol::{IdrReason, VideoFrameHeader};
 
+use tokio::sync::Notify;
+
 use crate::media::audio_engine::MobileAudioEngine;
 
 /// 单帧视频推入媒体引擎后的反馈结果（供 `run_video_pump` 驱动节流 `RequestIdr` 与尺寸通知）。
@@ -43,6 +45,7 @@ struct VideoPipelineState {
 /// 单个远控会话持有的音视频媒体核心引擎。
 pub struct SessionMediaEngine {
     video: Mutex<VideoPipelineState>,
+    idr_notify: Notify,
     audio: MobileAudioEngine,
 }
 
@@ -69,6 +72,7 @@ impl SessionMediaEngine {
                 #[cfg(target_os = "android")]
                 android_slot: android_codec::imp::AndroidCodecSlot::default(),
             }),
+            idr_notify: Notify::new(),
             audio: MobileAudioEngine::new(),
         }
     }
@@ -76,6 +80,11 @@ impl SessionMediaEngine {
     /// 返回低延迟 Opus 音频子引擎引用。
     pub fn audio(&self) -> &MobileAudioEngine {
         &self.audio
+    }
+
+    /// 返回紧急 IDR 需求即时唤醒器（供视频接收泵在 750ms 静止桌面间隙 0ms 响应前后台恢复）。
+    pub fn idr_notify(&self) -> &Notify {
+        &self.idr_notify
     }
 
     /// 更新协商确认的编码格式与流分辨率；发生切换时自动重置参数缓存并标记等待关键帧。
@@ -92,39 +101,50 @@ impl SessionMediaEngine {
             guard.pending_idr = Some(IdrReason::DisplaySwitch);
             #[cfg(target_os = "android")]
             guard.android_slot.reset_decoder();
+            drop(guard);
+            self.idr_notify.notify_one();
         }
     }
 
     /// 切换显示器前预先标记解码器等待新流 IDR。
     pub fn notify_display_switching(&self) {
-        let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
-        guard.param_cache.clear();
-        guard.awaiting_idr = true;
-        guard.rendered_any_frame = false;
-        guard.pending_idr = Some(IdrReason::DisplaySwitch);
-        #[cfg(target_os = "android")]
-        guard.android_slot.reset_decoder();
+        {
+            let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
+            guard.param_cache.clear();
+            guard.awaiting_idr = true;
+            guard.rendered_any_frame = false;
+            guard.pending_idr = Some(IdrReason::DisplaySwitch);
+            #[cfg(target_os = "android")]
+            guard.android_slot.reset_decoder();
+        }
+        self.idr_notify.notify_one();
     }
 
     /// Android JNI 入口：绑定或更新 `SurfaceView` 的 `NativeWindow`，立即触发 `DecoderReset` IDR 请求实现重回前台秒亮屏。
     #[cfg(target_os = "android")]
     pub fn attach_android_window(&self, window: ndk::native_window::NativeWindow, w: u32, h: u32) {
-        let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
-        guard.android_slot.attach_window(window, w, h);
-        guard.surface_attached = true;
-        guard.awaiting_idr = true;
-        guard.rendered_any_frame = false;
-        guard.pending_idr = Some(IdrReason::DecoderReset);
+        {
+            let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
+            guard.android_slot.attach_window(window, w, h);
+            guard.surface_attached = true;
+            guard.awaiting_idr = true;
+            guard.rendered_any_frame = false;
+            guard.pending_idr = Some(IdrReason::DecoderReset);
+        }
+        self.idr_notify.notify_one();
     }
 
     /// 主机测试模拟绑定 Surface 状态（用于在不依赖 Android 硬件的集成测试中验证前后台切换自愈状态机）。
     #[cfg(not(target_os = "android"))]
     pub fn simulate_attach_surface_for_host(&self) {
-        let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
-        guard.surface_attached = true;
-        guard.awaiting_idr = true;
-        guard.rendered_any_frame = false;
-        guard.pending_idr = Some(IdrReason::DecoderReset);
+        {
+            let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
+            guard.surface_attached = true;
+            guard.awaiting_idr = true;
+            guard.rendered_any_frame = false;
+            guard.pending_idr = Some(IdrReason::DecoderReset);
+        }
+        self.idr_notify.notify_one();
     }
 
     /// 同步立即解绑并停止硬解（`surfaceDestroyed` / 退后台 / 会话关闭时调用，幂等无死锁）。
@@ -150,6 +170,14 @@ impl SessionMediaEngine {
         }
     }
 
+    /// 仅窥视待发送的一次性 `IdrReason` 而不提前消费，防止被节流窗口误吞丢弃。
+    pub fn peek_pending_idr(&self) -> Option<IdrReason> {
+        self.video
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pending_idr
+    }
+
     /// 取出待发送的一次性 `IdrReason`（如重回前台 `attach_surface` 刚刚触发的 `DecoderReset`）。
     pub fn take_pending_idr(&self) -> Option<IdrReason> {
         self.video
@@ -157,6 +185,14 @@ impl SessionMediaEngine {
             .unwrap_or_else(|p| p.into_inner())
             .pending_idr
             .take()
+    }
+
+    /// 当普通 `IdrReason` 命中节流窗口未能立即发出时回填保留，确保下一允许时刻必达。
+    pub fn restore_pending_idr(&self, reason: IdrReason) {
+        let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.pending_idr.is_none() {
+            guard.pending_idr = Some(reason);
+        }
     }
 
     /// 读取当前视频遥测元数据 `(width, height, codec, hw_accelerated)`。

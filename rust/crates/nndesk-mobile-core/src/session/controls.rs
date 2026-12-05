@@ -25,6 +25,7 @@ use crate::{
     types::{
         MobileAsciiHidCombo, MobileConnectRequest, MobileDeviceOs, MobileInteractionMode,
         MobilePowerAction, MobileQualityPreset, MobileSessionListener,
+        resolve_auth_wire_credential,
     },
 };
 
@@ -227,7 +228,7 @@ impl MobileRemoteSession {
             access_mode,
             profile: profile.clone(),
             auth_method: req.auth_kind.into(),
-            credential: req.credential.as_bytes().to_vec(),
+            credential: resolve_auth_wire_credential(req.auth_kind, &req.credential),
             capabilities: caps,
             client_name: runtime.current_device_name(),
             client_os: DeviceOs::Unknown,

@@ -207,6 +207,32 @@ async fn run_datagram_and_ping_pump(
     }
 }
 
+/// 判断给定 `IdrReason` 是否属于必须豁免 `IDR_REQUEST_THROTTLE` 立即下发的紧急恢复事件
+///（如前后台切换重绑 `Surface` 的 `DecoderReset`、切换显示器的 `DisplaySwitch` 与手动刷新）。
+pub fn should_bypass_idr_throttle(reason: IdrReason) -> bool {
+    matches!(
+        reason,
+        IdrReason::DecoderReset | IdrReason::DisplaySwitch | IdrReason::ManualRefresh
+    )
+}
+
+/// 统一执行带紧急豁免与未发送回填保护的 `RequestIdr` 门控判决（纯函数可测核心）。
+pub fn try_acquire_idr_dispatch(
+    reason: IdrReason,
+    last_sent_at: &mut Option<Instant>,
+    now: Instant,
+) -> bool {
+    if should_bypass_idr_throttle(reason)
+        || last_sent_at
+            .is_none_or(|prev| now.saturating_duration_since(prev) >= IDR_REQUEST_THROTTLE)
+    {
+        *last_sent_at = Some(now);
+        true
+    } else {
+        false
+    }
+}
+
 async fn run_video_pump(
     session: Arc<MobileRemoteSession>,
     transport: Arc<dyn nndesk_application::ports::transport::PeerTransport>,
@@ -221,6 +247,19 @@ async fn run_video_pump(
     loop {
         let next_frame = tokio::select! {
             _ = cancel.cancelled() => break,
+            _ = session.media_engine.idr_notify().notified() => {
+                if let Some(urgent_reason) = session.media_engine.peek_pending_idr()
+                    && try_acquire_idr_dispatch(urgent_reason, &mut last_idr_req_at, Instant::now())
+                {
+                    let _ = session.media_engine.take_pending_idr();
+                    let active_id = session.orchestrator.snapshot().active_display_id.unwrap_or(0);
+                    let _ = session
+                        .orchestrator
+                        .request_idr_for_display(active_id, urgent_reason)
+                        .await;
+                }
+                continue;
+            }
             frame = transport.recv_video_frame() => frame,
         };
         let frame = match next_frame {
@@ -249,18 +288,18 @@ async fn run_video_pump(
             );
         }
 
-        if let Some(reason) = outcome
+        let candidate_idr = outcome
             .need_idr
-            .or_else(|| session.media_engine.take_pending_idr())
-        {
-            let allow_now =
-                last_idr_req_at.is_none_or(|prev| prev.elapsed() >= IDR_REQUEST_THROTTLE);
-            if allow_now {
-                last_idr_req_at = Some(Instant::now());
+            .or_else(|| session.media_engine.peek_pending_idr());
+        if let Some(reason) = candidate_idr {
+            if try_acquire_idr_dispatch(reason, &mut last_idr_req_at, Instant::now()) {
+                let _ = session.media_engine.take_pending_idr();
                 let _ = session
                     .orchestrator
                     .request_idr_for_display(header.display_id, reason)
                     .await;
+            } else {
+                session.media_engine.restore_pending_idr(reason);
             }
         }
 
@@ -280,8 +319,6 @@ async fn run_video_pump(
             fps_window_start = Instant::now();
             refresh_session_telemetry(&session, &transport, generation);
         }
-
-        let _ = IdrReason::InitialSync;
     }
 }
 

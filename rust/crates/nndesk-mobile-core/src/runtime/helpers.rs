@@ -22,7 +22,10 @@ use crate::{
     error::MobileError,
     runtime::MobileCoreRuntime,
     session::MobileRemoteSession,
-    types::{MobileAccountSnapshot, MobileDeviceItem, MobileSettings, MobileToolTarget},
+    types::{
+        MobileAccountSnapshot, MobileDeviceItem, MobileSettings, MobileToolTarget,
+        resolve_auth_wire_credential,
+    },
 };
 
 impl MobileCoreRuntime {
@@ -378,7 +381,7 @@ impl MobileCoreRuntime {
                 self.tokio_rt.handle(),
                 peer,
                 target.auth_kind.into(),
-                target.credential.as_bytes().to_vec(),
+                resolve_auth_wire_credential(target.auth_kind, &target.credential),
                 self.current_device_name(),
             )
             .await?)

@@ -55,6 +55,23 @@ impl From<MobileAuthKind> for AuthMethod {
     }
 }
 
+/// 将移动端鉴权类型与用户输入凭据规范化为与被控端 `DefaultHostAuthVerifier` 100% 对齐的线缆证明密钥字节：
+/// - `TrustedPeer`：固定返回 `b"trusted-peer"`（严格对齐 `nndesk_application::host::auth` 挑战响应固定上下文）；
+/// - `TemporaryPin`：自动剔除用户粘贴或手输时混入的空格与连字符（如 `"847 291"` / `"847-291"` -> `"847291"`）；
+/// - `UnattendedPassword`：原样保留 UTF-8 密码字节。
+pub fn resolve_auth_wire_credential(kind: MobileAuthKind, raw_credential: &str) -> Vec<u8> {
+    match kind {
+        MobileAuthKind::TrustedPeer => b"trusted-peer".to_vec(),
+        MobileAuthKind::TemporaryPin => raw_credential
+            .trim()
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .collect::<String>()
+            .into_bytes(),
+        MobileAuthKind::UnattendedPassword => raw_credential.as_bytes().to_vec(),
+    }
+}
+
 /// 建立沉浸式远程桌面会话的请求参数。
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct MobileConnectRequest {

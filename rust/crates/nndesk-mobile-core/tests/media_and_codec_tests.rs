@@ -2,20 +2,26 @@
 //!
 //! @author kongweiguang
 
-use std::f32::consts::PI;
+use std::{
+    f32::consts::PI,
+    time::{Duration, Instant},
+};
 
 use nndesk_domain::VideoCodecKind;
 use nndesk_media::{
     audio::{OPUS_FRAME_SAMPLES_PER_CHANNEL, OpusAudioDecoder, OpusAudioEncoder},
     codec::annex_b::ParameterSetCache,
 };
-use nndesk_mobile_core::media::{
-    SessionMediaEngine,
-    android_codec::{
-        KEY_LOW_LATENCY, KEY_MTK_LOW_LATENCY, KEY_OPERATING_RATE, KEY_PRIORITY,
-        KEY_QTI_LOW_LATENCY, KEY_RTC_LOW_LATENCY, LowLatencyMediaFormatSpec,
+use nndesk_mobile_core::{
+    media::{
+        SessionMediaEngine,
+        android_codec::{
+            KEY_LOW_LATENCY, KEY_MTK_LOW_LATENCY, KEY_OPERATING_RATE, KEY_PRIORITY,
+            KEY_QTI_LOW_LATENCY, KEY_RTC_LOW_LATENCY, LowLatencyMediaFormatSpec,
+        },
+        audio_engine::MobileAudioEngine,
     },
-    audio_engine::MobileAudioEngine,
+    session::pumps::{should_bypass_idr_throttle, try_acquire_idr_dispatch},
 };
 use nndesk_protocol::{DatagramPacket, FrameFlags, IdrReason, VideoFrameHeader, WireVideoCodec};
 
@@ -169,4 +175,46 @@ fn pure_rust_opus_playback_jitter_ring_and_mic_uplink_roundtrip() {
         }
         other => panic!("expected MicAudio datagram, got {other:?}"),
     }
+}
+
+#[test]
+fn idr_dispatch_bypasses_throttle_on_decoder_reset_and_preserves_pending_non_urgent_idr() {
+    assert!(should_bypass_idr_throttle(IdrReason::DecoderReset));
+    assert!(should_bypass_idr_throttle(IdrReason::DisplaySwitch));
+    assert!(should_bypass_idr_throttle(IdrReason::ManualRefresh));
+    assert!(!should_bypass_idr_throttle(IdrReason::InitialSync));
+    assert!(!should_bypass_idr_throttle(IdrReason::PacketLoss));
+
+    let t0 = Instant::now();
+    let mut last_sent: Option<Instant> = None;
+
+    // 1. 首次 InitialSync 允许立即发送并记录节流起点
+    assert!(try_acquire_idr_dispatch(
+        IdrReason::InitialSync,
+        &mut last_sent,
+        t0
+    ));
+    assert_eq!(last_sent, Some(t0));
+
+    // 2. 10ms 后普通丢包恢复命中 350ms 节流时返回 false，且 restore_pending_idr 确保不丢失待发请求
+    let engine = SessionMediaEngine::new();
+    let _ = engine.take_pending_idr();
+    assert!(!try_acquire_idr_dispatch(
+        IdrReason::PacketLoss,
+        &mut last_sent,
+        t0 + Duration::from_millis(10)
+    ));
+    engine.restore_pending_idr(IdrReason::PacketLoss);
+    assert_eq!(engine.peek_pending_idr(), Some(IdrReason::PacketLoss));
+
+    // 3. 15ms 后前后台切换重绑 Surface 触发 DecoderReset，必须豁免 350ms 节流立即放行（0ms 恢复）
+    engine.simulate_attach_surface_for_host();
+    assert_eq!(engine.peek_pending_idr(), Some(IdrReason::DecoderReset));
+    assert!(try_acquire_idr_dispatch(
+        IdrReason::DecoderReset,
+        &mut last_sent,
+        t0 + Duration::from_millis(15)
+    ));
+    assert_eq!(engine.take_pending_idr(), Some(IdrReason::DecoderReset));
+    assert_eq!(engine.peek_pending_idr(), None);
 }

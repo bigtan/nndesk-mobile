@@ -4,8 +4,10 @@
 
 use std::{sync::Arc, time::Duration};
 
-use nndesk_application::{ShutdownDeadline, ViewerSessionOrchestrator};
-use nndesk_domain::{SessionGeneration, SessionPhase};
+use nndesk_application::{
+    ShutdownDeadline, ViewerSessionOrchestrator, ports::transport::PeerTransport,
+};
+use nndesk_domain::{EndpointIdentity, SessionGeneration, SessionPhase};
 use nndesk_protocol::{ControlMessage, DisplayDescriptor, ReliableInputEvent, RemotePowerAction};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -300,5 +302,15 @@ impl MobileRemoteSession {
             .remove(&self.handle_id);
         self.emit_snapshot_changed();
         Ok(())
+    }
+
+    /// 返回当前会话已激活的底层 QUIC 传输连接（供终端与文件传输多路复用）。
+    pub(crate) fn active_transport(&self) -> Option<Arc<dyn PeerTransport>> {
+        self.orchestrator.active_transport()
+    }
+
+    /// 返回当前会话的目标节点公钥标识。
+    pub(crate) fn target_endpoint(&self) -> EndpointIdentity {
+        self.orchestrator.snapshot().target_endpoint
     }
 }

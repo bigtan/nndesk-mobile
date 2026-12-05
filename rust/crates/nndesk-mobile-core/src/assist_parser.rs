@@ -121,7 +121,9 @@ fn strip_label_prefix(token: &str) -> &str {
     trimmed
 }
 
-/// 在排除主票据词元后的剩余文本片段中提取首个独立的 6 位数字临时 PIN（排除紧贴字母或点号的地址数字）。
+/// 在排除主票据词元后的剩余文本片段中提取首个独立的 6 位数字临时 PIN：
+/// 同时兼容连续 6 位（`847291`）、`3-3` 连字符分组（`847-291`）及桌面端标准 `3+3` 空格分组（`847 291`），
+/// 严格排除紧贴字母、点号、冒号或斜杠的 IP/端口片段。
 fn extract_standalone_six_digit_pin(tokens: &[&str], ticket_token_idx: usize) -> Option<String> {
     for (idx, &tok) in tokens.iter().enumerate() {
         if idx == ticket_token_idx {
@@ -131,31 +133,93 @@ fn extract_standalone_six_digit_pin(tokens: &[&str], ticket_token_idx: usize) ->
         if cleaned.len() == 6 && cleaned.bytes().all(|b| b.is_ascii_digit()) {
             return Some(cleaned.to_owned());
         }
-        // 兼容形如 "PIN码839201请勿泄露" 的无空格中文包裹文本
-        let bytes = cleaned.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i].is_ascii_digit() {
-                let start = i;
-                while i < bytes.len() && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
-                let digit_len = i - start;
-                let prev_ok = start == 0
-                    || (!bytes[start - 1].is_ascii_alphanumeric()
-                        && !matches!(bytes[start - 1], b'.' | b':' | b'-' | b'/'));
-                let next_ok = i == bytes.len()
-                    || (!bytes[i].is_ascii_alphanumeric()
-                        && !matches!(bytes[i], b'.' | b':' | b'-' | b'/'));
-                if digit_len == 6 && prev_ok && next_ok {
-                    return Some(cleaned[start..i].to_owned());
-                }
-            } else {
-                i += 1;
-            }
+        if cleaned.len() == 7
+            && cleaned.as_bytes()[3] == b'-'
+            && cleaned[..3].bytes().all(|b| b.is_ascii_digit())
+            && cleaned[4..].bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(format!("{}{}", &cleaned[..3], &cleaned[4..]));
+        }
+        // 兼容标准桌面端复制格式（如 "验证码：847 291" 切分后的相邻 3+3 纯数字分组）
+        if let Some(prefix3) = extract_trailing_three_digits(cleaned)
+            && idx + 1 < tokens.len()
+            && idx + 1 != ticket_token_idx
+            && let Some(suffix3) = extract_leading_three_digits(tokens[idx + 1])
+        {
+            return Some(format!("{prefix3}{suffix3}"));
+        }
+        // 兼容形如 "PIN码839201请勿泄露" 或 "PIN码847-291请勿泄露" 的无空格中文包裹文本
+        if let Some(pin6) = scan_embedded_pin_in_token(cleaned) {
+            return Some(pin6);
         }
     }
     None
+}
+
+/// 提取词元末尾独立的 3 位数字（前侧不得紧邻字母数字或地址分隔符）。
+fn extract_trailing_three_digits(cleaned: &str) -> Option<&str> {
+    let bytes = cleaned.as_bytes();
+    if bytes.len() < 3 {
+        return None;
+    }
+    let start = bytes.len() - 3;
+    if !bytes[start..].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let prev_ok = start == 0
+        || (!bytes[start - 1].is_ascii_alphanumeric()
+            && !matches!(bytes[start - 1], b'.' | b':' | b'-' | b'/'));
+    prev_ok.then_some(&cleaned[start..])
+}
+
+/// 提取紧邻下一词元开头独立的 3 位数字（不得带标签冒号且后侧不得紧邻字母数字或地址分隔符）。
+fn extract_leading_three_digits(raw_next: &str) -> Option<&str> {
+    let trimmed = raw_next.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '“' | '”'));
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 3 || !bytes[..3].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let next_ok = bytes.len() == 3
+        || (!bytes[3].is_ascii_alphanumeric() && !matches!(bytes[3], b'.' | b':' | b'-' | b'/'));
+    next_ok.then_some(&trimmed[..3])
+}
+
+/// 在单个去前缀词元内部扫描无空格包裹的 `839201` 或 `847-291` 模式。
+fn scan_embedded_pin_in_token(cleaned: &str) -> Option<String> {
+    let bytes = cleaned.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        let digit_len = i - start;
+        let prev_ok = start == 0
+            || (!bytes[start - 1].is_ascii_alphanumeric()
+                && !matches!(bytes[start - 1], b'.' | b':' | b'-' | b'/'));
+        if digit_len == 6 && prev_ok && is_boundary_after(bytes, i) {
+            return Some(cleaned[start..i].to_owned());
+        }
+        if digit_len == 3
+            && prev_ok
+            && i + 4 <= bytes.len()
+            && bytes[i] == b'-'
+            && bytes[i + 1..i + 4].iter().all(u8::is_ascii_digit)
+            && is_boundary_after(bytes, i + 4)
+        {
+            return Some(format!("{}{}", &cleaned[start..i], &cleaned[i + 1..i + 4]));
+        }
+    }
+    None
+}
+
+fn is_boundary_after(bytes: &[u8], pos: usize) -> bool {
+    pos == bytes.len()
+        || (!bytes[pos].is_ascii_alphanumeric() && !matches!(bytes[pos], b'.' | b':' | b'-' | b'/'))
 }
 
 /// 构造拆填失败时的统一返回体。
