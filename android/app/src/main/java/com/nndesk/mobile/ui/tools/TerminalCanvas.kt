@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -31,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,7 +80,8 @@ private const val CURSOR_BLINK_INTERVAL_MS = 530L
 
 /**
  * 零 WebView 原生远程终端字符网格交互画布：
- * - 组合隐藏 IME 输入代理（支持中文拼音组词与语音输入）、[drawTerminalGridContent] 网格渲染与防抖 PTY `resize`；
+ * - 通过 [TerminalInputCoordinator] 统一编排外接硬件键盘/`adb input text` 直通拦截与隐藏 IME 同步基准增量解析，
+ *   彻底根治同一帧未重组导致的缓冲区前缀重发（`NNNDEESKK`）与双通道重复触发问题；
  * - 支持双指捏合调节字号（`10sp–20sp`）、单指上下滑动回溯滚屏、长按拖拽选区高亮与一键复制。
  */
 @Composable
@@ -88,6 +91,8 @@ fun TerminalCanvas(
     fontSizeSp: Float,
     selection: TerminalSelectionRange?,
     ctrlLatchState: TerminalCtrlLatchState,
+    altLatchState: TerminalModifierLatchState,
+    hardwareFocusRequester: FocusRequester,
     imeFocusRequester: FocusRequester,
     onFontSizeChange: (Float) -> Unit,
     onSelectionChange: (TerminalSelectionRange?) -> Unit,
@@ -97,8 +102,9 @@ fun TerminalCanvas(
     onScrollToBottom: () -> Unit,
     onSendStdin: (ByteArray) -> Unit,
     onConsumeCtrlAfterCombo: () -> Unit,
+    onConsumeAltAfterCombo: () -> Unit,
     onRequestShowKeyboard: () -> Unit,
-    onInputFocusChanged: (Boolean) -> Unit,
+    onImeFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = NnDeskTheme.colors
@@ -109,6 +115,12 @@ fun TerminalCanvas(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val textMeasurer = rememberTextMeasurer(cacheSize = 512)
+
+    val latestCtrlLatch = rememberUpdatedState(ctrlLatchState)
+    val latestAltLatch = rememberUpdatedState(altLatchState)
+    val latestSendStdin = rememberUpdatedState(onSendStdin)
+    val latestConsumeCtrl = rememberUpdatedState(onConsumeCtrlAfterCombo)
+    val latestConsumeAlt = rememberUpdatedState(onConsumeAltAfterCombo)
 
     val padXPx = with(density) { CANVAS_PADDING_X.toPx() }
     val padYPx = with(density) { CANVAS_PADDING_Y.toPx() }
@@ -129,17 +141,30 @@ fun TerminalCanvas(
         cw to ch
     }
 
+    val inputCoordinator = remember { TerminalInputCoordinator() }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var cursorBlinkOn by remember { mutableStateOf(true) }
-    var inputFocused by remember { mutableStateOf(false) }
+    var hardwareFocused by remember { mutableStateOf(false) }
+    var imeFocused by remember { mutableStateOf(false) }
     var showZoomToast by remember { mutableStateOf(false) }
     var zoomAccumulator by remember(clampedSp) { mutableFloatStateOf(clampedSp) }
+    var composingPreviewText by remember { mutableStateOf("") }
     var imeFieldValue by remember {
         mutableStateOf(
             TextFieldValue(
-                text = TERMINAL_IME_SENTINEL,
-                selection = TextRange(TERMINAL_IME_SENTINEL.length),
+                text = TERMINAL_IME_INITIAL_BUFFER,
+                selection = TextRange(TERMINAL_IME_INITIAL_BUFFER.length),
             ),
+        )
+    }
+
+    // 切换终端会话时同步重置输入协调器与隐藏缓冲快照
+    LaunchedEffect(grid?.sessionId) {
+        val initial = inputCoordinator.reset()
+        composingPreviewText = ""
+        imeFieldValue = TextFieldValue(
+            text = initial,
+            selection = TextRange(initial.length),
         )
     }
 
@@ -182,27 +207,54 @@ fun TerminalCanvas(
         modifier = modifier
             .fillMaxSize()
             .background(colors.termBg)
-            .onSizeChanged { canvasSize = it },
+            .onSizeChanged { canvasSize = it }
+            .onPreviewKeyEvent { keyEvent ->
+                val step = inputCoordinator.onKeyEvent(
+                    isKeyDown = keyEvent.type == KeyEventType.KeyDown,
+                    isKeyUp = keyEvent.type == KeyEventType.KeyUp,
+                    nativeKeyCode = keyEvent.key.nativeKeyCode,
+                    utf16CodePoint = keyEvent.utf16CodePoint,
+                    isCtrlPressed = keyEvent.isCtrlPressed,
+                    isAltPressed = keyEvent.isAltPressed,
+                    isShiftPressed = keyEvent.isShiftPressed,
+                    ctrlLatched = latestCtrlLatch.value.isActive,
+                    altLatched = latestAltLatch.value.isActive,
+                )
+                if (step.bytesToSend.isNotEmpty()) {
+                    latestSendStdin.value(step.bytesToSend)
+                    cursorBlinkOn = true
+                }
+                if (step.consumeCtrlArmed) latestConsumeCtrl.value()
+                if (step.consumeAltArmed) latestConsumeAlt.value()
+                step.consumed
+            }
+            .focusRequester(hardwareFocusRequester)
+            .onFocusChanged { hardwareFocused = it.isFocused }
+            .focusable(),
     ) {
         BasicTextField(
             value = imeFieldValue,
             onValueChange = { updated ->
-                val result = decodeImeBufferCommit(
-                    currentText = updated.text,
-                    hasActiveComposition = updated.composition != null,
-                    ctrlArmed = ctrlLatchState.isActive,
+                val step = inputCoordinator.onImeValueChange(
+                    updatedText = updated.text,
+                    compositionStart = updated.composition?.start,
+                    compositionEnd = updated.composition?.end,
+                    ctrlLatched = latestCtrlLatch.value.isActive,
+                    altLatched = latestAltLatch.value.isActive,
                 )
-                if (result.bytesToSend.isNotEmpty()) {
-                    onSendStdin(result.bytesToSend)
+                composingPreviewText = step.composingPreview
+                if (step.bytesToSend.isNotEmpty()) {
+                    latestSendStdin.value(step.bytesToSend)
                     cursorBlinkOn = true
                 }
-                if (result.consumeCtrlArmed) onConsumeCtrlAfterCombo()
-                imeFieldValue = if (updated.composition != null) {
+                if (step.consumeCtrlArmed) latestConsumeCtrl.value()
+                if (step.consumeAltArmed) latestConsumeAlt.value()
+                imeFieldValue = if (step.preserveRawFieldValue) {
                     updated
                 } else {
                     TextFieldValue(
-                        text = result.nextBufferText,
-                        selection = TextRange(result.nextBufferText.length),
+                        text = step.nextBufferText,
+                        selection = TextRange(step.nextSelectionIndex),
                     )
                 }
             },
@@ -218,34 +270,8 @@ fun TerminalCanvas(
                 .alpha(0f)
                 .focusRequester(imeFocusRequester)
                 .onFocusChanged { focusState ->
-                    inputFocused = focusState.isFocused
-                    onInputFocusChanged(focusState.isFocused)
-                }
-                .onPreviewKeyEvent { keyEvent ->
-                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    val mappedName = mapNativeKeyCodeName(keyEvent.key.nativeKeyCode)
-                    val cp = keyEvent.utf16CodePoint
-                    val ch = if (cp > 0) cp.toChar() else null
-                    val effectiveCtrl = keyEvent.isCtrlPressed || ctrlLatchState.isActive
-                    val specialBytes = if (mappedName != null || effectiveCtrl || keyEvent.isAltPressed) {
-                        encodeTerminalSpecialKey(
-                            keyName = mappedName ?: "",
-                            ctrl = effectiveCtrl,
-                            alt = keyEvent.isAltPressed,
-                            shift = keyEvent.isShiftPressed,
-                            unicodeChar = ch,
-                        )
-                    } else {
-                        null
-                    }
-                    if (specialBytes != null) {
-                        onSendStdin(specialBytes)
-                        if (ctrlLatchState.isActive) onConsumeCtrlAfterCombo()
-                        cursorBlinkOn = true
-                        true
-                    } else {
-                        false
-                    }
+                    imeFocused = focusState.isFocused
+                    onImeFocusChanged(focusState.isFocused)
                 },
         )
 
@@ -326,13 +352,12 @@ fun TerminalCanvas(
                     cellHeightPx = cellHeightPx,
                     selection = selection,
                     showCursor = isSessionAlive && grid.cursor.visible && cursorBlinkOn,
-                    inputFocused = inputFocused,
+                    inputFocused = hardwareFocused || imeFocused,
                 )
             }
         }
 
-        val composingPreview = imeFieldValue.text.removePrefix(TERMINAL_IME_SENTINEL)
-        if (imeFieldValue.composition != null && composingPreview.isNotEmpty()) {
+        if (composingPreviewText.isNotEmpty()) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -342,7 +367,7 @@ fun TerminalCanvas(
                     .border(spacing.hairline, colors.accent, shapes.ctrl)
                     .padding(horizontal = spacing.sm, vertical = spacing.xs),
             ) {
-                Text(composingPreview, style = typography.monoSm, color = colors.foreground)
+                Text(composingPreviewText, style = typography.monoSm, color = colors.foreground)
             }
         }
 
