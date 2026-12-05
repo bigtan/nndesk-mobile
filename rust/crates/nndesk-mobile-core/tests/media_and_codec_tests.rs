@@ -1,0 +1,172 @@
+//! `AMediaFormat` 超低延迟参数规约、`SessionMediaEngine` 首帧 IDR 门控/前后台 Surface 自愈与纯 Rust Opus 双向音频测试。
+//!
+//! @author kongweiguang
+
+use std::f32::consts::PI;
+
+use nndesk_domain::VideoCodecKind;
+use nndesk_media::{
+    audio::{OPUS_FRAME_SAMPLES_PER_CHANNEL, OpusAudioDecoder, OpusAudioEncoder},
+    codec::annex_b::ParameterSetCache,
+};
+use nndesk_mobile_core::media::{
+    SessionMediaEngine,
+    android_codec::{
+        KEY_LOW_LATENCY, KEY_MTK_LOW_LATENCY, KEY_OPERATING_RATE, KEY_PRIORITY,
+        KEY_QTI_LOW_LATENCY, KEY_RTC_LOW_LATENCY, LowLatencyMediaFormatSpec,
+    },
+    audio_engine::MobileAudioEngine,
+};
+use nndesk_protocol::{DatagramPacket, FrameFlags, IdrReason, VideoFrameHeader, WireVideoCodec};
+
+#[test]
+fn low_latency_media_format_spec_contains_all_mandatory_vendor_keys_and_csd() {
+    let mut cache = ParameterSetCache::new();
+    // 构造标准 H.264 SPS (nal_type=7) + PPS (nal_type=8)
+    let fake_h264_params = [
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1F, 0xE9, // SPS
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80, // PPS
+    ];
+    cache.inspect_and_update(VideoCodecKind::H264, &fake_h264_params);
+
+    let spec = LowLatencyMediaFormatSpec::build(VideoCodecKind::H264, 1920, 1080, &cache);
+    assert_eq!(spec.mime, "video/avc");
+    assert!(spec.int32_entries.contains(&(KEY_LOW_LATENCY, 1)));
+    assert!(spec.int32_entries.contains(&(KEY_PRIORITY, 0)));
+    assert!(spec.int32_entries.contains(&(KEY_OPERATING_RATE, i32::MAX)));
+    assert!(spec.int32_entries.contains(&(KEY_QTI_LOW_LATENCY, 1)));
+    assert!(spec.int32_entries.contains(&(KEY_RTC_LOW_LATENCY, 1)));
+    assert!(spec.int32_entries.contains(&(KEY_MTK_LOW_LATENCY, 1)));
+    assert!(
+        spec.csd_0
+            .as_deref()
+            .unwrap()
+            .starts_with(&[0, 0, 0, 1, 0x67])
+    );
+    assert!(
+        spec.csd_1
+            .as_deref()
+            .unwrap()
+            .starts_with(&[0, 0, 0, 1, 0x68])
+    );
+}
+
+#[test]
+fn media_engine_gates_p_frames_until_idr_and_recovers_after_surface_reattach() {
+    let engine = SessionMediaEngine::new();
+    engine.update_stream_params(VideoCodecKind::H264, 1920, 1080);
+    engine.simulate_attach_surface_for_host();
+    assert!(engine.is_surface_attached());
+
+    // 1. 首帧到达非关键 P 帧时，必须拒绝花屏解码并立即返回请求 IDR
+    let p_header = VideoFrameHeader::new(1, 1_000, 0, WireVideoCodec::H264, FrameFlags::empty(), 8);
+    let p_nal = [0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x22, 0x11];
+    let p_out = engine.push_video_frame(&p_header, &p_nal);
+    assert!(!p_out.decoded_or_accepted);
+    assert!(p_out.need_idr.is_some());
+
+    // 2. IDR 关键帧到达后立即放行，后续 STILL_KEEPALIVE 保活帧正常接纳
+    let idr_header = VideoFrameHeader::new(
+        2,
+        16_000,
+        0,
+        WireVideoCodec::H264,
+        FrameFlags::empty().with(FrameFlags::KEY_FRAME),
+        17,
+    );
+    let idr_nal = [
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1F, 0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C,
+        0x80, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+    ];
+    let idr_out = engine.push_video_frame(&idr_header, &idr_nal);
+    assert!(idr_out.decoded_or_accepted);
+
+    let keepalive_header = VideoFrameHeader::new(
+        3,
+        766_000,
+        0,
+        WireVideoCodec::H264,
+        FrameFlags::empty().with(FrameFlags::STILL_KEEPALIVE),
+        p_nal.len() as u32,
+    );
+    let keepalive_out = engine.push_video_frame(&keepalive_header, &p_nal);
+    assert!(keepalive_out.decoded_or_accepted);
+
+    // 3. 退后台 detach_surface 后再重回前台 attach_surface，必须自动请求 DecoderReset IDR
+    engine.detach_surface();
+    assert!(!engine.is_surface_attached());
+    let bg_out = engine.push_video_frame(&keepalive_header, &p_nal);
+    assert!(!bg_out.decoded_or_accepted);
+
+    engine.simulate_attach_surface_for_host();
+    assert_eq!(engine.take_pending_idr(), Some(IdrReason::DecoderReset));
+    let before_re_idr = engine.push_video_frame(&keepalive_header, &p_nal);
+    assert!(!before_re_idr.decoded_or_accepted);
+    assert_eq!(before_re_idr.need_idr, Some(IdrReason::InitialSync));
+
+    let recovered = engine.push_video_frame(&idr_header, &idr_nal);
+    assert!(recovered.decoded_or_accepted);
+}
+
+#[test]
+fn pure_rust_opus_playback_jitter_ring_and_mic_uplink_roundtrip() {
+    let audio = MobileAudioEngine::new();
+    let mut stereo_enc = OpusAudioEncoder::new_system_stereo().expect("stereo enc");
+    let mut opus_pkt = Vec::new();
+
+    // 推入 4 帧（40ms > 20ms 预缓冲门控）440Hz 双声道正弦波
+    for seq in 1..=4u32 {
+        let mut pcm = Vec::with_capacity(OPUS_FRAME_SAMPLES_PER_CHANNEL * 2);
+        for i in 0..OPUS_FRAME_SAMPLES_PER_CHANNEL {
+            let phase = 2.0 * PI * 440.0 * ((seq as usize * 480 + i) as f32) / 48_000.0;
+            let sample = phase.sin() * 0.6;
+            pcm.push(sample);
+            pcm.push(sample);
+        }
+        stereo_enc
+            .encode_10ms_frame(&pcm, &mut opus_pkt)
+            .expect("encode");
+        audio.push_opus_packet(seq, 2, 10, &opus_pkt);
+    }
+
+    let mut out_i16 = vec![0i16; 960];
+    let pulled = audio.pull_playback_pcm16(&mut out_i16);
+    assert_eq!(pulled, 480);
+    let peak = out_i16.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+    assert!(
+        peak > 2_000,
+        "decoded Opus playback waveform must be audible, peak={peak}"
+    );
+
+    // 本地静音后拉取必须立即输出全 0 静音
+    audio.set_local_muted(true);
+    audio.pull_playback_pcm16(&mut out_i16);
+    assert!(out_i16.iter().all(|&s| s == 0));
+
+    // 麦克风上行单声道编码闭环验证
+    audio.set_mic_enabled(true);
+    let mic_in: Vec<i16> = (0..480)
+        .map(|i| ((2.0 * PI * 300.0 * (i as f32) / 48_000.0).sin() * 12_000.0) as i16)
+        .collect();
+    assert!(audio.push_mic_pcm16(&mic_in));
+
+    let pkt = audio.pop_outbound_mic_datagram().expect("mic datagram");
+    match pkt {
+        DatagramPacket::MicAudio {
+            seq,
+            channels,
+            frame_ms,
+            payload,
+            ..
+        } => {
+            assert_eq!(seq, 1);
+            assert_eq!(channels, 1);
+            assert_eq!(frame_ms, 10);
+            let mut dec = OpusAudioDecoder::new(1).expect("mono dec");
+            let mut decoded = Vec::new();
+            let n = dec.decode(&payload, &mut decoded).expect("decode mic");
+            assert_eq!(n, 480);
+        }
+        other => panic!("expected MicAudio datagram, got {other:?}"),
+    }
+}

@@ -1,0 +1,504 @@
+//! 移动端远控会话聚合句柄（`MobileRemoteSession`）：
+//! 统一暴露给 Kotlin 视窗与控制中心的 UniFFI 方法表，内部动作委托给 `controls`、`lifecycle` 与 `pumps` 子模块。
+//!
+//! @author kongweiguang
+
+pub mod controls;
+pub mod lifecycle;
+pub mod pumps;
+
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, LazyLock, Mutex, RwLock, Weak,
+        atomic::{AtomicI64, AtomicU32},
+    },
+};
+
+use nndesk_application::{
+    ViewerConnectRequest, ViewerSessionOrchestrator, ports::transport::PeerTransport,
+};
+use nndesk_domain::{EndpointIdentity, VirtualDisplayMode};
+use nndesk_protocol::{ControlMessage, IdrReason, KeyState, NormalizedCoord, ReliableInputEvent};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    error::MobileError,
+    media::SessionMediaEngine,
+    runtime::MobileCoreRuntime,
+    session::controls::{build_hid_key_event, expand_key_combo_events},
+    types::{
+        MobileInteractionMode, MobileMouseButton, MobilePowerAction, MobileQualityPreset,
+        MobileSessionListener, MobileSessionSnapshot,
+    },
+};
+
+pub(crate) static NEXT_SESSION_HANDLE: AtomicI64 = AtomicI64::new(1);
+pub(crate) static SESSION_MEDIA_REGISTRY: LazyLock<
+    RwLock<BTreeMap<i64, Weak<SessionMediaEngine>>>,
+> = LazyLock::new(|| RwLock::new(BTreeMap::new()));
+
+/// 根据整数句柄从全局弱引用表安全查找会话媒体引擎（绝不裸指针强转，免疫悬垂指针 UAF）。
+pub fn lookup_session_media_engine(handle: i64) -> Option<Arc<SessionMediaEngine>> {
+    SESSION_MEDIA_REGISTRY
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&handle)
+        .and_then(Weak::upgrade)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SessionUiMirrorState {
+    pub(crate) interaction_mode: MobileInteractionMode,
+    pub(crate) quality_preset: MobileQualityPreset,
+    pub(crate) adaptive_display_enabled: bool,
+    pub(crate) adaptive_virtual_display_id: Option<u16>,
+    pub(crate) pending_adaptive_attach: bool,
+    pub(crate) previous_physical_display_id: Option<u16>,
+    pub(crate) mic_passthrough_enabled: bool,
+    pub(crate) host_audio_muted: bool,
+    pub(crate) privacy_curtain_enabled: bool,
+    pub(crate) auto_lock_on_disconnect: bool,
+    pub(crate) connect_request: ViewerConnectRequest,
+    pub(crate) pump_cancel: Option<CancellationToken>,
+}
+
+pub(crate) enum NonBlockingInputCmd {
+    MouseMove {
+        display_id: u16,
+        x_norm: u16,
+        y_norm: u16,
+    },
+    MouseRelative {
+        dx: i16,
+        dy: i16,
+    },
+    Reliable(ReliableInputEvent),
+    ForceReleaseModifiers,
+}
+
+/// 移动端活跃远控会话对象（UniFFI 导出）。
+#[derive(uniffi::Object)]
+pub struct MobileRemoteSession {
+    pub(crate) handle_id: i64,
+    pub(crate) runtime: Arc<MobileCoreRuntime>,
+    pub(crate) orchestrator: Arc<ViewerSessionOrchestrator>,
+    pub(crate) media_engine: Arc<SessionMediaEngine>,
+    pub(crate) listener: Arc<dyn MobileSessionListener>,
+    pub(crate) mirror: Mutex<SessionUiMirrorState>,
+    pub(crate) input_tx: mpsc::UnboundedSender<NonBlockingInputCmd>,
+    pub(crate) latest_rtt_ms: AtomicU32,
+    pub(crate) latest_encode_us: AtomicU32,
+    pub(crate) latest_decode_us: AtomicU32,
+    pub(crate) latest_fps_x10: AtomicU32,
+    pub(crate) latest_bitrate_kbps: AtomicU32,
+}
+
+impl Drop for MobileRemoteSession {
+    fn drop(&mut self) {
+        self.media_engine.detach_surface();
+        SESSION_MEDIA_REGISTRY
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.handle_id);
+    }
+}
+
+#[uniffi::export]
+impl MobileRemoteSession {
+    /// 返回与 JNI `NnDeskNativeBridge` 绑定的安全整数句柄。
+    pub fn native_handle(&self) -> i64 {
+        self.handle_id
+    }
+
+    /// 同步立即解绑并释放 `AMediaCodec` 与 `ANativeWindow`。
+    pub fn detach_surface(&self) {
+        self.media_engine.detach_surface();
+    }
+
+    /// 读取当前完整会话状态快照。
+    pub fn snapshot(&self) -> MobileSessionSnapshot {
+        self.build_snapshot()
+    }
+
+    /// 切换操控模式；切至观看模式时无条件立即发送 `ReleaseAllModifiers`。
+    pub fn set_control_interaction_mode(&self, mode: MobileInteractionMode) {
+        {
+            let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
+            guard.interaction_mode = mode;
+        }
+        if mode == MobileInteractionMode::ViewOnly {
+            let _ = self
+                .input_tx
+                .send(NonBlockingInputCmd::ForceReleaseModifiers);
+        }
+        self.emit_snapshot_changed();
+    }
+
+    /// 0ms 非阻塞发送 `[0.0, 1.0]` 归一化绝对鼠标位置。
+    pub fn send_mouse_move_unit(&self, display_id: i32, x_unit: f32, y_unit: f32) {
+        if !self.allows_outgoing_input() {
+            return;
+        }
+        let coord = NormalizedCoord::from_unit_f32(x_unit, y_unit);
+        let _ = self.input_tx.send(NonBlockingInputCmd::MouseMove {
+            display_id: display_id.max(0) as u16,
+            x_norm: coord.x,
+            y_norm: coord.y,
+        });
+    }
+
+    /// 0ms 非阻塞发送 `0..=65535` 整数归一化绝对鼠标位置。
+    pub fn send_mouse_move_norm(&self, display_id: i32, x_norm: i32, y_norm: i32) {
+        if !self.allows_outgoing_input() {
+            return;
+        }
+        let _ = self.input_tx.send(NonBlockingInputCmd::MouseMove {
+            display_id: display_id.max(0) as u16,
+            x_norm: x_norm.clamp(0, i32::from(u16::MAX)) as u16,
+            y_norm: y_norm.clamp(0, i32::from(u16::MAX)) as u16,
+        });
+    }
+
+    /// 0ms 非阻塞发送相对鼠标位移增量 `(dx, dy)`。
+    pub fn send_mouse_relative(&self, dx: i32, dy: i32) {
+        if !self.allows_outgoing_input() {
+            return;
+        }
+        let clamped_dx = dx.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let clamped_dy = dy.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        if clamped_dx == 0 && clamped_dy == 0 {
+            return;
+        }
+        let _ = self.input_tx.send(NonBlockingInputCmd::MouseRelative {
+            dx: clamped_dx,
+            dy: clamped_dy,
+        });
+    }
+
+    /// 0ms 非阻塞发送鼠标按键按下/抬起（可选携带归一化点击坐标）。
+    pub fn send_mouse_button(
+        &self,
+        button: MobileMouseButton,
+        pressed: bool,
+        display_id: i32,
+        x_unit: Option<f32>,
+        y_unit: Option<f32>,
+    ) {
+        if !self.allows_outgoing_input() {
+            return;
+        }
+        let pos = match (x_unit, y_unit) {
+            (Some(x), Some(y)) => Some(NormalizedCoord::from_unit_f32(x, y)),
+            _ => None,
+        };
+        let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(
+            ReliableInputEvent::MouseButton {
+                button: button.into(),
+                state: if pressed {
+                    KeyState::Pressed
+                } else {
+                    KeyState::Released
+                },
+                display_id: display_id.max(0) as u16,
+                pos,
+            },
+        ));
+    }
+
+    /// 0ms 非阻塞发送平滑或刻度滚轮事件。
+    pub fn send_mouse_wheel(&self, delta_x: i32, delta_y: i32, high_resolution: bool) {
+        if !self.allows_outgoing_input() {
+            return;
+        }
+        let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(
+            ReliableInputEvent::MouseWheel {
+                delta_x: delta_x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+                delta_y: delta_y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+                high_resolution,
+            },
+        ));
+    }
+
+    /// 0ms 非阻塞发送单个 USB HID 按键按下/抬起事件。
+    pub fn send_hid_key(&self, hid_usage: i32, pressed: bool, modifiers_mask: i32) {
+        if !self.allows_outgoing_input() || !(1..=0xFF).contains(&hid_usage) {
+            return;
+        }
+        let ev = build_hid_key_event(hid_usage as u16, pressed, modifiers_mask as u8);
+        let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(ev));
+    }
+
+    /// 0ms 非阻塞发送完整组合键序列（先顺序按下、后逆序抬起）。
+    pub fn send_key_combo(&self, hid_usages: Vec<i32>) {
+        if !self.allows_outgoing_input() {
+            return;
+        }
+        for ev in expand_key_combo_events(&hid_usages) {
+            let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(ev));
+        }
+    }
+
+    /// 0ms 非阻塞发送中文输入法整句或任意 Unicode 文本。
+    pub fn send_text(&self, text: String) {
+        if !self.allows_outgoing_input() || text.is_empty() {
+            return;
+        }
+        let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(
+            ReliableInputEvent::UnicodeText { text },
+        ));
+    }
+
+    /// 失焦、退后台或粘滞键重置时无条件释放远端全部修饰键。
+    pub fn release_all_modifiers(&self) {
+        let _ = self
+            .input_tx
+            .send(NonBlockingInputCmd::ForceReleaseModifiers);
+    }
+
+    /// 切换观察的远端物理或虚拟显示器。
+    pub async fn switch_display(self: Arc<Self>, display_id: i32) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move {
+                s.media_engine.notify_display_switching();
+                s.orchestrator
+                    .switch_display(display_id.max(0) as u16)
+                    .await?;
+                s.emit_snapshot_changed();
+                Ok(())
+            })
+            .await
+    }
+
+    /// 手动新增一块扩展虚拟显示器。
+    pub async fn create_virtual_display(
+        self: Arc<Self>,
+        width: i32,
+        height: i32,
+        refresh_hz: i32,
+    ) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move {
+                s.orchestrator
+                    .attach_virtual_display(
+                        1,
+                        width.clamp(800, 3840) as u32,
+                        height.clamp(600, 2160) as u32,
+                        refresh_hz.clamp(30, 120) as u32,
+                        VirtualDisplayMode::Extend,
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// 移除指定 `display_id` 的虚拟显示器。
+    pub async fn remove_virtual_display(
+        self: Arc<Self>,
+        display_id: i32,
+    ) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move {
+                let target = display_id.max(0) as u16;
+                {
+                    let mut guard = s.mirror.lock().unwrap_or_else(|p| p.into_inner());
+                    if guard.adaptive_virtual_display_id == Some(target) {
+                        guard.adaptive_display_enabled = false;
+                        guard.adaptive_virtual_display_id = None;
+                    }
+                }
+                s.orchestrator.detach_virtual_display(target).await?;
+                s.emit_snapshot_changed();
+                Ok(())
+            })
+            .await
+    }
+
+    /// 一键开关「自适应手机屏幕比例虚拟屏」（退出会话时自动拔除清理）。
+    pub async fn set_adaptive_mobile_display(
+        self: Arc<Self>,
+        enabled: bool,
+        phone_width_px: i32,
+        phone_height_px: i32,
+        refresh_hz: i32,
+    ) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move {
+                s.apply_adaptive_display_inner(enabled, phone_width_px, phone_height_px, refresh_hz)
+                    .await
+            })
+            .await
+    }
+
+    /// 调整远端显示器 DPI 缩放比例。
+    pub async fn set_display_dpi_scale(
+        self: Arc<Self>,
+        display_id: i32,
+        scale_percent: i32,
+    ) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move {
+                s.orchestrator
+                    .set_display_dpi_scale(
+                        display_id.max(0) as u16,
+                        scale_percent.clamp(100, 250) as u16,
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// 运行期热切换画质档位与目标帧率。
+    pub async fn set_stream_quality(
+        self: Arc<Self>,
+        preset: MobileQualityPreset,
+        target_fps: i32,
+    ) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move { s.apply_stream_quality_inner(preset, target_fps).await })
+            .await
+    }
+
+    /// 切换本次会话「强制安全中转（Relay）」。
+    pub async fn set_force_relay(self: Arc<Self>, enabled: bool) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move {
+                s.orchestrator.set_force_relay(enabled).await?;
+                s.emit_snapshot_changed();
+                Ok(())
+            })
+            .await
+    }
+
+    /// 立即向被控端请求编码一个 IDR 关键帧。
+    pub async fn request_idr(self: Arc<Self>) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move {
+                s.orchestrator.request_idr(IdrReason::ManualRefresh).await?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// 切换手机本地播放静音。
+    pub async fn set_local_audio_muted(self: Arc<Self>, muted: bool) -> Result<(), MobileError> {
+        self.media_engine.audio().set_local_muted(muted);
+        self.emit_snapshot_changed();
+        Ok(())
+    }
+
+    /// 开关手机麦克风 Opus 语音上行透传。
+    pub async fn set_mic_passthrough(self: Arc<Self>, enabled: bool) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move {
+                s.send_raw_control(ControlMessage::SetMicPassthrough { enabled })
+                    .await?;
+                s.media_engine.audio().set_mic_enabled(enabled);
+                s.mirror
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .mic_passthrough_enabled = enabled;
+                s.emit_snapshot_changed();
+                Ok(())
+            })
+            .await
+    }
+
+    /// 开关被控端电脑扬声器静音运行。
+    pub async fn set_host_audio_muted(self: Arc<Self>, muted: bool) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move {
+                s.send_raw_control(ControlMessage::MuteHostAudio { muted })
+                    .await?;
+                s.mirror
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .host_audio_muted = muted;
+                s.emit_snapshot_changed();
+                Ok(())
+            })
+            .await
+    }
+
+    /// 开关被控端全屏防窥隐私黑屏幕布。
+    pub async fn set_privacy_curtain(self: Arc<Self>, enabled: bool) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move { s.apply_privacy_curtain_inner(enabled).await })
+            .await
+    }
+
+    /// 设置断开远控时是否自动锁定远端电脑屏幕。
+    pub async fn set_auto_lock_on_disconnect(
+        self: Arc<Self>,
+        enabled: bool,
+    ) -> Result<(), MobileError> {
+        self.mirror
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .auto_lock_on_disconnect = enabled;
+        self.emit_snapshot_changed();
+        Ok(())
+    }
+
+    /// 发送远端电源或安全组合指令。
+    pub async fn send_power_action(
+        self: Arc<Self>,
+        action: MobilePowerAction,
+    ) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move { s.send_power_action_inner(action).await })
+            .await
+    }
+
+    /// 将手机剪贴板文本同步发送至远端电脑。
+    pub async fn send_clipboard_text(self: Arc<Self>, text: String) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move { s.send_clipboard_text_inner(text).await })
+            .await
+    }
+
+    /// 手动触发断线重连。
+    pub async fn reconnect(self: Arc<Self>) -> Result<MobileSessionSnapshot, MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move {
+                s.trigger_network_reconnect().await?;
+                Ok(s.build_snapshot())
+            })
+            .await
+    }
+
+    /// 优雅退出远控会话：停硬解、释放修饰键、拔除自适应虚拟屏、按需锁屏并关闭 QUIC 连接。
+    pub async fn disconnect(self: Arc<Self>, reason: String) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move { s.disconnect_inner(&reason).await })
+            .await
+    }
+}
+
+impl MobileRemoteSession {
+    pub(crate) fn active_transport(&self) -> Option<Arc<dyn PeerTransport>> {
+        self.orchestrator.active_transport()
+    }
+
+    pub(crate) fn target_endpoint(&self) -> EndpointIdentity {
+        self.orchestrator.snapshot().target_endpoint
+    }
+}

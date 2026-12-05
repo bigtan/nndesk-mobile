@@ -1,0 +1,4 @@
+# @author kongweiguang
+[bindings.kotlin]
+package_name = "com.nndesk.mobile.core"
+cdylib_name = "nndesk_mobile_core"

@@ -1,0 +1,304 @@
+//! 远控会话生命周期内聚实现：非阻塞输入发送泵、切网平滑重连、退场修饰键释放与自适应虚拟屏清理。
+//!
+//! @author kongweiguang
+
+use std::{sync::Arc, time::Duration};
+
+use nndesk_application::{ShutdownDeadline, ViewerSessionOrchestrator};
+use nndesk_domain::{SessionGeneration, SessionPhase};
+use nndesk_protocol::{ControlMessage, DisplayDescriptor, ReliableInputEvent, RemotePowerAction};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    error::MobileError,
+    media::SessionMediaEngine,
+    session::{
+        MobileRemoteSession, NonBlockingInputCmd, SESSION_MEDIA_REGISTRY,
+        pumps::spawn_session_pumps,
+    },
+    types::{
+        MobileDeviceOs, MobileDisplayItem, MobileHostCapabilities, MobileInteractionMode,
+        MobileSessionPhase, MobileSessionSnapshot, MobileTelemetry, MobileTransportPath,
+        format_codec_label, is_full_control,
+    },
+};
+
+/// 启动单会话专用的无锁/非阻塞输入消费任务（兼顾 Plane 1 零延迟鼠标位移与 Plane 0 可靠按键顺序）。
+pub(crate) fn spawn_input_pump(
+    rt_handle: &tokio::runtime::Handle,
+    orchestrator: Arc<ViewerSessionOrchestrator>,
+    media_engine: Arc<SessionMediaEngine>,
+    mut rx: mpsc::UnboundedReceiver<NonBlockingInputCmd>,
+) {
+    let _ = media_engine;
+    rt_handle.spawn(async move {
+        while let Some(cmd) = rx.recv().await {
+            match cmd {
+                NonBlockingInputCmd::MouseMove {
+                    display_id,
+                    x_norm,
+                    y_norm,
+                } => {
+                    let _ = orchestrator
+                        .send_mouse_move(display_id, x_norm, y_norm)
+                        .await;
+                }
+                NonBlockingInputCmd::MouseRelative { dx, dy } => {
+                    let _ = orchestrator.send_mouse_relative(dx, dy).await;
+                }
+                NonBlockingInputCmd::Reliable(ev) => {
+                    let _ = orchestrator.send_reliable_input(ev).await;
+                }
+                NonBlockingInputCmd::ForceReleaseModifiers => {
+                    let _ = orchestrator.release_all_modifiers().await;
+                }
+            }
+        }
+    });
+}
+
+impl MobileRemoteSession {
+    /// 检查当前是否允许向被控端发送键鼠事件（观看模式或非推流阶段严格拦截）。
+    pub(crate) fn allows_outgoing_input(&self) -> bool {
+        let mode = self
+            .mirror
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .interaction_mode;
+        if mode == MobileInteractionMode::ViewOnly {
+            return false;
+        }
+        let snap = self.orchestrator.snapshot();
+        snap.phase == SessionPhase::Streaming && is_full_control(snap.access_mode)
+    }
+
+    /// 推送最新会话快照至外层 Kotlin 监听器。
+    pub(crate) fn emit_snapshot_changed(&self) {
+        self.listener
+            .on_session_snapshot_changed(self.build_snapshot());
+    }
+
+    /// 构造完整的跨语言 `MobileSessionSnapshot`。
+    pub(crate) fn build_snapshot(&self) -> MobileSessionSnapshot {
+        let core = self.orchestrator.snapshot();
+        let mirror = self
+            .mirror
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let reconnect_attempt = match core.phase {
+            SessionPhase::Reconnecting { attempt } => attempt as i32,
+            _ => 0,
+        };
+        let (video_width, video_height, adjustment_reasons) = match &core.negotiated {
+            Some(neg) => (
+                neg.width as i32,
+                neg.height as i32,
+                neg.adjustment_reasons.clone(),
+            ),
+            None => (1920, 1080, Vec::new()),
+        };
+        let host_label = core
+            .remote_host_name
+            .unwrap_or_else(|| core.target_endpoint.short_label());
+        let capabilities = core
+            .remote_capabilities
+            .as_ref()
+            .map(MobileHostCapabilities::from)
+            .unwrap_or_default();
+        let frame_delay = core.telemetry.frame_delay_ms();
+        let telemetry = MobileTelemetry {
+            path_kind: MobileTransportPath::from(core.telemetry.path_kind),
+            rtt_ms: core.telemetry.rtt_ms as i32,
+            fps: core.telemetry.fps,
+            bitrate_kbps: core.telemetry.bitrate_kbps as i32,
+            encode_ms: core.telemetry.encode_ms,
+            decode_ms: core.telemetry.decode_ms,
+            frame_delay_ms: frame_delay,
+            packet_loss_pct: core.telemetry.packet_loss_pct,
+            codec_name: format_codec_label(
+                core.telemetry
+                    .codec
+                    .or_else(|| core.negotiated.as_ref().map(|n| n.selected_codec)),
+            ),
+            hw_accelerated: core.telemetry.hw_accelerated,
+        };
+
+        MobileSessionSnapshot {
+            session_id: core.session_id.to_string(),
+            phase: MobileSessionPhase::from(core.phase),
+            reconnect_attempt,
+            target_endpoint: core.target_endpoint.as_str().to_owned(),
+            remote_host_name: host_label,
+            remote_os: core
+                .remote_os
+                .map(MobileDeviceOs::from)
+                .unwrap_or(MobileDeviceOs::Unknown),
+            granted_full_control: is_full_control(core.access_mode),
+            interaction_mode: if is_full_control(core.access_mode) {
+                mirror.interaction_mode
+            } else {
+                MobileInteractionMode::ViewOnly
+            },
+            quality_preset: mirror.quality_preset,
+            target_fps: i32::from(core.profile.target_fps),
+            video_width,
+            video_height,
+            active_display_id: core.active_display_id.map(i32::from).unwrap_or(0),
+            displays: core.displays.iter().map(MobileDisplayItem::from).collect(),
+            adaptive_display_enabled: mirror.adaptive_display_enabled,
+            adaptive_virtual_display_id: mirror.adaptive_virtual_display_id.map(i32::from),
+            force_relay: core.force_relay,
+            local_audio_muted: self.media_engine.audio().is_local_muted(),
+            mic_passthrough_enabled: mirror.mic_passthrough_enabled,
+            host_audio_muted: mirror.host_audio_muted,
+            privacy_curtain_enabled: mirror.privacy_curtain_enabled,
+            auto_lock_on_disconnect: mirror.auto_lock_on_disconnect,
+            capabilities,
+            telemetry,
+            adjustment_reasons,
+            last_error: core.last_error,
+        }
+    }
+
+    /// 当收到远端显示器拓扑更新且处于等待自适应虚拟屏挂载阶段时，自动记录并返回新建虚拟屏 ID。
+    pub(crate) fn note_virtual_display_from_topology(
+        &self,
+        displays: &[DisplayDescriptor],
+    ) -> Option<u16> {
+        let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
+        if !guard.adaptive_display_enabled {
+            return None;
+        }
+        let found = displays.iter().rev().find(|d| d.is_virtual).map(|d| d.id)?;
+        guard.adaptive_virtual_display_id = Some(found);
+        if guard.pending_adaptive_attach {
+            guard.pending_adaptive_attach = false;
+            return Some(found);
+        }
+        None
+    }
+
+    /// 发送任意 Plane 0 控制消息。
+    pub(crate) async fn send_raw_control(&self, msg: ControlMessage) -> Result<(), MobileError> {
+        let transport = self
+            .orchestrator
+            .active_transport()
+            .ok_or_else(|| MobileError::network("会话传输连接尚未就绪或已断开"))?;
+        Ok(transport.send_control(&msg).await?)
+    }
+
+    /// 底层控制流意外中断时按代次触发自动平滑重连。
+    pub(crate) async fn on_transport_dropped(
+        self: &Arc<Self>,
+        dropped_gen: SessionGeneration,
+        reason: &str,
+    ) {
+        let snap = self.orchestrator.snapshot();
+        if snap.generation != dropped_gen || snap.phase.is_terminal() {
+            return;
+        }
+        self.listener.on_session_error(reason.to_owned());
+        let _ = self.trigger_network_reconnect().await;
+    }
+
+    /// 执行 Wi-Fi ↔ 5G 切网或闪断后的代次平滑重连，并重新拉起三平面数据泵。
+    pub(crate) async fn trigger_network_reconnect(self: &Arc<Self>) -> Result<(), MobileError> {
+        if self.orchestrator.snapshot().phase.is_terminal() {
+            return Ok(());
+        }
+        let mut req = {
+            let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(old_cancel) = guard.pump_cancel.take() {
+                old_cancel.cancel();
+            }
+            guard.connect_request.clone()
+        };
+        if let Ok(refreshed_addr) = self.runtime.resolve_peer_address(
+            req.target.endpoint_id.as_str(),
+            &req.target.direct_addrs,
+            req.target.relay_url.as_deref(),
+        ) {
+            req.target = refreshed_addr;
+        }
+        self.emit_snapshot_changed();
+
+        let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(12));
+        let reconnected = self
+            .orchestrator
+            .reconnect("mobile network switch", req, deadline)
+            .await?;
+
+        if let Some(neg) = &reconnected.negotiated {
+            self.media_engine
+                .update_stream_params(neg.selected_codec, neg.width, neg.height);
+        }
+        let next_cancel = CancellationToken::new();
+        {
+            let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
+            guard.pump_cancel = Some(next_cancel.clone());
+        }
+        spawn_session_pumps(self, reconnected.generation, next_cancel);
+        self.emit_snapshot_changed();
+        Ok(())
+    }
+
+    /// 执行有界优雅断开全套清理：停硬解 -> 释放修饰键 -> 分离自适应虚拟屏 -> 可选自动锁屏 -> 关闭传输。
+    pub(crate) async fn disconnect_inner(
+        self: &Arc<Self>,
+        reason: &str,
+    ) -> Result<(), MobileError> {
+        self.media_engine.detach_surface();
+        let (maybe_cancel, maybe_vid, auto_lock) = {
+            let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
+            guard.adaptive_display_enabled = false;
+            guard.pending_adaptive_attach = false;
+            (
+                guard.pump_cancel.take(),
+                guard.adaptive_virtual_display_id.take(),
+                guard.auto_lock_on_disconnect,
+            )
+        };
+        if let Some(cancel) = maybe_cancel {
+            cancel.cancel();
+        }
+
+        if let Some(transport) = self.orchestrator.active_transport() {
+            let step_budget = Duration::from_millis(600);
+            let _ = tokio::time::timeout(
+                step_budget,
+                transport.send_control(&ControlMessage::InputReliable(
+                    ReliableInputEvent::ReleaseAllModifiers,
+                )),
+            )
+            .await;
+            if let Some(vid) = maybe_vid {
+                let _ = tokio::time::timeout(
+                    step_budget,
+                    transport
+                        .send_control(&ControlMessage::DetachVirtualDisplay { display_id: vid }),
+                )
+                .await;
+            }
+            if auto_lock && is_full_control(self.orchestrator.snapshot().access_mode) {
+                let _ = tokio::time::timeout(
+                    step_budget,
+                    transport
+                        .send_control(&ControlMessage::PowerAction(RemotePowerAction::LockScreen)),
+                )
+                .await;
+            }
+        }
+
+        let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(2));
+        let _ = self.orchestrator.disconnect(reason, deadline).await;
+        self.runtime.unregister_live_session(self.handle_id);
+        SESSION_MEDIA_REGISTRY
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.handle_id);
+        self.emit_snapshot_changed();
+        Ok(())
+    }
+}

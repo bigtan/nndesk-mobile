@@ -1,0 +1,401 @@
+//! NDK `AMediaCodec` + `ANativeWindow` 零拷贝超低延迟硬解引擎与跨平台可测参数策略：
+//! - 显式写入 `low-latency = 1`、`priority = 0`、`operating-rate = i32::MAX` 及高通/联发科/RTC 低延迟厂商扩展键，
+//!   彻底消除面对 PC 无限 GOP + 750ms `STILL_KEEPALIVE` 时的首屏黑屏与多帧缓冲延迟；
+//! - 严格保证 `attach_surface` / `detach_surface` 并发安全：`detach_surface` 在互斥锁保护下先 `stop` 并销毁
+//!   `AMediaCodec`，再释放 `ANativeWindow` 引用，杜绝锁屏/退后台 `surfaceDestroyed` 悬垂指针崩溃或死锁。
+//!
+//! @author kongweiguang
+
+use nndesk_domain::VideoCodecKind;
+use nndesk_media::codec::annex_b::ParameterSetCache;
+
+/// 标准 Android 11+ 低延迟硬解键名。
+pub const KEY_LOW_LATENCY: &str = "low-latency";
+/// 实时线程调度优先级键名（`0` = Realtime）。
+pub const KEY_PRIORITY: &str = "priority";
+/// 最高硬件工作频率提示键名。
+pub const KEY_OPERATING_RATE: &str = "operating-rate";
+/// 高通骁龙硬件解码器零帧延迟扩展键。
+pub const KEY_QTI_LOW_LATENCY: &str = "vendor.qti-ext-dec-low-latency.enable";
+/// WebRTC 通用硬件低延迟扩展键（部分骁龙/三星 Exynos 固件识别）。
+pub const KEY_RTC_LOW_LATENCY: &str = "vendor.rtc-ext-dec-low-latency.enable";
+/// 联发科天玑硬件解码器低延迟扩展键。
+pub const KEY_MTK_LOW_LATENCY: &str = "vendor.mtk-ext-dec-low-latency.enable";
+/// 单帧最大输入缓冲区提示（4 MiB，足以容纳 4K IDR 关键帧）。
+pub const KEY_MAX_INPUT_SIZE: &str = "max-input-size";
+const DEFAULT_MAX_INPUT_BYTES: i32 = 4 * 1024 * 1024;
+
+/// 纯 Rust 构造的 `AMediaFormat` 配置规约（在主机单测与 Android NDK 真实硬解间 100% 共享同一生成逻辑）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LowLatencyMediaFormatSpec {
+    pub mime: &'static str,
+    pub width: i32,
+    pub height: i32,
+    pub int32_entries: Vec<(&'static str, i32)>,
+    pub csd_0: Option<Vec<u8>>,
+    pub csd_1: Option<Vec<u8>>,
+}
+
+impl LowLatencyMediaFormatSpec {
+    /// 根据协商的视频编码格式、尺寸与已缓存的 `VPS/SPS/PPS` 构造完整低延迟硬解配置表。
+    pub fn build(
+        codec: VideoCodecKind,
+        width: u32,
+        height: u32,
+        param_cache: &ParameterSetCache,
+    ) -> Self {
+        let mime = codec_to_android_mime(codec);
+        let safe_w = width.clamp(64, 7680) as i32;
+        let safe_h = height.clamp(64, 4320) as i32;
+
+        let int32_entries = vec![
+            ("width", safe_w),
+            ("height", safe_h),
+            (KEY_MAX_INPUT_SIZE, DEFAULT_MAX_INPUT_BYTES),
+            (KEY_LOW_LATENCY, 1),
+            (KEY_PRIORITY, 0),
+            (KEY_OPERATING_RATE, i32::MAX),
+            (KEY_QTI_LOW_LATENCY, 1),
+            (KEY_RTC_LOW_LATENCY, 1),
+            (KEY_MTK_LOW_LATENCY, 1),
+        ];
+
+        let (csd_0, csd_1) = extract_csd_buffers(codec, param_cache);
+        Self {
+            mime,
+            width: safe_w,
+            height: safe_h,
+            int32_entries,
+            csd_0,
+            csd_1,
+        }
+    }
+}
+
+/// 将领域编码器类型映射为 Android `MediaFormat` 标准 MIME 字符串。
+pub const fn codec_to_android_mime(codec: VideoCodecKind) -> &'static str {
+    match codec {
+        VideoCodecKind::H264 => "video/avc",
+        VideoCodecKind::Hevc => "video/hevc",
+        VideoCodecKind::Av1 => "video/av01",
+    }
+}
+
+fn extract_csd_buffers(
+    codec: VideoCodecKind,
+    cache: &ParameterSetCache,
+) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    if !cache.has_complete_sets(codec) {
+        return (None, None);
+    }
+    match codec {
+        VideoCodecKind::H264 => {
+            let sps = cache.raw_sps().map(wrap_with_annex_b_start_code);
+            let pps = cache.raw_pps().map(wrap_with_annex_b_start_code);
+            (sps, pps)
+        }
+        VideoCodecKind::Hevc => {
+            let combined = cache.to_annex_b_parameter_sets(VideoCodecKind::Hevc);
+            ((!combined.is_empty()).then_some(combined), None)
+        }
+        VideoCodecKind::Av1 => (None, None),
+    }
+}
+
+fn wrap_with_annex_b_start_code(raw_nal: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + raw_nal.len());
+    out.extend_from_slice(&[0x00, 0x00, 0x00, 0x01]);
+    out.extend_from_slice(raw_nal);
+    out
+}
+
+#[cfg(target_os = "android")]
+pub mod imp {
+    use std::{
+        mem::MaybeUninit,
+        slice,
+        time::{Duration, Instant},
+    };
+
+    use ndk::{
+        media::media_codec::{
+            DequeuedInputBufferResult, DequeuedOutputBufferInfoResult, MediaCodec,
+            MediaCodecDirection, MediaFormat,
+        },
+        native_window::NativeWindow,
+    };
+    use nndesk_domain::VideoCodecKind;
+    use nndesk_media::codec::annex_b::ParameterSetCache;
+    use tracing::warn;
+
+    use super::LowLatencyMediaFormatSpec;
+
+    /// 将 `ndk::media::media_codec::MediaCodec` 封装为受外层 `Mutex` 独占同步保护的 `Send` 类型。
+    struct SendMediaCodec(MediaCodec);
+
+    // SAFETY: 所有对 `AMediaCodec*` 的访问均在外层 `Mutex<AndroidCodecSlot>` 互斥锁保护下串行执行，
+    // 绝无多线程并发调用同一 `AMediaCodec*` 的情况。
+    unsafe impl Send for SendMediaCodec {}
+
+    struct ActiveDecoder {
+        codec: SendMediaCodec,
+        codec_kind: VideoCodecKind,
+        width: u32,
+        height: u32,
+    }
+
+    impl ActiveDecoder {
+        /// 显式按安全顺序停机：先 `AMediaCodec_stop()` 断开与 `ANativeWindow` 缓冲队列连接，再在 `Drop` 中销毁实例。
+        fn stop_cleanly(self) {
+            let _ = self.codec.0.stop();
+            drop(self);
+        }
+    }
+
+    /// 单帧硬解执行结果。
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct AndroidDecodeStep {
+        pub rendered_frames: u32,
+        pub output_size: Option<(u32, u32)>,
+        pub fatal_codec_error: bool,
+    }
+
+    /// 绑定单个远控会话的 Android NDK 硬解槽位（由外层 `Mutex` 保护）。
+    #[derive(Default)]
+    pub struct AndroidCodecSlot {
+        window: Option<NativeWindow>,
+        surface_width: u32,
+        surface_height: u32,
+        active: Option<ActiveDecoder>,
+    }
+
+    impl AndroidCodecSlot {
+        /// 返回当前是否已绑定有效 `ANativeWindow` Surface。
+        pub fn has_surface(&self) -> bool {
+            self.window.is_some()
+        }
+
+        /// 绑定或更新 `SurfaceView` 对应的 `NativeWindow`：先停止旧解码器，保存新窗口，下次喂入关键帧即以零拷贝启动。
+        pub fn attach_window(&mut self, window: NativeWindow, width: u32, height: u32) {
+            if let Some(old) = self.active.take() {
+                old.stop_cleanly();
+            }
+            self.surface_width = width.max(64);
+            self.surface_height = height.max(64);
+            self.window = Some(window);
+        }
+
+        /// 在 `surfaceDestroyed` 退后台/息屏时同步立即停机：
+        /// 严格先 `stop_cleanly()` 释放 `AMediaCodec`，再 `drop(NativeWindow)` 归还 `ANativeWindow_release` 引用计数！
+        pub fn detach_window(&mut self) {
+            if let Some(old_codec) = self.active.take() {
+                old_codec.stop_cleanly();
+            }
+            let _ = self.window.take();
+            self.surface_width = 0;
+            self.surface_height = 0;
+        }
+
+        /// 当编码标准或参数集发生变更时重置活跃硬解实例。
+        pub fn reset_decoder(&mut self) {
+            if let Some(old_codec) = self.active.take() {
+                old_codec.stop_cleanly();
+            }
+        }
+
+        /// 确保针对当前 `codec_kind` 与分辨率的 `AMediaCodec` 已在 `NativeWindow` 上完成低延迟配置并启动。
+        pub fn ensure_started(
+            &mut self,
+            codec_kind: VideoCodecKind,
+            stream_width: u32,
+            stream_height: u32,
+            param_cache: &ParameterSetCache,
+        ) -> Result<(), String> {
+            let Some(window) = self.window.as_ref() else {
+                return Err("Surface 尚未就绪".to_owned());
+            };
+            let w = if stream_width > 0 {
+                stream_width
+            } else {
+                self.surface_width.max(1920)
+            };
+            let h = if stream_height > 0 {
+                stream_height
+            } else {
+                self.surface_height.max(1080)
+            };
+
+            if let Some(existing) = &self.active
+                && existing.codec_kind == codec_kind
+                && existing.width == w
+                && existing.height == h
+            {
+                return Ok(());
+            }
+
+            if let Some(old) = self.active.take() {
+                old.stop_cleanly();
+            }
+
+            let spec = LowLatencyMediaFormatSpec::build(codec_kind, w, h, param_cache);
+            let mut format = MediaFormat::new();
+            format.set_str("mime", spec.mime);
+            for (k, v) in &spec.int32_entries {
+                format.set_i32(k, *v);
+            }
+            if let Some(csd0) = &spec.csd_0 {
+                format.set_buffer("csd-0", csd0);
+            }
+            if let Some(csd1) = &spec.csd_1 {
+                format.set_buffer("csd-1", csd1);
+            }
+
+            let codec = MediaCodec::from_decoder_type(spec.mime)
+                .ok_or_else(|| format!("设备不支持硬件解码器 {}", spec.mime))?;
+
+            if let Err(err) = codec.configure(&format, Some(window), MediaCodecDirection::Decoder) {
+                // 极端老旧 SoC 若拒绝扩展参数，回退至最小兼容格式重试一次以确保绝不黑屏。
+                warn!("低延迟扩展配置被固件拒绝({err:?})，自动回退基础低延迟格式重试");
+                let fallback = MediaCodec::from_decoder_type(spec.mime)
+                    .ok_or_else(|| format!("回退创建硬件解码器 {} 失败", spec.mime))?;
+                let mut min_fmt = MediaFormat::new();
+                min_fmt.set_str("mime", spec.mime);
+                min_fmt.set_i32("width", spec.width);
+                min_fmt.set_i32("height", spec.height);
+                min_fmt.set_i32(super::KEY_LOW_LATENCY, 1);
+                if let Some(csd0) = &spec.csd_0 {
+                    min_fmt.set_buffer("csd-0", csd0);
+                }
+                if let Some(csd1) = &spec.csd_1 {
+                    min_fmt.set_buffer("csd-1", csd1);
+                }
+                fallback
+                    .configure(&min_fmt, Some(window), MediaCodecDirection::Decoder)
+                    .map_err(|e| format!("配置 AMediaCodec 失败：{e:?}"))?;
+                fallback
+                    .start()
+                    .map_err(|e| format!("启动回退 AMediaCodec 失败：{e:?}"))?;
+                self.active = Some(ActiveDecoder {
+                    codec: SendMediaCodec(fallback),
+                    codec_kind,
+                    width: w,
+                    height: h,
+                });
+                return Ok(());
+            }
+
+            codec
+                .start()
+                .map_err(|e| format!("启动低延迟 AMediaCodec 失败：{e:?}"))?;
+            self.active = Some(ActiveDecoder {
+                codec: SendMediaCodec(codec),
+                codec_kind,
+                width: w,
+                height: h,
+            });
+            Ok(())
+        }
+
+        /// 将单帧 Annex-B 码流零拷贝送入 `AMediaCodec` 输入缓冲，并立即排干已就绪输出帧直出 `ANativeWindow`。
+        pub fn decode_annex_b(
+            &mut self,
+            annex_b: &[u8],
+            pts_us: u64,
+            eager_first_frame_poll: bool,
+        ) -> AndroidDecodeStep {
+            let mut step = AndroidDecodeStep::default();
+            let Some(dec) = self.active.as_mut() else {
+                return step;
+            };
+
+            match dec
+                .codec
+                .0
+                .dequeue_input_buffer(Duration::from_micros(2_500))
+            {
+                Ok(DequeuedInputBufferResult::Buffer(mut in_buf)) => {
+                    let dst: &mut [MaybeUninit<u8>] = in_buf.buffer_mut();
+                    if annex_b.len() <= dst.len() {
+                        // SAFETY: `MaybeUninit<u8>` 与 `u8` 内存布局完全一致，仅向前 `annex_b.len()` 字节拷贝有效负载。
+                        let src_uninit: &[MaybeUninit<u8>] = unsafe {
+                            slice::from_raw_parts(annex_b.as_ptr().cast(), annex_b.len())
+                        };
+                        dst[..annex_b.len()].copy_from_slice(src_uninit);
+                        if dec
+                            .codec
+                            .0
+                            .queue_input_buffer(in_buf, 0, annex_b.len(), pts_us, 0)
+                            .is_err()
+                        {
+                            step.fatal_codec_error = true;
+                            return step;
+                        }
+                    }
+                }
+                Ok(DequeuedInputBufferResult::TryAgainLater) => {}
+                Err(_) => {
+                    step.fatal_codec_error = true;
+                    return step;
+                }
+            }
+
+            drain_ready_outputs(&dec.codec.0, &mut step, Duration::ZERO);
+            // 首帧 IDR 或画面静止期单帧到达时，执行最多 4ms 微轮询确保第 1 帧不等下一帧即刻上屏！
+            if eager_first_frame_poll && step.rendered_frames == 0 {
+                let deadline = Instant::now() + Duration::from_millis(4);
+                while step.rendered_frames == 0 && Instant::now() < deadline {
+                    drain_ready_outputs(&dec.codec.0, &mut step, Duration::from_micros(1_000));
+                    if step.fatal_codec_error {
+                        break;
+                    }
+                }
+            }
+
+            if step.fatal_codec_error {
+                self.reset_decoder();
+            }
+            step
+        }
+    }
+
+    fn drain_ready_outputs(
+        codec: &MediaCodec,
+        step: &mut AndroidDecodeStep,
+        initial_timeout: Duration,
+    ) {
+        let mut timeout = initial_timeout;
+        loop {
+            match codec.dequeue_output_buffer(timeout) {
+                Ok(DequeuedOutputBufferInfoResult::Buffer(out_buf)) => {
+                    let should_render = out_buf.info().size() > 0;
+                    if codec.release_output_buffer(out_buf, should_render).is_err() {
+                        step.fatal_codec_error = true;
+                        break;
+                    }
+                    if should_render {
+                        step.rendered_frames += 1;
+                    }
+                    timeout = Duration::ZERO;
+                }
+                Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
+                    let fmt = codec.output_format();
+                    if let (Some(w), Some(h)) = (fmt.i32("width"), fmt.i32("height"))
+                        && w > 0
+                        && h > 0
+                    {
+                        step.output_size = Some((w as u32, h as u32));
+                    }
+                    timeout = Duration::ZERO;
+                }
+                Ok(DequeuedOutputBufferInfoResult::OutputBuffersChanged) => {
+                    timeout = Duration::ZERO;
+                }
+                Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => break,
+                Err(_) => {
+                    step.fatal_codec_error = true;
+                    break;
+                }
+            }
+        }
+    }
+}

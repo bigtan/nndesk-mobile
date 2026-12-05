@@ -1,0 +1,248 @@
+//! `MobileCoreRuntime` 组合根安全存储、纯主控入站阻断、自建服账号同步（含 `os = "android", role = "controller"`、
+//! 注销 `DELETE` 吊销顺序与旧版服务端 400 降级）外置集成测试。
+//!
+//! @author kongweiguang
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use nndesk_application::ports::transport::{RelayPolicy, TransportEndpoint};
+use nndesk_mobile_core::{
+    MobileCoreRuntime, MobileInteractionMode, MobileMasterKeyProvider, MobileQualityPreset,
+    MobileRelayMode, MobileRuntimeConfig, MobileSettings, MobileThemeMode,
+    runtime::lightweight_pool::build_viewer_only_endpoint_config,
+};
+use nndesk_transport::{CustomRelayHint, IrohTransportEndpoint};
+use tempfile::tempdir;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+#[derive(Default)]
+struct MemoryKeystoreMock {
+    slot: Mutex<Option<Vec<u8>>>,
+}
+
+impl MobileMasterKeyProvider for MemoryKeystoreMock {
+    fn load_master_key(&self) -> Option<Vec<u8>> {
+        self.slot.lock().unwrap().clone()
+    }
+
+    fn store_master_key(&self, key: Vec<u8>) {
+        *self.slot.lock().unwrap() = Some(key);
+    }
+
+    fn delete_master_key(&self) {
+        *self.slot.lock().unwrap() = None;
+    }
+}
+
+#[test]
+fn viewer_only_endpoint_config_strictly_disables_incoming_connections() {
+    let cfg = build_viewer_only_endpoint_config(
+        [7u8; 32],
+        RelayPolicy::Disabled,
+        CustomRelayHint::default(),
+    );
+    assert!(
+        !cfg.accept_incoming,
+        "mobile endpoint must never accept incoming host connections"
+    );
+    assert!(
+        !cfg.enable_mdns,
+        "mdns must start disabled until MulticastLock screen is visible"
+    );
+}
+
+#[test]
+fn runtime_persists_ed25519_identity_and_settings_with_keystore_provider() {
+    let dir = tempdir().expect("tempdir");
+    let keystore = Arc::new(MemoryKeystoreMock::default());
+    let cfg = MobileRuntimeConfig {
+        files_dir: dir.path().join("files").to_string_lossy().into_owned(),
+        cache_dir: dir.path().join("cache").to_string_lossy().into_owned(),
+        device_name: "Pixel 8 Pro".to_owned(),
+    };
+
+    let rt1 = MobileCoreRuntime::create(cfg.clone(), keystore.clone()).expect("create rt1");
+    let ep1 = rt1.local_endpoint_id();
+    assert!(ep1.len() >= 32);
+    assert_eq!(keystore.load_master_key().map(|k| k.len()), Some(32));
+
+    let updated = Arc::clone(&rt1)
+        .save_settings(MobileSettings {
+            device_name: "Kong Pixel".to_owned(),
+            theme_mode: MobileThemeMode::Dark,
+            default_interaction_mode: MobileInteractionMode::DirectTouch,
+            default_quality_preset: MobileQualityPreset::Ultra,
+            default_target_fps: 90,
+            default_landscape: true,
+            audio_enabled: true,
+            clipboard_sync_enabled: true,
+            auto_read_clipboard_assist: true,
+            relay_mode: MobileRelayMode::DirectOnly,
+            custom_relay_urls: Vec::new(),
+        })
+        .expect("save settings");
+    assert_eq!(updated.device_name, "Kong Pixel");
+    assert_eq!(updated.theme_mode, MobileThemeMode::Dark);
+    assert_eq!(
+        updated.default_interaction_mode,
+        MobileInteractionMode::DirectTouch
+    );
+    assert_eq!(updated.default_target_fps, 90);
+    drop(rt1);
+
+    // 二次冷启动必须恢复完全一致的节点公钥身份与设置偏好
+    let rt2 = MobileCoreRuntime::create(cfg, keystore).expect("reopen rt2");
+    assert_eq!(rt2.local_endpoint_id(), ep1);
+    let loaded = rt2.load_settings();
+    assert_eq!(loaded.device_name, "Kong Pixel");
+    assert_eq!(loaded.default_quality_preset, MobileQualityPreset::Ultra);
+}
+
+#[test]
+fn account_sync_registers_android_controller_filters_hosts_and_revokes_on_logout() {
+    let dir = tempdir().expect("tempdir");
+    let keystore = Arc::new(MemoryKeystoreMock::default());
+    let rt = MobileCoreRuntime::create(
+        MobileRuntimeConfig {
+            files_dir: dir.path().join("files").to_string_lossy().into_owned(),
+            cache_dir: dir.path().join("cache").to_string_lossy().into_owned(),
+            device_name: "Pixel 8".to_owned(),
+        },
+        keystore,
+    )
+    .expect("create runtime");
+    let mobile_ep = rt.local_endpoint_id();
+    let desktop_ep = "99887766554433221100ffeeddccbbaa99887766554433221100ffeeddccbbaa";
+
+    let call_log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let log_ref = Arc::clone(&call_log);
+    let mobile_ep_srv = mobile_ep.clone();
+
+    // 在独立线程运行最小 HTTP 桩模拟 nndesk-server v2 与旧版 400 行为
+    let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let sys = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        sys.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            addr_tx.send(listener.local_addr().unwrap()).unwrap();
+            while let Ok(Ok((mut sock, _))) =
+                tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
+            {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let first_line = req_str.lines().next().unwrap_or("").to_owned();
+                log_ref.lock().unwrap().push(first_line.clone());
+
+                let (status, body) = if first_line.starts_with("POST /api/v1/auth/login") {
+                    (
+                        "200 OK",
+                        r#"{"token":"tok_test_1","expires_at":"2030-01-01T00:00:00Z","user":{"id":"u1","username":"kong"}}"#
+                            .to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/v1/health") {
+                    (
+                        "200 OK",
+                        r#"{"status":"ok","version":"0.2.0","relay_url":null,"embedded_relay_enabled":false,"registration_mode":"open"}"#
+                            .to_owned(),
+                    )
+                } else if first_line.starts_with("POST /api/v1/devices/register") {
+                    assert!(req_str.contains(r#""os":"android""#));
+                    assert!(req_str.contains(r#""role":"controller""#));
+                    (
+                        "200 OK",
+                        format!(
+                            r#"{{"endpoint_id":"{mobile_ep_srv}","name":"Pixel 8","os":"android","role":"controller","favorite":false,"wol_mac":null,"wol_broadcast":null,"relay_url":null,"direct_addrs":[],"last_seen_at":"2026-12-05T00:00:00Z","online":true}}"#
+                        ),
+                    )
+                } else if first_line.starts_with("GET /api/v1/devices") {
+                    (
+                        "200 OK",
+                        format!(
+                            r#"{{"devices":[{{"endpoint_id":"{desktop_ep}","name":"Studio-PC","os":"windows","role":"host","favorite":true,"wol_mac":"AA:BB:CC:DD:EE:FF","wol_broadcast":"192.168.1.255","relay_url":null,"direct_addrs":["192.168.1.50:9999"],"last_seen_at":"2026-12-05T00:00:00Z","online":true}},{{"endpoint_id":"{mobile_ep_srv}","name":"Pixel 8","os":"android","role":"controller","favorite":false,"wol_mac":null,"wol_broadcast":null,"relay_url":null,"direct_addrs":[],"last_seen_at":"2026-12-05T00:00:00Z","online":true}}],"controller_endpoint_ids":["{mobile_ep_srv}"]}}"#
+                        ),
+                    )
+                } else {
+                    ("200 OK", r#"{"ok":true}"#.to_owned())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+    });
+
+    let srv_addr = addr_rx.recv().unwrap();
+    let base_url = format!("http://{srv_addr}");
+
+    let rt_login = Arc::clone(&rt);
+    let base_login = base_url.clone();
+    let snap = pollster_block_on(rt_login.login_account(
+        base_login,
+        "kong".to_owned(),
+        "secret123".to_owned(),
+    ))
+    .expect("login account");
+    assert!(snap.signed_in);
+    assert_eq!(
+        snap.synced_host_count, 1,
+        "mobile controller must be excluded from host list"
+    );
+
+    let devices = rt.list_devices().expect("list devices");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].endpoint_id, desktop_ep);
+    assert!(devices[0].same_account_trusted);
+    assert!(devices[0].has_wol);
+
+    pollster_block_on(Arc::clone(&rt).logout_account()).expect("logout");
+    let calls = call_log.lock().unwrap().clone();
+    let del_idx = calls
+        .iter()
+        .position(|l| l.starts_with(&format!("DELETE /api/v1/devices/{mobile_ep}")))
+        .expect("must call DELETE device before logout");
+    let logout_idx = calls
+        .iter()
+        .position(|l| l.starts_with("POST /api/v1/auth/logout"))
+        .expect("must call POST logout");
+    assert!(
+        del_idx < logout_idx,
+        "DELETE controller device must precede token logout"
+    );
+
+    let reject_err = pollster_block_on(async {
+        let hub = nndesk_mobile_core::runtime::lightweight_pool::MobileTransportHub::bind_initial(
+            [9u8; 32],
+            RelayPolicy::Disabled,
+            CustomRelayHint::default(),
+        )
+        .await
+        .expect("bind hub");
+        let res = hub.accept().await;
+        let _ = hub
+            .shutdown(std::time::Instant::now() + Duration::from_secs(1))
+            .await;
+        res
+    });
+    assert!(reject_err.is_err());
+    let _ = IrohTransportEndpoint::bind;
+}
+
+fn pollster_block_on<F: std::future::Future>(fut: F) -> F::Output {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(fut)
+}
