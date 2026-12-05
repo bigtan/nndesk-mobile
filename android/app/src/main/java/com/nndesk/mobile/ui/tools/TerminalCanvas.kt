@@ -1,0 +1,418 @@
+// @author kongweiguang
+package com.nndesk.mobile.ui.tools
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.nativeKeyCode
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.nndesk.mobile.bridge.TerminalGridUiSnapshot
+import com.nndesk.mobile.theme.NnDeskTheme
+import java.util.Locale
+import kotlin.math.abs
+import kotlinx.coroutines.delay
+
+private val CANVAS_PADDING_X = 8.dp
+private val CANVAS_PADDING_Y = 6.dp
+private const val CURSOR_BLINK_INTERVAL_MS = 530L
+
+/**
+ * 零 WebView 原生远程终端字符网格交互画布：
+ * - 组合隐藏 IME 输入代理（支持中文拼音组词与语音输入）、[drawTerminalGridContent] 网格渲染与防抖 PTY `resize`；
+ * - 支持双指捏合调节字号（`10sp–20sp`）、单指上下滑动回溯滚屏、长按拖拽选区高亮与一键复制。
+ */
+@Composable
+fun TerminalCanvas(
+    grid: TerminalGridUiSnapshot?,
+    isSessionAlive: Boolean,
+    fontSizeSp: Float,
+    selection: TerminalSelectionRange?,
+    ctrlLatchState: TerminalCtrlLatchState,
+    imeFocusRequester: FocusRequester,
+    onFontSizeChange: (Float) -> Unit,
+    onSelectionChange: (TerminalSelectionRange?) -> Unit,
+    onCopySelection: () -> Unit,
+    onResizeDebounced: (rows: Int, cols: Int) -> Unit,
+    onScrollByLines: (deltaLines: Int) -> Unit,
+    onScrollToBottom: () -> Unit,
+    onSendStdin: (ByteArray) -> Unit,
+    onConsumeCtrlAfterCombo: () -> Unit,
+    onRequestShowKeyboard: () -> Unit,
+    onInputFocusChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NnDeskTheme.colors
+    val typography = NnDeskTheme.typography
+    val shapes = NnDeskTheme.shapes
+    val spacing = NnDeskTheme.spacing
+    val reduceMotion = NnDeskTheme.motion.reduceMotion
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val textMeasurer = rememberTextMeasurer(cacheSize = 512)
+
+    val padXPx = with(density) { CANVAS_PADDING_X.toPx() }
+    val padYPx = with(density) { CANVAS_PADDING_Y.toPx() }
+    val clampedSp = clampTerminalFontSizeSp(fontSizeSp)
+
+    val baseMonoStyle = remember(clampedSp) {
+        TextStyle(
+            fontFamily = FontFamily.Monospace,
+            fontSize = clampedSp.sp,
+            lineHeight = (clampedSp * 1.38f).sp,
+        )
+    }
+    val (cellWidthPx, cellHeightPx) = remember(textMeasurer, baseMonoStyle, density) {
+        val sample = textMeasurer.measure("M", style = baseMonoStyle)
+        val cw = sample.size.width.toFloat().coerceAtLeast(6f)
+        val ch = sample.size.height.toFloat()
+            .coerceAtLeast(with(density) { (clampedSp * 1.35f).dp.toPx() })
+        cw to ch
+    }
+
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var cursorBlinkOn by remember { mutableStateOf(true) }
+    var inputFocused by remember { mutableStateOf(false) }
+    var showZoomToast by remember { mutableStateOf(false) }
+    var zoomAccumulator by remember(clampedSp) { mutableFloatStateOf(clampedSp) }
+    var imeFieldValue by remember {
+        mutableStateOf(
+            TextFieldValue(
+                text = TERMINAL_IME_SENTINEL,
+                selection = TextRange(TERMINAL_IME_SENTINEL.length),
+            ),
+        )
+    }
+
+    LaunchedEffect(reduceMotion, isSessionAlive, grid?.cursor?.visible) {
+        if (reduceMotion || !isSessionAlive || grid?.cursor?.visible != true) {
+            cursorBlinkOn = true
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(CURSOR_BLINK_INTERVAL_MS)
+            cursorBlinkOn = !cursorBlinkOn
+        }
+    }
+
+    LaunchedEffect(showZoomToast, clampedSp) {
+        if (showZoomToast) {
+            delay(850L)
+            showZoomToast = false
+        }
+    }
+
+    LaunchedEffect(canvasSize, cellWidthPx, cellHeightPx, grid?.sessionId) {
+        if (canvasSize.width <= 0 || canvasSize.height <= 0) return@LaunchedEffect
+        val nextDims = computeTerminalGridDimensions(
+            canvasWidthPx = canvasSize.width.toFloat(),
+            canvasHeightPx = canvasSize.height.toFloat(),
+            cellWidthPx = cellWidthPx,
+            cellHeightPx = cellHeightPx,
+            horizontalPaddingPx = padXPx * 2f,
+            verticalPaddingPx = padYPx * 2f,
+        )
+        if (grid != null && grid.rows == nextDims.rows && grid.cols == nextDims.cols) {
+            return@LaunchedEffect
+        }
+        delay(TERMINAL_RESIZE_DEBOUNCE_MS)
+        onResizeDebounced(nextDims.rows, nextDims.cols)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.termBg)
+            .onSizeChanged { canvasSize = it },
+    ) {
+        BasicTextField(
+            value = imeFieldValue,
+            onValueChange = { updated ->
+                val result = decodeImeBufferCommit(
+                    currentText = updated.text,
+                    hasActiveComposition = updated.composition != null,
+                    ctrlArmed = ctrlLatchState.isActive,
+                )
+                if (result.bytesToSend.isNotEmpty()) {
+                    onSendStdin(result.bytesToSend)
+                    cursorBlinkOn = true
+                }
+                if (result.consumeCtrlArmed) onConsumeCtrlAfterCombo()
+                imeFieldValue = if (updated.composition != null) {
+                    updated
+                } else {
+                    TextFieldValue(
+                        text = result.nextBufferText,
+                        selection = TextRange(result.nextBufferText.length),
+                    )
+                }
+            },
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Text,
+                imeAction = ImeAction.None,
+            ),
+            modifier = Modifier
+                .size(1.dp)
+                .offset(x = (-200).dp, y = (-200).dp)
+                .alpha(0f)
+                .focusRequester(imeFocusRequester)
+                .onFocusChanged { focusState ->
+                    inputFocused = focusState.isFocused
+                    onInputFocusChanged(focusState.isFocused)
+                }
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val mappedName = mapNativeKeyCodeName(keyEvent.key.nativeKeyCode)
+                    val cp = keyEvent.utf16CodePoint
+                    val ch = if (cp > 0) cp.toChar() else null
+                    val effectiveCtrl = keyEvent.isCtrlPressed || ctrlLatchState.isActive
+                    val specialBytes = if (mappedName != null || effectiveCtrl || keyEvent.isAltPressed) {
+                        encodeTerminalSpecialKey(
+                            keyName = mappedName ?: "",
+                            ctrl = effectiveCtrl,
+                            alt = keyEvent.isAltPressed,
+                            shift = keyEvent.isShiftPressed,
+                            unicodeChar = ch,
+                        )
+                    } else {
+                        null
+                    }
+                    if (specialBytes != null) {
+                        onSendStdin(specialBytes)
+                        if (ctrlLatchState.isActive) onConsumeCtrlAfterCombo()
+                        cursorBlinkOn = true
+                        true
+                    } else {
+                        false
+                    }
+                },
+        )
+
+        if (grid != null) {
+            val activeRows = grid.rows.coerceAtLeast(1)
+            val activeCols = grid.cols.coerceAtLeast(2)
+
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(selection != null) {
+                        detectTapGestures {
+                            if (selection != null) onSelectionChange(null) else onRequestShowKeyboard()
+                        }
+                    }
+                    .pointerInput(activeRows, activeCols, cellWidthPx, cellHeightPx) {
+                        var anchorCoord: TerminalCellCoord? = null
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { offset ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val coord = mapPointToTerminalCell(
+                                    offset.x, offset.y, padXPx, padYPx, cellWidthPx, cellHeightPx, activeRows, activeCols,
+                                )
+                                anchorCoord = coord
+                                onSelectionChange(TerminalSelectionRange(coord, coord))
+                            },
+                            onDrag = { change, _ ->
+                                val start = anchorCoord ?: return@detectDragGesturesAfterLongPress
+                                change.consume()
+                                val cur = mapPointToTerminalCell(
+                                    change.position.x, change.position.y, padXPx, padYPx, cellWidthPx, cellHeightPx, activeRows, activeCols,
+                                )
+                                onSelectionChange(TerminalSelectionRange(start, cur))
+                            },
+                        )
+                    }
+                    .pointerInput(cellHeightPx) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var scrollRemainderPx = 0f
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2) {
+                                    val zoom = event.calculateZoom()
+                                    if (zoom.isFinite() && abs(zoom - 1f) > 0.01f) {
+                                        zoomAccumulator = (zoomAccumulator * zoom)
+                                            .coerceIn(MIN_TERMINAL_FONT_SP, MAX_TERMINAL_FONT_SP)
+                                        onFontSizeChange(clampTerminalFontSizeSp(zoomAccumulator))
+                                        showZoomToast = true
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    }
+                                } else if (pressedCount == 1 && selection == null) {
+                                    val pointer = event.changes.first()
+                                    val dy = pointer.position.y - pointer.previousPosition.y
+                                    if (abs(dy) > 0.5f) {
+                                        scrollRemainderPx += dy
+                                        val lineDelta = (scrollRemainderPx / cellHeightPx).toInt()
+                                        if (lineDelta != 0) {
+                                            scrollRemainderPx -= lineDelta * cellHeightPx
+                                            onScrollByLines(lineDelta)
+                                            pointer.consume()
+                                        }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    },
+            ) {
+                drawTerminalGridContent(
+                    grid = grid,
+                    colors = colors,
+                    textMeasurer = textMeasurer,
+                    baseMonoStyle = baseMonoStyle,
+                    padXPx = padXPx,
+                    padYPx = padYPx,
+                    cellWidthPx = cellWidthPx,
+                    cellHeightPx = cellHeightPx,
+                    selection = selection,
+                    showCursor = isSessionAlive && grid.cursor.visible && cursorBlinkOn,
+                    inputFocused = inputFocused,
+                )
+            }
+        }
+
+        val composingPreview = imeFieldValue.text.removePrefix(TERMINAL_IME_SENTINEL)
+        if (imeFieldValue.composition != null && composingPreview.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(spacing.sm)
+                    .clip(shapes.ctrl)
+                    .background(colors.popupSurface)
+                    .border(spacing.hairline, colors.accent, shapes.ctrl)
+                    .padding(horizontal = spacing.sm, vertical = spacing.xs),
+            ) {
+                Text(composingPreview, style = typography.monoSm, color = colors.foreground)
+            }
+        }
+
+        if (selection != null && selection.isNonEmpty) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(spacing.sm)
+                    .clip(shapes.pill)
+                    .background(colors.popupSurface)
+                    .border(spacing.hairline, colors.popupBorder, shapes.pill)
+                    .padding(horizontal = spacing.xs, vertical = spacing.xxs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(shapes.pill)
+                        .background(colors.accent)
+                        .clickable(role = Role.Button, onClick = onCopySelection)
+                        .padding(horizontal = spacing.md, vertical = spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                ) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = colors.primaryForeground, modifier = Modifier.size(14.dp))
+                    Text("复制选中", style = typography.xs, color = colors.primaryForeground)
+                }
+                Box(
+                    modifier = Modifier.size(28.dp).clip(shapes.pill).clickable(role = Role.Button) { onSelectionChange(null) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Close, contentDescription = "取消选区", tint = colors.muted, modifier = Modifier.size(15.dp))
+                }
+            }
+        }
+
+        val scrollOffset = grid?.scrollOffset ?: 0
+        if (scrollOffset > 0) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(spacing.md)
+                    .clip(shapes.pill)
+                    .background(colors.popupSurface)
+                    .border(spacing.hairline, colors.popupBorder, shapes.pill)
+                    .clickable(role = Role.Button, onClick = onScrollToBottom)
+                    .padding(horizontal = spacing.md, vertical = spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                Icon(Icons.Outlined.ArrowDownward, contentDescription = null, tint = colors.accent, modifier = Modifier.size(14.dp))
+                Text("回到底部 ($scrollOffset)", style = typography.xs, color = colors.foreground)
+            }
+        }
+
+        if (showZoomToast) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(shapes.pill)
+                    .background(colors.hudSurface)
+                    .border(spacing.hairline, colors.hudBorder, shapes.pill)
+                    .padding(horizontal = spacing.md, vertical = spacing.xs),
+            ) {
+                Text(
+                    text = String.format(Locale.US, "终端字号 %.1f sp", clampedSp),
+                    style = typography.monoSm,
+                    color = colors.hudForeground,
+                )
+            }
+        }
+    }
+}
