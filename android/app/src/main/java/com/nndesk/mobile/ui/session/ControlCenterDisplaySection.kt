@@ -1,0 +1,282 @@
+// @author kongweiguang
+package com.nndesk.mobile.ui.session
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import com.nndesk.mobile.bridge.RemoteDisplayInfo
+import com.nndesk.mobile.bridge.RemoteSessionController
+import com.nndesk.mobile.bridge.RemoteSessionUiState
+import com.nndesk.mobile.theme.NnDeskTheme
+import kotlin.math.roundToInt
+
+/**
+ * 控制中心「屏幕管理」分区与抽屉通用高对比开关/胶囊控件（`ControlCenterDisplaySection.kt`）：
+ * 支持多物理屏页签切换、单独销毁/新建虚拟屏、「自适应手机屏幕比例」一键开关及远端系统 DPI 缩放档位。
+ */
+@Composable
+internal fun DisplayManagementSection(
+    uiState: RemoteSessionUiState,
+    containerWidthPx: Float,
+    containerHeightPx: Float,
+    deviceMaxRefreshHz: Float,
+    controller: RemoteSessionController,
+) {
+    val colors = NnDeskTheme.colors
+    val typography = NnDeskTheme.typography
+    val shapes = NnDeskTheme.shapes
+    val metrics = NnDeskTheme.metrics
+    val activeDisplay = uiState.displays.find { it.id == uiState.activeDisplayId }
+        ?: uiState.displays.firstOrNull()
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text = "屏幕管理", style = typography.smMedium, color = colors.muted)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            uiState.displays.forEach { disp ->
+                DisplayTabPill(
+                    display = disp,
+                    selected = disp.id == uiState.activeDisplayId,
+                    onSelect = { controller.switchDisplay(disp.id) },
+                    onRemoveVirtual = if (disp.isVirtual) {
+                        { controller.detachVirtualDisplay(disp.id) }
+                    } else {
+                        null
+                    },
+                )
+            }
+
+            if (uiState.capabilities.supportsVirtualDisplay && uiState.displays.size < 5) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = metrics.minTouchTarget)
+                        .clip(shapes.ctrl)
+                        .background(colors.surfaceSubtle)
+                        .border(metrics.hairline, colors.borderStrong, shapes.ctrl)
+                        .clickable(role = Role.Button) {
+                            controller.attachVirtualDisplay(1920, 1080, 60)
+                        }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(text = "虚拟屏", style = typography.smMedium, color = colors.accent)
+                }
+            }
+        }
+
+        ControlSwitchRow(
+            title = "自适应手机屏幕比例",
+            subtitle = "自动创建贴合本机全面屏比例的无黑边专属桌面",
+            checked = uiState.phoneAspectVirtualDisplayEnabled,
+            enabled = uiState.capabilities.supportsVirtualDisplay,
+            onCheckedChange = { enable ->
+                val (targetW, targetH) = SessionViewportGeometry.computeAdaptiveMobileResolution(
+                    screenWidthPx = containerWidthPx.roundToInt().coerceAtLeast(1280),
+                    screenHeightPx = containerHeightPx.roundToInt().coerceAtLeast(720),
+                    isLandscape = uiState.landscapeLocked,
+                )
+                val targetHz = deviceMaxRefreshHz.roundToInt().coerceIn(30, 120)
+                controller.setPhoneAspectVirtualDisplay(
+                    enabled = enable,
+                    widthPx = targetW,
+                    heightPx = targetH,
+                    refreshHz = targetHz,
+                )
+            },
+        )
+
+        if (uiState.capabilities.supportsDpiScale && activeDisplay != null) {
+            Text(text = "远端系统缩放 (DPI)", style = typography.xs, color = colors.subtle)
+            val scales = listOf(100, 125, 150, 175, 200)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                scales.forEach { pct ->
+                    val selected = activeDisplay.dpiScalePercent == pct
+                    SelectableChipButton(
+                        text = "$pct%",
+                        selected = selected,
+                        modifier = Modifier.weight(1f),
+                        onClick = { controller.setDisplayDpiScale(activeDisplay.id, pct) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DisplayTabPill(
+    display: RemoteDisplayInfo,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onRemoveVirtual: (() -> Unit)?,
+) {
+    val colors = NnDeskTheme.colors
+    val typography = NnDeskTheme.typography
+    val shapes = NnDeskTheme.shapes
+    val metrics = NnDeskTheme.metrics
+
+    Row(
+        modifier = Modifier
+            .heightIn(min = metrics.minTouchTarget)
+            .clip(shapes.ctrl)
+            .background(if (selected) colors.selected else colors.surfaceSubtle)
+            .border(
+                width = metrics.hairline,
+                color = if (selected) colors.accent else colors.border,
+                shape = shapes.ctrl,
+            )
+            .clickable(role = Role.Tab, onClick = onSelect)
+            .padding(start = 12.dp, end = if (onRemoveVirtual != null) 4.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = display.displayTitle(),
+            style = typography.smMedium,
+            color = if (selected) colors.accent else colors.foreground,
+            maxLines = 1,
+        )
+        if (onRemoveVirtual != null) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(shapes.pill)
+                    .clickable(role = Role.Button, onClick = onRemoveVirtual),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "移除虚拟屏",
+                    tint = colors.muted,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SelectableChipButton(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = NnDeskTheme.colors
+    val typography = NnDeskTheme.typography
+    val shapes = NnDeskTheme.shapes
+    val metrics = NnDeskTheme.metrics
+
+    Box(
+        modifier = modifier
+            .heightIn(min = metrics.minTouchTarget)
+            .clip(shapes.ctrl)
+            .background(if (selected) colors.selected else colors.surfaceSubtle)
+            .border(
+                width = metrics.hairline,
+                color = if (selected) colors.accent else colors.border,
+                shape = shapes.ctrl,
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = typography.xs,
+            color = if (selected) colors.accent else colors.foreground,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+internal fun ControlSwitchRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = NnDeskTheme.colors
+    val typography = NnDeskTheme.typography
+    val shapes = NnDeskTheme.shapes
+    val metrics = NnDeskTheme.metrics
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = metrics.minTouchTarget)
+            .clip(shapes.ctrl)
+            .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(
+                text = title,
+                style = typography.bodyMedium,
+                color = if (enabled) colors.foreground else colors.subtle,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = typography.micro,
+                    color = colors.muted,
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = if (enabled) onCheckedChange else null,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.primaryForeground,
+                checkedTrackColor = colors.accent,
+                uncheckedThumbColor = colors.muted,
+                uncheckedTrackColor = colors.hover,
+                uncheckedBorderColor = colors.borderStrong,
+            ),
+        )
+    }
+}

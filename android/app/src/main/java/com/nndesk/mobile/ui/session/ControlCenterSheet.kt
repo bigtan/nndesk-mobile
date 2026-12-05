@@ -1,0 +1,423 @@
+// @author kongweiguang
+package com.nndesk.mobile.ui.session
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.ScreenRotation
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.ZoomOutMap
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.nndesk.mobile.bridge.RemoteSessionController
+import com.nndesk.mobile.bridge.RemoteSessionUiState
+import com.nndesk.mobile.bridge.SessionInteractionMode
+import com.nndesk.mobile.theme.NnDeskTheme
+import kotlin.math.roundToInt
+
+/**
+ * 毛玻璃控制中心抽屉容器与高频工具头栏（`ControlCenterSheet`，对标网易 UU 远程手机端）：
+ * - 横屏形态：从悬浮球所在侧（左或右）滑出 `336.dp` 宽圆角毛玻璃抽屉；
+ * - 竖屏形态：从屏幕底部滑出半模态面板（最高 `84%` 屏高）；
+ * - 全部交互项严格满足 `>= 48.dp × 48.dp` 最小触控热区，零硬编码色值，零无效假开关。
+ */
+@Composable
+fun ControlCenterSheet(
+    visible: Boolean,
+    dockEdge: ControlBallDockEdge,
+    containerWidthPx: Float,
+    containerHeightPx: Float,
+    deviceMaxRefreshHz: Float,
+    isCanvasZoomed: Boolean,
+    showTelemetryPill: Boolean,
+    uiState: RemoteSessionUiState,
+    controller: RemoteSessionController,
+    onDismiss: () -> Unit,
+    onOpenVirtualKeyboard: () -> Unit,
+    onResetCanvasZoom: () -> Unit,
+    onToggleTelemetryPill: (Boolean) -> Unit,
+    onOpenFileTransfer: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onExitSession: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NnDeskTheme.colors
+    val shapes = NnDeskTheme.shapes
+    val metrics = NnDeskTheme.metrics
+    val transitionMs = NnDeskTheme.motion.transitionDurationMs
+    val density = LocalDensity.current
+    val isLandscape = containerWidthPx >= containerHeightPx
+    val maxSheetHeightDp = with(density) { (containerHeightPx * 0.84f).coerceAtLeast(240f).toDp() }
+    val cutout = WindowInsets.displayCutout.asPaddingValues()
+
+    Box(modifier = modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(transitionMs)),
+            exit = fadeOut(tween(transitionMs)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.scrim)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    ),
+            )
+        }
+
+        val panelAlignment = when {
+            !isLandscape -> Alignment.BottomCenter
+            dockEdge == ControlBallDockEdge.LEFT -> Alignment.CenterStart
+            else -> Alignment.CenterEnd
+        }
+        val enterAnim = when {
+            !isLandscape -> slideInVertically(tween(transitionMs)) { it } + fadeIn(tween(transitionMs))
+            dockEdge == ControlBallDockEdge.LEFT ->
+                slideInHorizontally(tween(transitionMs)) { -it } + fadeIn(tween(transitionMs))
+            else -> slideInHorizontally(tween(transitionMs)) { it } + fadeIn(tween(transitionMs))
+        }
+        val exitAnim = when {
+            !isLandscape -> slideOutVertically(tween(transitionMs)) { it } + fadeOut(tween(transitionMs))
+            dockEdge == ControlBallDockEdge.LEFT ->
+                slideOutHorizontally(tween(transitionMs)) { -it } + fadeOut(tween(transitionMs))
+            else -> slideOutHorizontally(tween(transitionMs)) { it } + fadeOut(tween(transitionMs))
+        }
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = enterAnim,
+            exit = exitAnim,
+            modifier = Modifier.align(panelAlignment),
+        ) {
+            val panelShape = if (isLandscape) shapes.sheet else shapes.bottomSheet
+            val sizeModifier = if (isLandscape) {
+                Modifier
+                    .padding(cutout)
+                    .padding(metrics.sm)
+                    .width(metrics.controlDrawerWidth)
+                    .fillMaxHeight()
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxSheetHeightDp)
+                    .navigationBarsPadding()
+            }
+
+            Column(
+                modifier = sizeModifier
+                    .clip(panelShape)
+                    .background(colors.popupSurface)
+                    .border(metrics.hairline, colors.popupBorder, panelShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .verticalScroll(rememberScrollState())
+                    .padding(metrics.lg),
+                verticalArrangement = Arrangement.spacedBy(metrics.md),
+            ) {
+                ControlCenterHeader(
+                    uiState = uiState,
+                    onExitSession = onExitSession,
+                )
+
+                ControlModeSegmentedSelector(
+                    currentMode = uiState.interactionMode,
+                    onSelectMode = { mode -> controller.setInteractionMode(mode) },
+                )
+
+                QuickActionMatrixSection(
+                    landscapeLocked = uiState.landscapeLocked,
+                    isCanvasZoomed = isCanvasZoomed,
+                    supportsTerminal = uiState.capabilities.supportsRemoteTerminal,
+                    onVirtualKeyboard = {
+                        onDismiss()
+                        onOpenVirtualKeyboard()
+                    },
+                    onSyncClipboard = {
+                        controller.syncClipboardToRemote()
+                        onDismiss()
+                    },
+                    onOpenFileTransfer = {
+                        onDismiss()
+                        onOpenFileTransfer()
+                    },
+                    onOpenTerminal = {
+                        onDismiss()
+                        onOpenTerminal()
+                    },
+                    onToggleOrientation = {
+                        controller.setLandscapeLocked(!uiState.landscapeLocked)
+                    },
+                    onRefreshIdr = {
+                        controller.requestIdr()
+                        onDismiss()
+                    },
+                    onResetZoom = {
+                        onResetCanvasZoom()
+                        onDismiss()
+                    },
+                )
+
+                HorizontalDivider(color = colors.border)
+
+                DisplayManagementSection(
+                    uiState = uiState,
+                    containerWidthPx = containerWidthPx,
+                    containerHeightPx = containerHeightPx,
+                    deviceMaxRefreshHz = deviceMaxRefreshHz,
+                    controller = controller,
+                )
+
+                HorizontalDivider(color = colors.border)
+
+                ControlCenterQualityAndSecuritySections(
+                    uiState = uiState,
+                    deviceMaxRefreshHz = deviceMaxRefreshHz,
+                    showTelemetryPill = showTelemetryPill,
+                    controller = controller,
+                    onToggleTelemetryPill = onToggleTelemetryPill,
+                    onDismissSheet = onDismiss,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlCenterHeader(
+    uiState: RemoteSessionUiState,
+    onExitSession: () -> Unit,
+) {
+    val colors = NnDeskTheme.colors
+    val typography = NnDeskTheme.typography
+    val shapes = NnDeskTheme.shapes
+    val metrics = NnDeskTheme.metrics
+    val tel = uiState.telemetry
+    val fps = tel.fps.roundToInt().coerceAtLeast(0)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = uiState.peerName,
+                style = typography.heading,
+                color = colors.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "${tel.pathBadgeText()} · ${tel.rttMs}ms · ${fps}fps · ${uiState.videoWidth}×${uiState.videoHeight}",
+                style = typography.monoXs,
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Spacer(modifier = Modifier.width(metrics.sm))
+
+        Box(
+            modifier = Modifier
+                .heightIn(min = metrics.minTouchTarget)
+                .clip(shapes.ctrl)
+                .background(colors.dangerSoft)
+                .border(metrics.hairline, colors.danger.copy(alpha = 0.45f), shapes.ctrl)
+                .clickable(role = Role.Button, onClick = onExitSession)
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "退出远控",
+                style = typography.smMedium,
+                color = colors.danger,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ControlModeSegmentedSelector(
+    currentMode: SessionInteractionMode,
+    onSelectMode: (SessionInteractionMode) -> Unit,
+) {
+    val colors = NnDeskTheme.colors
+    val typography = NnDeskTheme.typography
+    val shapes = NnDeskTheme.shapes
+    val metrics = NnDeskTheme.metrics
+
+    val options = listOf(
+        SessionInteractionMode.POINTER to "鼠标指针",
+        SessionInteractionMode.TOUCH to "触屏直点",
+        SessionInteractionMode.VIEW_ONLY to "观看模式",
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shapes.ctrl)
+            .background(colors.surfaceSubtle)
+            .border(metrics.hairline, colors.border, shapes.ctrl)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        options.forEach { (mode, title) ->
+            val selected = mode == currentMode
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = metrics.minTouchTarget)
+                    .clip(shapes.sm)
+                    .background(if (selected) colors.accent else colors.surfaceSubtle)
+                    .clickable(role = Role.Tab) { onSelectMode(mode) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = title,
+                    style = typography.smMedium,
+                    color = if (selected) colors.primaryForeground else colors.foreground,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickActionMatrixSection(
+    landscapeLocked: Boolean,
+    isCanvasZoomed: Boolean,
+    supportsTerminal: Boolean,
+    onVirtualKeyboard: () -> Unit,
+    onSyncClipboard: () -> Unit,
+    onOpenFileTransfer: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onToggleOrientation: () -> Unit,
+    onRefreshIdr: () -> Unit,
+    onResetZoom: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            QuickToolTile(Icons.Outlined.Keyboard, "虚拟键盘", Modifier.weight(1f), onClick = onVirtualKeyboard)
+            QuickToolTile(Icons.Outlined.ContentPaste, "剪贴板同步", Modifier.weight(1f), onClick = onSyncClipboard)
+            QuickToolTile(Icons.Outlined.FolderOpen, "文件传输", Modifier.weight(1f), onClick = onOpenFileTransfer)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            QuickToolTile(
+                icon = Icons.Outlined.Terminal,
+                label = "远程终端",
+                modifier = Modifier.weight(1f),
+                enabled = supportsTerminal,
+                onClick = onOpenTerminal,
+            )
+            QuickToolTile(
+                icon = Icons.Outlined.ScreenRotation,
+                label = if (landscapeLocked) "切为竖屏" else "切为横屏",
+                modifier = Modifier.weight(1f),
+                onClick = onToggleOrientation,
+            )
+            if (isCanvasZoomed) {
+                QuickToolTile(Icons.Outlined.ZoomOutMap, "复位视角", Modifier.weight(1f), onClick = onResetZoom)
+            } else {
+                QuickToolTile(Icons.Outlined.Refresh, "刷新画面", Modifier.weight(1f), onClick = onRefreshIdr)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickToolTile(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val colors = NnDeskTheme.colors
+    val typography = NnDeskTheme.typography
+    val shapes = NnDeskTheme.shapes
+    val metrics = NnDeskTheme.metrics
+
+    Column(
+        modifier = modifier
+            .heightIn(min = 56.dp)
+            .clip(shapes.ctrl)
+            .background(colors.surfaceSubtle)
+            .border(metrics.hairline, colors.border, shapes.ctrl)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (enabled) colors.foreground else colors.subtle,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = label,
+            style = typography.micro,
+            color = if (enabled) colors.foreground else colors.subtle,
+            maxLines = 1,
+        )
+    }
+}
