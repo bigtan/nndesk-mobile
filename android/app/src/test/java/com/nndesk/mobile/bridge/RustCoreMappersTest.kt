@@ -1,0 +1,91 @@
+// @author kongweiguang
+package com.nndesk.mobile.bridge
+
+import com.nndesk.mobile.bridge.RustCoreMappers.toUiGrid
+import com.nndesk.mobile.core.MobileAuthKind
+import com.nndesk.mobile.core.MobileColorKind
+import com.nndesk.mobile.core.MobileException
+import com.nndesk.mobile.core.MobileTerminalCell
+import com.nndesk.mobile.core.MobileTerminalGridSnapshot
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RustCoreMappersTest {
+
+    @Test
+    fun `resolves auth kind accurately from credential format`() {
+        assertEquals(MobileAuthKind.TRUSTED_PEER, RustCoreMappers.resolveAuthKind(""))
+        assertEquals(MobileAuthKind.TRUSTED_PEER, RustCoreMappers.resolveAuthKind("   "))
+        assertEquals(MobileAuthKind.TEMPORARY_PIN, RustCoreMappers.resolveAuthKind("847291"))
+        assertEquals(MobileAuthKind.UNATTENDED_PASSWORD, RustCoreMappers.resolveAuthKind("p@ssw0rd!"))
+        assertEquals(MobileAuthKind.UNATTENDED_PASSWORD, RustCoreMappers.resolveAuthKind("12345a"))
+    }
+
+    @Test
+    fun `unwraps clean Chinese reason from MobileException without reason prefix`() {
+        val authErr = MobileException.AuthFailed("临时验证码已过期")
+        assertEquals("临时验证码已过期", RustCoreMappers.readableError(authErr))
+    }
+
+    @Test
+    fun `maps flat Rust terminal cells and flags bitmask into 2D grid snapshot`() {
+        val boldUnderlineWide = (1 shl 0) or (1 shl 3) or (1 shl 6)
+        val rawCells = listOf(
+            MobileTerminalCell(
+                text = "好",
+                fgKind = MobileColorKind.ANSI16,
+                fgAnsiIndex = 2,
+                fgR = 0,
+                fgG = 0,
+                fgB = 0,
+                bgKind = MobileColorKind.DEFAULT,
+                bgAnsiIndex = 0,
+                bgR = 0,
+                bgG = 0,
+                bgB = 0,
+                flagsBitmask = boldUnderlineWide,
+            ),
+            MobileTerminalCell(
+                text = " ",
+                fgKind = MobileColorKind.DEFAULT,
+                fgAnsiIndex = 0,
+                fgR = 0,
+                fgG = 0,
+                fgB = 0,
+                bgKind = MobileColorKind.RGB,
+                bgAnsiIndex = 0,
+                bgR = 12,
+                bgG = 34,
+                bgB = 56,
+                flagsBitmask = 1 shl 7,
+            ),
+        )
+        val snap = MobileTerminalGridSnapshot(
+            sessionId = "s-1",
+            rows = 1,
+            cols = 2,
+            cursorRow = 0,
+            cursorCol = 1,
+            cursorVisible = true,
+            isAlternateScreen = false,
+            scrollOffset = 3,
+            scrollbackLen = 40,
+            title = "pwsh",
+            cells = rawCells,
+        )
+
+        val uiGrid = snap.toUiGrid()
+        assertEquals(1, uiGrid.visibleLines.size)
+        assertEquals(2, uiGrid.visibleLines[0].size)
+
+        val c0 = uiGrid.visibleLines[0][0]
+        assertEquals('好', c0.ch)
+        assertEquals(TerminalColorSpec.Ansi(2), c0.fg)
+        assertTrue(c0.bold && c0.underline && c0.wide)
+
+        val c1 = uiGrid.visibleLines[0][1]
+        assertEquals(TerminalColorSpec.Rgb(12, 34, 56), c1.bg)
+        assertTrue(c1.wideSpacer)
+    }
+}
