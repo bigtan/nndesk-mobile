@@ -1,14 +1,9 @@
 // @author kongweiguang
 package com.nndesk.mobile.bridge
 
-import android.content.Context
-import android.os.Build
-import android.view.WindowManager
 import com.nndesk.mobile.core.MobileAccountSnapshot
 import com.nndesk.mobile.core.MobileAuthKind
 import com.nndesk.mobile.core.MobileColorKind
-import com.nndesk.mobile.core.MobileConnectRequest
-import com.nndesk.mobile.core.MobileCoreRuntime
 import com.nndesk.mobile.core.MobileCursorSnapshot
 import com.nndesk.mobile.core.MobileDeviceItem
 import com.nndesk.mobile.core.MobileDeviceOs
@@ -19,13 +14,16 @@ import com.nndesk.mobile.core.MobileException
 import com.nndesk.mobile.core.MobileFsEntry
 import com.nndesk.mobile.core.MobileFsEntryKind
 import com.nndesk.mobile.core.MobileInteractionMode
+import com.nndesk.mobile.core.MobileLocalPortCheck
 import com.nndesk.mobile.core.MobileMouseButton
 import com.nndesk.mobile.core.MobileParsedAssistInput
+import com.nndesk.mobile.core.MobilePortForwardTunnel
+import com.nndesk.mobile.core.MobilePortTunnelState
 import com.nndesk.mobile.core.MobilePowerAction
 import com.nndesk.mobile.core.MobileQualityPreset
 import com.nndesk.mobile.core.MobileRecentPeer
 import com.nndesk.mobile.core.MobileRelayMode
-import com.nndesk.mobile.core.MobileSessionListener
+import com.nndesk.mobile.core.MobileRemoteAppItem
 import com.nndesk.mobile.core.MobileSessionPhase
 import com.nndesk.mobile.core.MobileSessionSnapshot
 import com.nndesk.mobile.core.MobileSettings
@@ -38,7 +36,6 @@ import com.nndesk.mobile.core.MobileTransferItem
 import com.nndesk.mobile.core.MobileTransferState
 import com.nndesk.mobile.core.MobileTransportPath
 import com.nndesk.mobile.theme.NnDeskThemeMode
-import kotlin.math.roundToInt
 
 /**
  * Rust UniFFI `com.nndesk.mobile.core` 与 Android UI `bridge` 模型之间的纯函数映射器。
@@ -411,58 +408,51 @@ internal object RustCoreMappers {
             errorMessage = errorMessage,
         )
 
-    /**
-     * 读取手机物理屏幕支持的最高刷新率并夹紧至 `30..120Hz` 安全档位。
-     */
-    @Suppress("DEPRECATION")
-    fun queryScreenMaxRefreshRate(context: Context): Int =
-        runCatching {
-            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-            val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                context.display ?: wm?.defaultDisplay
-            } else {
-                wm?.defaultDisplay
-            }
-            val hz = display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: display?.refreshRate ?: 60f
-            hz.roundToInt().coerceIn(30, 120)
-        }.getOrDefault(60)
-
-    /**
-     * 建立短生命周期控制连接并执行一次性电源指令（锁屏/重启/关机）。
-     */
-    suspend fun executeOneShotPower(
-        runtime: MobileCoreRuntime,
-        device: DeviceCardUi,
-        command: RemotePowerCommand,
-    ) {
-        val req = MobileConnectRequest(
-            ticketOrEndpoint = device.endpointId,
-            deviceId = device.deviceId,
-            directAddrs = listOfNotNull(device.lanAddress),
-            relayUrl = null,
-            authKind = resolveAuthKind(""),
-            credential = "",
-            initialInteractionMode = SessionInteractionMode.VIEW_ONLY.toCoreMode(),
-            qualityPreset = MobileQualityPreset.SMOOTH,
-            targetFps = 30,
-            audioEnabled = false,
-            maxScreenFps = 60,
+    fun MobileRemoteAppItem.toUiApp(): RemoteAppItemUi =
+        RemoteAppItemUi(
+            name = name,
+            executablePath = executablePath,
+            iconKey = iconKey,
+            args = args,
+            isCustom = false,
         )
-        val oneShot = runtime.connectSession(req, NoOpSessionListener)
-        try {
-            oneShot.sendPowerAction(command.toCorePower())
-        } finally {
-            runCatching { oneShot.disconnect("power_command_done") }
-            runCatching { oneShot.close() }
-        }
-    }
 
-    private object NoOpSessionListener : MobileSessionListener {
-        override fun onSessionSnapshotChanged(snapshot: MobileSessionSnapshot) = Unit
-        override fun onVideoSizeChanged(displayId: Int, width: Int, height: Int) = Unit
-        override fun onCursorUpdated(cursor: MobileCursorSnapshot) = Unit
-        override fun onRemoteClipboardText(text: String) = Unit
-        override fun onSystemControlAck(action: String, accepted: Boolean, detail: String?) = Unit
-        override fun onSessionError(message: String) = Unit
-    }
+    fun RemoteAppItemUi.toCoreApp(): MobileRemoteAppItem =
+        MobileRemoteAppItem(
+            name = name,
+            executablePath = executablePath,
+            iconKey = iconKey,
+            args = args,
+        )
+
+    fun MobileLocalPortCheck.toUiCheck(): LocalPortCheckUi =
+        LocalPortCheckUi(
+            requestedPort = requestedPort,
+            available = available,
+            suggestedPort = suggestedPort,
+            reason = reason,
+        )
+
+    fun MobilePortForwardTunnel.toUiTunnel(): PortForwardTunnelUi =
+        PortForwardTunnelUi(
+            ruleId = ruleId,
+            name = name,
+            bindHost = bindHost,
+            localPort = localPort,
+            remoteHost = remoteHost,
+            remotePort = remotePort,
+            enabled = enabled,
+            state = when (state) {
+                MobilePortTunnelState.STARTING -> PortTunnelStateUi.STARTING
+                MobilePortTunnelState.LISTENING -> PortTunnelStateUi.LISTENING
+                MobilePortTunnelState.STOPPED -> PortTunnelStateUi.STOPPED
+                MobilePortTunnelState.ERROR -> PortTunnelStateUi.ERROR
+            },
+            activeConnections = activeConnections,
+            totalConnections = totalConnections,
+            bytesTx = bytesTx,
+            bytesRx = bytesRx,
+            localUrlHint = localUrlHint,
+            lastError = lastError,
+        )
 }

@@ -316,6 +316,74 @@ class FakeConsoleBridge(
     ): FileTransferController =
         FakeFileTransferController(peerName = peerName, endpointId = endpointOrTicket)
 
+    override fun openPortForward(
+        endpointOrTicket: String,
+        peerName: String,
+        pinOrPassword: String,
+    ): PortForwardController =
+        FakePortForwardController(peerName = peerName, endpointId = endpointOrTicket)
+
+    override fun refreshRemoteApps(device: DeviceCardUi) {
+        val epKey = device.endpointId.trim().lowercase()
+        _state.update { cur ->
+            val existing = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
+            val sampleApps = if (device.reachability == DeviceReachability.ONLINE) {
+                listOf(
+                    RemoteAppItemUi("Microsoft Edge", "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "browser"),
+                    RemoteAppItemUi("Windows 终端", "C:\\Users\\kong\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe", "terminal"),
+                    RemoteAppItemUi("Visual Studio Code", "C:\\Users\\kong\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe", "code"),
+                    RemoteAppItemUi("文件资源管理器", "C:\\Windows\\explorer.exe", "explorer"),
+                )
+            } else {
+                existing.remoteApps
+            }
+            val nextSection = existing.copy(
+                loading = false,
+                hasLoadedOnce = device.reachability == DeviceReachability.ONLINE || existing.hasLoadedOnce,
+                remoteApps = sampleApps,
+                errorMessage = if (device.reachability == DeviceReachability.ONLINE) null else "电脑当前离线，连接后可同步已安装应用",
+            )
+            cur.copy(deviceApps = cur.deviceApps + (epKey to nextSection))
+        }
+    }
+
+    override fun addCustomRemoteApp(
+        endpointId: String,
+        name: String,
+        executablePath: String,
+        args: List<String>,
+    ) {
+        val cleanName = name.trim()
+        val cleanPath = executablePath.trim()
+        if (cleanName.isEmpty() || cleanPath.isEmpty()) return
+        val epKey = endpointId.trim().lowercase()
+        _state.update { cur ->
+            val prev = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
+            val item = RemoteAppItemUi(
+                name = cleanName,
+                executablePath = cleanPath,
+                args = args.map(String::trim).filter(String::isNotEmpty),
+                isCustom = true,
+            )
+            val custom = listOf(item) + prev.customApps.filterNot { it.stableKey == item.stableKey }
+            cur.copy(
+                deviceApps = cur.deviceApps + (epKey to prev.copy(customApps = custom)),
+                bannerMessage = "已添加快速启动应用「$cleanName」",
+                bannerIsError = false,
+            )
+        }
+    }
+
+    override fun removeCustomRemoteApp(endpointId: String, executablePath: String) {
+        val epKey = endpointId.trim().lowercase()
+        val key = executablePath.trim().lowercase()
+        _state.update { cur ->
+            val prev = cur.deviceApps[epKey] ?: return@update cur
+            val nextCustom = prev.customApps.filterNot { it.stableKey == key }
+            cur.copy(deviceApps = cur.deviceApps + (epKey to prev.copy(customApps = nextCustom)))
+        }
+    }
+
     override fun disconnectAllSessions(reason: String) {
         activeSession?.disconnect()
         activeSession = null

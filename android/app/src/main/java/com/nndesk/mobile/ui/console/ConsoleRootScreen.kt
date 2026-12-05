@@ -1,14 +1,18 @@
 // @author kongweiguang
 package com.nndesk.mobile.ui.console
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,8 +62,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nndesk.mobile.bridge.ConnectSessionParams
 import com.nndesk.mobile.bridge.ConsoleBridge
-import com.nndesk.mobile.bridge.DeviceCardUi
-import com.nndesk.mobile.bridge.SessionInteractionMode
+import com.nndesk.mobile.bridge.DeviceAppsSectionUi
 import com.nndesk.mobile.theme.NnDeskTheme
 import com.nndesk.mobile.ui.components.NnDeskBrandMark
 import com.nndesk.mobile.ui.components.StableTopBanner
@@ -77,7 +81,9 @@ enum class ConsoleTab(
 }
 
 /**
- * 竖屏底部三栏主控台根视图：承载极简顶栏、活跃会话返回横幅、三栏正文与省电组播锁生命周期联动。
+ * 竖屏底部三栏主控台与独立 UU 式设备详情页编排宿主：
+ * 1. 设备列表点击任意电脑平滑切入全屏 [DeviceDetailScreen]，保留 `rememberSaveable` 使从文件传输/终端/端口映射返回后原地停留在该设备详情页；
+ * 2. 在「设备列表页」与「远程协助页」前台可见时按需启用 mDNS 局域网扫描，切入详情页或退后台立即释放组播锁。
  */
 @Composable
 fun ConsoleRootScreen(
@@ -86,20 +92,42 @@ fun ConsoleRootScreen(
     onReturnActiveSession: () -> Unit,
     onNavigateToTerminal: (endpointOrTicket: String, peerName: String) -> Unit,
     onNavigateToFileTransfer: (endpointOrTicket: String, peerName: String) -> Unit,
+    onNavigateToPortForward: (endpointOrTicket: String, peerName: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val state by bridge.state.collectAsStateWithLifecycle()
     val colors = NnDeskTheme.colors
     val spacing = NnDeskTheme.spacing
+    val durationMs = NnDeskTheme.motion.transitionDurationMs
+
     var currentTab by rememberSaveable { mutableStateOf(ConsoleTab.DEVICES) }
+    var selectedDetailDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
     var assistTargetDraft by rememberSaveable { mutableStateOf("") }
     var assistPinDraft by rememberSaveable { mutableStateOf("") }
     var assistHintNameDraft by rememberSaveable { mutableStateOf<String?>(null) }
 
+    val detailDevice = selectedDetailDeviceId?.let { targetId ->
+        state.devices.find { it.deviceId == targetId }
+            ?: state.lanPeers.find { it.deviceId == targetId || it.endpointId == targetId }
+    }
+
+    LaunchedEffect(selectedDetailDeviceId, detailDevice) {
+        if (selectedDetailDeviceId != null && detailDevice == null) {
+            selectedDetailDeviceId = null
+        }
+    }
+
+    val showingDetail = currentTab == ConsoleTab.DEVICES && detailDevice != null
+    BackHandler(enabled = showingDetail) {
+        selectedDetailDeviceId = null
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, currentTab) {
+    DisposableEffect(lifecycleOwner, currentTab, showingDetail) {
         val updateVisibility = { resumed: Boolean ->
-            bridge.setAssistTabVisible(resumed && currentTab == ConsoleTab.ASSIST)
+            val needLanScan = resumed && !showingDetail &&
+                (currentTab == ConsoleTab.ASSIST || currentTab == ConsoleTab.DEVICES)
+            bridge.setAssistTabVisible(needLanScan)
         }
         updateVisibility(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         val observer = LifecycleEventObserver { _, event ->
@@ -116,103 +144,142 @@ fun ConsoleRootScreen(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.surfaceSubtle),
-    ) {
-        ConsoleTopBar(
-            currentTab = currentTab,
-            refreshing = state.refreshingDevices,
-            onQuickAssistClick = { currentTab = ConsoleTab.ASSIST },
-            onRefreshClick = bridge::refreshDevices,
-        )
-
-        if (!state.activeSessionPeerName.isNullOrBlank()) {
-            ActiveSessionReturnStrip(
-                peerName = state.activeSessionPeerName.orEmpty(),
-                onReturnSession = onReturnActiveSession,
-                onDisconnect = { bridge.disconnectAllSessions("console_banner_disconnect") },
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            Box(
-                modifier = Modifier
-                    .widthIn(max = spacing.consoleMaxWidth)
-                    .fillMaxSize(),
-            ) {
-                when (currentTab) {
-                    ConsoleTab.DEVICES -> DevicesTabScreen(
-                        state = state,
-                        bridge = bridge,
-                        onSwitchToAccount = { currentTab = ConsoleTab.PROFILE },
-                        onSwitchToAssist = { currentTab = ConsoleTab.ASSIST },
-                        onEnterDesktop = { device: DeviceCardUi, mode: SessionInteractionMode? ->
-                            onNavigateToSession(
-                                ConnectSessionParams(
-                                    targetTicketOrEndpoint = device.endpointId,
-                                    deviceId = device.deviceId,
-                                    displayNameHint = device.name,
-                                    initialMode = mode,
-                                ),
-                            )
-                        },
-                        onReturnActiveSession = onReturnActiveSession,
-                        onOpenTerminal = { device ->
-                            onNavigateToTerminal(device.endpointId, device.name)
-                        },
-                        onOpenFileTransfer = { device ->
-                            onNavigateToFileTransfer(device.endpointId, device.name)
-                        },
+    Box(modifier = modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = detailDevice?.takeIf { currentTab == ConsoleTab.DEVICES },
+            transitionSpec = {
+                fadeIn(tween(durationMs)) togetherWith fadeOut(tween(durationMs))
+            },
+            contentKey = { it?.deviceId ?: "console-tabs" },
+            label = "console-detail-switch",
+            modifier = Modifier.fillMaxSize(),
+        ) { activeDetail ->
+            if (activeDetail != null) {
+                val appsKey = activeDetail.endpointId.trim().lowercase()
+                val appsSection = state.deviceApps[appsKey] ?: DeviceAppsSectionUi()
+                DeviceDetailScreen(
+                    device = activeDetail,
+                    appsSection = appsSection,
+                    activeSessionPeerName = state.activeSessionPeerName,
+                    bridge = bridge,
+                    onBack = { selectedDetailDeviceId = null },
+                    onEnterDesktop = { mode, launchApp ->
+                        onNavigateToSession(
+                            ConnectSessionParams(
+                                targetTicketOrEndpoint = activeDetail.endpointId,
+                                deviceId = activeDetail.deviceId,
+                                displayNameHint = activeDetail.name,
+                                initialMode = mode,
+                                initialLaunchApp = launchApp,
+                            ),
+                        )
+                    },
+                    onReturnActiveSession = onReturnActiveSession,
+                    onOpenFileTransfer = {
+                        onNavigateToFileTransfer(activeDetail.endpointId, activeDetail.name)
+                    },
+                    onOpenTerminal = {
+                        onNavigateToTerminal(activeDetail.endpointId, activeDetail.name)
+                    },
+                    onOpenPortForward = {
+                        onNavigateToPortForward(activeDetail.endpointId, activeDetail.name)
+                    },
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.surfaceSubtle),
+                ) {
+                    ConsoleTopBar(
+                        currentTab = currentTab,
+                        refreshing = state.refreshingDevices,
+                        onQuickAssistClick = { currentTab = ConsoleTab.ASSIST },
+                        onRefreshClick = bridge::refreshDevices,
                     )
 
-                    ConsoleTab.ASSIST -> RemoteAssistTabScreen(
-                        state = state,
-                        bridge = bridge,
-                        targetText = assistTargetDraft,
-                        onTargetTextChange = { assistTargetDraft = it },
-                        pinText = assistPinDraft,
-                        onPinTextChange = { assistPinDraft = it },
-                        parsedHintName = assistHintNameDraft,
-                        onParsedHintNameChange = { assistHintNameDraft = it },
-                        onConnectTarget = { target, pin, hintName ->
-                            onNavigateToSession(
-                                ConnectSessionParams(
-                                    targetTicketOrEndpoint = target,
-                                    pinOrPassword = pin,
-                                    displayNameHint = hintName,
-                                ),
-                            )
-                        },
-                    )
+                    if (!state.activeSessionPeerName.isNullOrBlank()) {
+                        ActiveSessionReturnStrip(
+                            peerName = state.activeSessionPeerName.orEmpty(),
+                            onReturnSession = onReturnActiveSession,
+                            onDisconnect = { bridge.disconnectAllSessions("console_banner_disconnect") },
+                        )
+                    }
 
-                    ConsoleTab.PROFILE -> ProfileSettingsTabScreen(
-                        state = state,
-                        bridge = bridge,
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .widthIn(max = spacing.consoleMaxWidth)
+                                .fillMaxSize(),
+                        ) {
+                            when (currentTab) {
+                                ConsoleTab.DEVICES -> DevicesTabScreen(
+                                    state = state,
+                                    onSwitchToAccount = { currentTab = ConsoleTab.PROFILE },
+                                    onSwitchToAssist = { currentTab = ConsoleTab.ASSIST },
+                                    onSelectDevice = { device ->
+                                        selectedDetailDeviceId = device.deviceId
+                                    },
+                                    onConnectLanPeer = { peer ->
+                                        selectedDetailDeviceId = peer.deviceId
+                                    },
+                                )
+
+                                ConsoleTab.ASSIST -> RemoteAssistTabScreen(
+                                    state = state,
+                                    bridge = bridge,
+                                    targetText = assistTargetDraft,
+                                    onTargetTextChange = { assistTargetDraft = it },
+                                    pinText = assistPinDraft,
+                                    onPinTextChange = { assistPinDraft = it },
+                                    parsedHintName = assistHintNameDraft,
+                                    onParsedHintNameChange = { assistHintNameDraft = it },
+                                    onConnectTarget = { target, pin, hintName ->
+                                        onNavigateToSession(
+                                            ConnectSessionParams(
+                                                targetTicketOrEndpoint = target,
+                                                pinOrPassword = pin,
+                                                displayNameHint = hintName,
+                                            ),
+                                        )
+                                    },
+                                )
+
+                                ConsoleTab.PROFILE -> ProfileSettingsTabScreen(
+                                    state = state,
+                                    bridge = bridge,
+                                )
+                            }
+                        }
+                    }
+
+                    ConsoleBottomNavigationBar(
+                        selectedTab = currentTab,
+                        onSelectTab = { nextTab ->
+                            currentTab = nextTab
+                            if (nextTab != ConsoleTab.DEVICES) {
+                                selectedDetailDeviceId = null
+                            }
+                        },
                     )
                 }
             }
-
-            StableTopBanner(
-                message = state.bannerMessage,
-                isError = state.bannerIsError,
-                onDismiss = bridge::dismissBanner,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .widthIn(max = spacing.consoleMaxWidth)
-                    .padding(bottom = 8.dp),
-            )
         }
 
-        ConsoleBottomNavigationBar(
-            selectedTab = currentTab,
-            onSelectTab = { currentTab = it },
+        StableTopBanner(
+            message = state.bannerMessage,
+            isError = state.bannerIsError,
+            onDismiss = bridge::dismissBanner,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .widthIn(max = spacing.consoleMaxWidth)
+                .padding(bottom = if (showingDetail) 12.dp else 72.dp),
         )
     }
 }
@@ -319,53 +386,7 @@ private fun ConsoleTopBar(
 }
 
 /**
- * 存在后台保持远控会话时紧贴顶栏下方的返回/断开横幅。
- */
-@Composable
-private fun ActiveSessionReturnStrip(
-    peerName: String,
-    onReturnSession: () -> Unit,
-    onDisconnect: () -> Unit,
-) {
-    val colors = NnDeskTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.accentSoft)
-            .clickable(onClick = onReturnSession)
-            .padding(start = 16.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = "正在远控 $peerName · 点击返回画面",
-            style = NnDeskTheme.typography.smMedium,
-            color = colors.accent,
-            modifier = Modifier
-                .weight(1f)
-                .padding(vertical = 10.dp),
-        )
-        Box(
-            modifier = Modifier
-                .defaultMinSize(
-                    minWidth = NnDeskTheme.spacing.minTouchTarget,
-                    minHeight = NnDeskTheme.spacing.minTouchTarget,
-                )
-                .clickable(role = Role.Button, onClick = onDisconnect),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "断开",
-                style = NnDeskTheme.typography.smMedium,
-                color = colors.danger,
-            )
-        }
-    }
-    HorizontalDivider(thickness = 1.dp, color = colors.border)
-}
-
-/**
- * 底部 `64dp` 三栏导航栏，选中态采用 `selected` 胶囊填充与字重对比，不堆砌花哨徽章。
+ * 底部 `64dp` 三栏导航栏，选中态采用 `selected` 胶囊填充与字重对比。
  */
 @Composable
 private fun ConsoleBottomNavigationBar(

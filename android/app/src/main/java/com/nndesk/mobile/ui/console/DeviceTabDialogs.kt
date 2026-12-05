@@ -5,16 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -26,62 +21,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.nndesk.mobile.bridge.DeviceCardUi
-import com.nndesk.mobile.bridge.RemotePowerCommand
 import com.nndesk.mobile.theme.NnDeskTheme
-import com.nndesk.mobile.ui.components.OutlineActionButton
-import com.nndesk.mobile.ui.components.PrimaryActionButton
-
-/**
- * 设备页空状态双入口清爽引导卡片。
- */
-@Composable
-internal fun EmptyDevicesGuide(
-    onLoginServer: () -> Unit,
-    onEnterAssistCode: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = NnDeskTheme.colors
-    Box(
-        modifier = modifier.padding(horizontal = 20.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(NnDeskTheme.shapes.card)
-                .background(colors.surface)
-                .border(1.dp, colors.border, NnDeskTheme.shapes.card)
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "还没有绑定的受控电脑",
-                style = NnDeskTheme.typography.title,
-                color = colors.foreground,
-            )
-            Text(
-                text = "登录自建服务器可自动同步并免验证码直连你的电脑，或直接输入对方的远程协助口令发起连接。",
-                style = NnDeskTheme.typography.body,
-                color = colors.muted,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            PrimaryActionButton(
-                text = "登录自建服同步我的电脑",
-                onClick = onLoginServer,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlineActionButton(
-                text = "输入协助口令远控他人",
-                onClick = onEnterAssistCode,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
 
 /**
  * 离线设备点击受限操作时显示的非破坏提示行。
@@ -174,66 +116,6 @@ internal fun WolConfigurationDialog(
             }
         },
     )
-}
-
-/**
- * 在线电脑电源管理动作单。
- */
-@Composable
-internal fun PowerActionPickerDialog(
-    device: DeviceCardUi,
-    onSelectCommand: (RemotePowerCommand) -> Unit,
-    onEditWol: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = NnDeskTheme.colors
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        shape = NnDeskTheme.shapes.card,
-        title = {
-            Text("电源与唤醒 · ${device.name}", style = NnDeskTheme.typography.heading, color = colors.foreground)
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                PowerMenuRow("锁定远端电脑屏幕", colors.foreground) {
-                    onSelectCommand(RemotePowerCommand.LOCK_SCREEN)
-                }
-                PowerMenuRow("配置远程开机 MAC 地址", colors.foreground, onClick = onEditWol)
-                HorizontalDivider(thickness = 1.dp, color = colors.border)
-                PowerMenuRow("重启远端电脑…", colors.warning) {
-                    onSelectCommand(RemotePowerCommand.RESTART)
-                }
-                PowerMenuRow("关闭远端电脑…", colors.danger) {
-                    onSelectCommand(RemotePowerCommand.SHUTDOWN)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("关闭", style = NnDeskTheme.typography.bodyMedium, color = colors.muted)
-            }
-        },
-    )
-}
-
-@Composable
-private fun PowerMenuRow(
-    label: String,
-    textColor: Color,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = NnDeskTheme.spacing.minTouchTarget)
-            .clip(NnDeskTheme.shapes.ctrl)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Text(text = label, style = NnDeskTheme.typography.bodyMedium, color = textColor)
-    }
 }
 
 /**

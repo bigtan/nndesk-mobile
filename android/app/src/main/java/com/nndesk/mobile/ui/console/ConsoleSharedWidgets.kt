@@ -1,7 +1,6 @@
 // @author kongweiguang
 package com.nndesk.mobile.ui.console
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,18 +10,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -31,8 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,91 +37,52 @@ import com.nndesk.mobile.bridge.RecentPeerUi
 import com.nndesk.mobile.theme.NnDeskTheme
 import com.nndesk.mobile.ui.components.AccentTagPill
 import com.nndesk.mobile.ui.components.DeviceOsBadge
-import com.nndesk.mobile.ui.components.FrostedHeroButton
 import com.nndesk.mobile.ui.components.OutlineActionButton
 
 /**
- * `148dp` 同心圆角（`10dp`）Hero 桌面预览区：在线呈现多层同心蓝晕与毛玻璃主按钮，离线呈现安静唤醒引导。
+ * 存在后台保持远控会话时紧贴顶栏下方的返回/断开横幅（在三栏主控台与独立设备详情页共享复用）。
  */
 @Composable
-internal fun HeroDesktopPreviewBox(
-    device: DeviceCardUi,
-    isOnline: Boolean,
-    onEnterDesktop: () -> Unit,
-    onReturnActiveSession: () -> Unit,
-    onWakeDevice: () -> Unit,
-    onConfigureWol: () -> Unit,
-    modifier: Modifier = Modifier,
+internal fun ActiveSessionReturnStrip(
+    peerName: String,
+    onReturnSession: () -> Unit,
+    onDisconnect: () -> Unit,
 ) {
     val colors = NnDeskTheme.colors
-    val shapes = NnDeskTheme.shapes
-    val bgColor = if (isOnline) colors.heroCanvasBg else colors.heroCanvasOfflineBg
-
-    Box(
-        modifier = modifier
+    Row(
+        modifier = Modifier
             .fillMaxWidth()
-            .height(NnDeskTheme.spacing.heroPreviewHeight)
-            .clip(shapes.panel)
-            .background(bgColor)
-            .border(1.dp, colors.heroOrbBorder, shapes.panel),
-        contentAlignment = Alignment.Center,
+            .background(colors.accentSoft)
+            .clickable(role = Role.Button, onClick = onReturnSession)
+            .padding(start = 16.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        if (isOnline) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width * 0.5f, size.height * 0.5f)
-                val baseR = size.minDimension * 0.46f
-                drawCircle(color = colors.heroOrbOuter, radius = baseR * 1.55f, center = center)
-                drawCircle(color = colors.heroOrbFill, radius = baseR * 1.08f, center = center)
-                drawCircle(color = colors.heroOrbInner, radius = baseR * 0.66f, center = center)
-                drawCircle(
-                    color = colors.heroOrbBorder,
-                    radius = baseR * 1.08f,
-                    center = center,
-                    style = Stroke(width = 1.dp.toPx()),
+        Text(
+            text = "正在远控 $peerName · 点击返回画面",
+            style = NnDeskTheme.typography.smMedium,
+            color = colors.accent,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 10.dp),
+        )
+        Box(
+            modifier = Modifier
+                .defaultMinSize(
+                    minWidth = NnDeskTheme.spacing.minTouchTarget,
+                    minHeight = NnDeskTheme.spacing.minTouchTarget,
                 )
-            }
-            if (device.activeSessionOpen) {
-                FrostedHeroButton(
-                    text = "返回远控画面",
-                    solidAccent = true,
-                    onClick = onReturnActiveSession,
-                )
-            } else {
-                FrostedHeroButton(text = "进入桌面 →", onClick = onEnterDesktop)
-            }
-        } else if (device.canWakeOnLan) {
-            FrostedHeroButton(
-                text = "远程开机 (WoL)",
-                leadingIcon = Icons.Rounded.PowerSettingsNew,
-                onClick = onWakeDevice,
+                .clickable(role = Role.Button, onClick = onDisconnect),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "断开",
+                style = NnDeskTheme.typography.smMedium,
+                color = colors.danger,
             )
-        } else {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = "电脑当前不在线",
-                    style = NnDeskTheme.typography.smMedium,
-                    color = colors.hudForeground.copy(alpha = 0.78f),
-                )
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = NnDeskTheme.spacing.minTouchTarget)
-                        .clip(shapes.pill)
-                        .clickable(role = Role.Button, onClick = onConfigureWol)
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "配置远程开机 MAC →",
-                        style = NnDeskTheme.typography.xs,
-                        color = colors.hudForeground.copy(alpha = 0.62f),
-                    )
-                }
-            }
         }
     }
+    HorizontalDivider(thickness = 1.dp, color = colors.border)
 }
 
 /**

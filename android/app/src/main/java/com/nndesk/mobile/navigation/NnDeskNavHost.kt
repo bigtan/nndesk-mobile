@@ -31,12 +31,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.nndesk.mobile.bridge.ConsoleBridge
 import com.nndesk.mobile.bridge.FileTransferController
+import com.nndesk.mobile.bridge.PortForwardController
 import com.nndesk.mobile.bridge.RemoteSessionController
 import com.nndesk.mobile.bridge.TerminalController
 import com.nndesk.mobile.theme.NnDeskTheme
 import com.nndesk.mobile.ui.console.ConsoleRootScreen
 import com.nndesk.mobile.ui.session.RemoteSessionScreen
 import com.nndesk.mobile.ui.tools.FileTransferScreen
+import com.nndesk.mobile.ui.tools.PortForwardScreen
 import com.nndesk.mobile.ui.tools.RemoteTerminalScreen
 
 /**
@@ -46,13 +48,14 @@ private enum class InSessionOverlayKind {
     NONE,
     FILE_TRANSFER,
     TERMINAL,
+    PORT_FORWARD,
 }
 
 /**
  * 应用全局导航宿主：
- * 1. 串联三栏主控台、横屏沉浸式远控会话窗、独立远程终端与独立文件传输页；
- * 2. 在远控会话内按需叠加 `FileTransferScreen(inSessionDrawer = true)` 或 `RemoteTerminalScreen(inSessionOverlay = true)`，实现 `ui/session` 与 `ui/tools` 零耦合；
- * 3. 自动管理屏幕横竖方向切换、系统状态栏/导航栏沉浸隐藏与 `FLAG_KEEP_SCREEN_ON` 屏幕常亮。
+ * 1. 串联三栏主控台（含独立 UU 设备详情页）、横屏沉浸式远控会话窗、独立远程终端、独立文件传输与独立端口映射页；
+ * 2. 在远控会话内按需叠加 `FileTransferScreen`、`PortForwardScreen`（右侧 `380.dp` 抽屉）或 `RemoteTerminalScreen`，并向会话同步 `externalOverlayOpen` 消除背景 HUD 重影；
+ * 3. 自动管理屏幕横竖方向切换、系统状态栏/导航栏沉浸隐藏与恢复对比度。
  */
 @Composable
 fun NnDeskNavHost(
@@ -66,6 +69,7 @@ fun NnDeskNavHost(
     var currentSessionController by remember { mutableStateOf<RemoteSessionController?>(null) }
     var standaloneTerminalController by remember { mutableStateOf<TerminalController?>(null) }
     var standaloneTransferController by remember { mutableStateOf<FileTransferController?>(null) }
+    var standalonePortForwardController by remember { mutableStateOf<PortForwardController?>(null) }
 
     LaunchedEffect(returnToSessionTrigger) {
         if (returnToSessionTrigger > 0) {
@@ -121,6 +125,13 @@ fun NnDeskNavHost(
                     standaloneTransferController?.close()
                     standaloneTransferController = bridge.openFileTransfer(endpointOrTicket, peerName)
                     navController.navigate(NnDeskRoutes.STANDALONE_TRANSFER) {
+                        launchSingleTop = true
+                    }
+                },
+                onNavigateToPortForward = { endpointOrTicket, peerName ->
+                    standalonePortForwardController?.close()
+                    standalonePortForwardController = bridge.openPortForward(endpointOrTicket, peerName)
+                    navController.navigate(NnDeskRoutes.STANDALONE_PORT_FORWARD) {
                         launchSingleTop = true
                     }
                 },
@@ -203,11 +214,37 @@ fun NnDeskNavHost(
                 )
             }
         }
+
+        composable(NnDeskRoutes.STANDALONE_PORT_FORWARD) {
+            val controller = remember { standalonePortForwardController }
+            if (controller == null) {
+                LaunchedEffect(Unit) {
+                    navController.popBackStack(NnDeskRoutes.CONSOLE, inclusive = false)
+                }
+            } else {
+                DisposableEffect(controller) {
+                    onDispose {
+                        controller.close()
+                        if (standalonePortForwardController === controller) {
+                            standalonePortForwardController = null
+                        }
+                    }
+                }
+                PortForwardScreen(
+                    controller = controller,
+                    inSessionDrawer = false,
+                    onBack = {
+                        controller.close()
+                        navController.popBackStack(NnDeskRoutes.CONSOLE, inclusive = false)
+                    },
+                )
+            }
+        }
     }
 }
 
 /**
- * 远控会话路由宿主容器：管理沉浸式全屏横竖屏切换，并在会话画面上方按需弹出文件抽屉或终端层。
+ * 远控会话路由宿主容器：管理沉浸式全屏横竖屏切换，并在会话画面上方按需弹出文件抽屉、端口映射抽屉或终端层。
  */
 @Composable
 private fun SessionRouteHost(
@@ -219,30 +256,35 @@ private fun SessionRouteHost(
     val context = LocalContext.current
     val activity = context as? Activity
     val durationMs = NnDeskTheme.motion.transitionDurationMs
+    val isDarkTheme = NnDeskTheme.colors.isDark
 
     var overlayKind by remember { mutableStateOf(InSessionOverlayKind.NONE) }
     var overlayTransferController by remember { mutableStateOf<FileTransferController?>(null) }
     var overlayTerminalController by remember { mutableStateOf<TerminalController?>(null) }
+    var overlayPortForwardController by remember { mutableStateOf<PortForwardController?>(null) }
 
-    LaunchedEffect(activity, sessionState.landscapeLocked) {
+    LaunchedEffect(activity, sessionState.landscapeLocked, isDarkTheme) {
         activity?.let { act ->
             applyImmersiveSessionWindow(
                 activity = act,
                 inSession = true,
                 landscapeLocked = sessionState.landscapeLocked,
+                isDarkTheme = isDarkTheme,
             )
         }
     }
 
-    DisposableEffect(activity) {
+    DisposableEffect(activity, isDarkTheme) {
         onDispose {
             overlayTransferController?.close()
             overlayTerminalController?.close()
+            overlayPortForwardController?.close()
             activity?.let { act ->
                 applyImmersiveSessionWindow(
                     activity = act,
                     inSession = false,
                     landscapeLocked = false,
+                    isDarkTheme = isDarkTheme,
                 )
             }
         }
@@ -251,6 +293,7 @@ private fun SessionRouteHost(
     Box(modifier = Modifier.fillMaxSize()) {
         RemoteSessionScreen(
             controller = sessionController,
+            externalOverlayOpen = overlayKind != InSessionOverlayKind.NONE,
             onOpenFileTransfer = {
                 sessionController.releaseAllModifiers()
                 if (overlayTransferController == null) {
@@ -271,6 +314,16 @@ private fun SessionRouteHost(
                 }
                 overlayKind = InSessionOverlayKind.TERMINAL
             },
+            onOpenPortForward = {
+                sessionController.releaseAllModifiers()
+                if (overlayPortForwardController == null) {
+                    overlayPortForwardController = bridge.openPortForward(
+                        endpointOrTicket = sessionState.endpointId,
+                        peerName = sessionState.peerName,
+                    )
+                }
+                overlayKind = InSessionOverlayKind.PORT_FORWARD
+            },
             onExitSession = onExitToConsole,
         )
 
@@ -283,6 +336,21 @@ private fun SessionRouteHost(
             overlayTransferController?.let { transferCtrl ->
                 FileTransferScreen(
                     controller = transferCtrl,
+                    inSessionDrawer = true,
+                    onBack = { overlayKind = InSessionOverlayKind.NONE },
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = overlayKind == InSessionOverlayKind.PORT_FORWARD && overlayPortForwardController != null,
+            enter = slideInHorizontally(tween(durationMs)) { it } + fadeIn(tween(durationMs)),
+            exit = slideOutHorizontally(tween(durationMs)) { it } + fadeOut(tween(durationMs)),
+            modifier = Modifier.align(Alignment.CenterEnd),
+        ) {
+            overlayPortForwardController?.let { portCtrl ->
+                PortForwardScreen(
+                    controller = portCtrl,
                     inSessionDrawer = true,
                     onBack = { overlayKind = InSessionOverlayKind.NONE },
                 )
@@ -313,6 +381,7 @@ private fun applyImmersiveSessionWindow(
     activity: Activity,
     inSession: Boolean,
     landscapeLocked: Boolean,
+    isDarkTheme: Boolean,
 ) {
     val window = activity.window
     val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -330,5 +399,7 @@ private fun applyImmersiveSessionWindow(
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         controller.show(WindowInsetsCompat.Type.systemBars())
+        controller.isAppearanceLightStatusBars = !isDarkTheme
+        controller.isAppearanceLightNavigationBars = !isDarkTheme
     }
 }

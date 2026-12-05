@@ -3,23 +3,24 @@ package com.nndesk.mobile.bridge
 
 import android.content.Context
 import android.os.Build
-import com.nndesk.mobile.bridge.RustCoreMappers.executeOneShotPower
-import com.nndesk.mobile.bridge.RustCoreMappers.queryScreenMaxRefreshRate
+import android.util.Log
 import com.nndesk.mobile.bridge.RustCoreMappers.readableError
 import com.nndesk.mobile.bridge.RustCoreMappers.resolveAuthKind
 import com.nndesk.mobile.bridge.RustCoreMappers.toCoreMode
 import com.nndesk.mobile.bridge.RustCoreMappers.toCoreOs
 import com.nndesk.mobile.bridge.RustCoreMappers.toCoreSettings
 import com.nndesk.mobile.bridge.RustCoreMappers.toUiAccount
+import com.nndesk.mobile.bridge.RustCoreMappers.toUiApp
 import com.nndesk.mobile.bridge.RustCoreMappers.toUiCard
 import com.nndesk.mobile.bridge.RustCoreMappers.toUiParsed
 import com.nndesk.mobile.bridge.RustCoreMappers.toUiRecent
+import com.nndesk.mobile.bridge.RustSystemHelpers.executeOneShotPower
+import com.nndesk.mobile.bridge.RustSystemHelpers.queryScreenMaxRefreshRate
 import com.nndesk.mobile.core.MobileConnectRequest
 import com.nndesk.mobile.core.MobileCoreRuntime
 import com.nndesk.mobile.core.MobileMasterKeyProvider
 import com.nndesk.mobile.core.MobileQualityPreset
 import com.nndesk.mobile.core.MobileRuntimeConfig
-import com.nndesk.mobile.core.MobileToolTarget
 import com.nndesk.mobile.core.NnDeskNativeBridge
 import com.nndesk.mobile.service.ClipboardBridge
 import com.nndesk.mobile.service.KeystoreMasterKeyProvider
@@ -51,6 +52,7 @@ class RustMobileCoreBackend(
 
     private val _state: MutableStateFlow<ConsoleUiState>
     override val state: StateFlow<ConsoleUiState>
+    private val accountCoordinator: RustAccountCoordinator
 
     init {
         NnDeskNativeBridge.ensureInitialized(appContext)
@@ -71,6 +73,13 @@ class RustMobileCoreBackend(
         )
         _state = MutableStateFlow(ConsoleUiState(localEndpointId = runtime.localEndpointId()))
         state = _state.asStateFlow()
+        accountCoordinator = RustAccountCoordinator(
+            runtime = runtime,
+            scope = scope,
+            state = _state,
+            reloadSnapshot = ::reloadSnapshotFromCore,
+            emitBanner = ::emitBanner,
+        )
         reloadSnapshotFromCore(autoSelectFirstOnline = true)
     }
 
@@ -228,109 +237,24 @@ class RustMobileCoreBackend(
         }
     }
 
-    override fun probeServer(serverUrl: String) {
-        val clean = serverUrl.trim()
-        if (clean.isEmpty()) {
-            _state.update {
-                it.copy(account = it.account.copy(probeMessage = "请输入服务器地址", probeLatencyMs = null))
-            }
-            return
-        }
-        _state.update { it.copy(account = it.account.copy(probing = true, probeMessage = null)) }
-        scope.launch {
-            runCatching { runtime.probeServer(clean) }
-                .onSuccess { probe ->
-                    _state.update {
-                        it.copy(
-                            account = it.account.copy(
-                                serverUrl = clean,
-                                probing = false,
-                                probeLatencyMs = probe.latencyMs,
-                                probeRelayReady = probe.relayUrl != null,
-                                probeMessage = "连通正常 · ${probe.latencyMs} ms（${probe.relayStatus}）",
-                                errorMessage = null,
-                            ),
-                        )
-                    }
-                }
-                .onFailure { err ->
-                    _state.update {
-                        it.copy(
-                            account = it.account.copy(
-                                probing = false,
-                                probeLatencyMs = null,
-                                probeMessage = "探测失败：${readableError(err)}",
-                            ),
-                        )
-                    }
-                }
-        }
-    }
+    override fun probeServer(serverUrl: String) =
+        accountCoordinator.probeServer(serverUrl)
 
-    override fun loginAccount(serverUrl: String, username: String, password: String) {
-        _state.update { it.copy(account = it.account.copy(authenticating = true, errorMessage = null)) }
-        scope.launch {
-            runCatching { runtime.loginAccount(serverUrl.trim(), username.trim(), password) }
-                .onSuccess { snap ->
-                    _state.update { it.copy(account = snap.toUiAccount(it.account)) }
-                    reloadSnapshotFromCore(autoSelectFirstOnline = true)
-                    emitBanner("登录成功，已同步 ${snap.syncedHostCount} 台受控电脑", isError = false)
-                }
-                .onFailure { err ->
-                    _state.update {
-                        it.copy(account = it.account.copy(authenticating = false, errorMessage = readableError(err)))
-                    }
-                }
-        }
-    }
+    override fun loginAccount(serverUrl: String, username: String, password: String) =
+        accountCoordinator.loginAccount(serverUrl, username, password)
 
     override fun registerAccount(
         serverUrl: String,
         username: String,
         password: String,
         inviteCode: String?,
-    ) {
-        _state.update { it.copy(account = it.account.copy(authenticating = true, errorMessage = null)) }
-        scope.launch {
-            runCatching {
-                runtime.registerAccount(serverUrl.trim(), username.trim(), password, inviteCode)
-            }.onSuccess { snap ->
-                _state.update { it.copy(account = snap.toUiAccount(it.account)) }
-                reloadSnapshotFromCore(autoSelectFirstOnline = true)
-                emitBanner("注册并登录成功", isError = false)
-            }.onFailure { err ->
-                _state.update {
-                    it.copy(account = it.account.copy(authenticating = false, errorMessage = readableError(err)))
-                }
-            }
-        }
-    }
+    ) = accountCoordinator.registerAccount(serverUrl, username, password, inviteCode)
 
-    override fun syncAccountDevices() {
-        _state.update { it.copy(account = it.account.copy(syncing = true, errorMessage = null)) }
-        scope.launch {
-            runCatching { runtime.syncAccountDevices() }
-                .onSuccess {
-                    reloadSnapshotFromCore(autoSelectFirstOnline = false)
-                    emitBanner("已同步最新电脑列表", isError = false)
-                }
-                .onFailure { err ->
-                    _state.update { it.copy(account = it.account.copy(syncing = false)) }
-                    emitBanner(readableError(err), isError = true)
-                }
-        }
-    }
+    override fun syncAccountDevices() =
+        accountCoordinator.syncAccountDevices()
 
-    override fun logoutAccount() {
-        scope.launch {
-            runCatching { runtime.logoutAccount() }
-                .onSuccess {
-                    reloadSnapshotFromCore(autoSelectFirstOnline = true)
-                    emitBanner("已退出登录并从服务端解绑本机免密信任", isError = false)
-                }
-                .onFailure { emitBanner(readableError(it), isError = true) }
-        }
-    }
+    override fun logoutAccount() =
+        accountCoordinator.logoutAccount()
 
     override fun exportDiagnosticLogs(): String = runtime.exportDiagnosticLogs()
 
@@ -344,6 +268,8 @@ class RustMobileCoreBackend(
             existing != null &&
             existing.state.value.endpointId.equals(params.targetTicketOrEndpoint, ignoreCase = true)
         ) {
+            params.initialMode?.let { existing.setInteractionMode(it) }
+            params.initialLaunchApp?.let { existing.launchRemoteApp(it) }
             return existing
         }
         existing?.disconnect()
@@ -377,6 +303,7 @@ class RustMobileCoreBackend(
             initialDisplayName = peerLabel,
             initialDeviceId = req.deviceId,
             defaultLandscape = preferences.defaultLandscape,
+            initialLaunchApp = params.initialLaunchApp,
             clipboardBridge = clipboardBridge,
             onForegroundStateChanged = onSessionActiveChanged,
             onSessionClosed = { closedCtrl ->
@@ -400,7 +327,7 @@ class RustMobileCoreBackend(
     ): TerminalController =
         RustTerminalControllerAdapter(
             runtime = runtime,
-            target = buildToolTarget(endpointOrTicket, pinOrPassword),
+            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, _state.value.devices),
             peerName = peerName,
             clipboardBridge = clipboardBridge,
         )
@@ -412,10 +339,78 @@ class RustMobileCoreBackend(
     ): FileTransferController =
         RustFileTransferControllerAdapter(
             runtime = runtime,
-            target = buildToolTarget(endpointOrTicket, pinOrPassword),
+            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, _state.value.devices),
             peerName = peerName,
             safUriBridge = safUriBridge,
         )
+
+    override fun openPortForward(
+        endpointOrTicket: String,
+        peerName: String,
+        pinOrPassword: String,
+    ): PortForwardController =
+        RustPortForwardControllerAdapter(
+            appContext = appContext,
+            runtime = runtime,
+            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, _state.value.devices),
+            peerName = peerName,
+            clipboardBridge = clipboardBridge,
+        )
+
+    override fun refreshRemoteApps(device: DeviceCardUi) {
+        val epKey = device.endpointId.trim().lowercase()
+        if (epKey.isEmpty()) return
+        if (device.reachability != DeviceReachability.ONLINE) {
+            _state.update { cur ->
+                val prev = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
+                cur.copy(
+                    deviceApps = cur.deviceApps + (epKey to prev.copy(
+                        loading = false,
+                        errorMessage = "电脑当前离线，上线后可刷新加载应用列表",
+                    )),
+                )
+            }
+            return
+        }
+        _state.update { cur ->
+            val prev = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
+            cur.copy(deviceApps = cur.deviceApps + (epKey to prev.copy(loading = true, errorMessage = null)))
+        }
+        scope.launch {
+            val target = createMobileToolTarget(
+                endpointOrTicket = device.endpointId,
+                pinOrPassword = "",
+                activeSession = activeSession,
+                devices = _state.value.devices,
+            )
+            runCatching {
+                runtime.listRemoteApps(target).map { it.toUiApp() }
+            }.onSuccess { fetchedApps ->
+                _state.update { cur ->
+                    val prev = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
+                    cur.copy(
+                        deviceApps = cur.deviceApps + (epKey to prev.copy(
+                            loading = false,
+                            hasLoadedOnce = true,
+                            remoteApps = fetchedApps,
+                            errorMessage = null,
+                        )),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { cur ->
+                    val prev = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
+                    cur.copy(
+                        deviceApps = cur.deviceApps + (epKey to prev.copy(
+                            loading = false,
+                            hasLoadedOnce = true,
+                            errorMessage = readableError(err),
+                        )),
+                    )
+                }
+            }
+        }
+    }
 
     override fun disconnectAllSessions(reason: String) {
         activeSession?.disconnect()
@@ -424,30 +419,6 @@ class RustMobileCoreBackend(
             runCatching { runtime.disconnectAllSessions(reason) }
             reloadSnapshotFromCore(autoSelectFirstOnline = false)
         }
-    }
-
-    private fun buildToolTarget(endpointOrTicket: String, pinOrPassword: String): MobileToolTarget {
-        val currentSession = activeSession
-        val reuseHandle = if (
-            currentSession != null &&
-            currentSession.state.value.endpointId.equals(endpointOrTicket, ignoreCase = true)
-        ) {
-            currentSession.activeNativeHandleOrNull()
-        } else {
-            null
-        }
-        val savedCard = _state.value.devices.find {
-            it.endpointId.equals(endpointOrTicket, ignoreCase = true)
-        }
-        return MobileToolTarget(
-            activeSessionHandle = reuseHandle,
-            ticketOrEndpoint = endpointOrTicket.trim(),
-            deviceId = savedCard?.deviceId,
-            directAddrs = listOfNotNull(savedCard?.lanAddress),
-            relayUrl = null,
-            authKind = resolveAuthKind(pinOrPassword),
-            credential = pinOrPassword.trim(),
-        )
     }
 
     private fun reloadSnapshotFromCore(autoSelectFirstOnline: Boolean) {
@@ -481,7 +452,17 @@ class RustMobileCoreBackend(
                         expandedDeviceId = nextExpanded,
                         activeSessionPeerName = activeSession?.state?.value?.peerName,
                         activeSessionEndpointId = activeEp,
+                        refreshingDevices = false,
                         account = acct.toUiAccount(cur.account),
+                    )
+                }
+            }.onFailure { err ->
+                Log.e("NnDeskCore", "reloadSnapshotFromCore failed", err)
+                _state.update {
+                    it.copy(
+                        refreshingDevices = false,
+                        bannerMessage = "同步本地设备与账号状态失败：${readableError(err)}",
+                        bannerIsError = true,
                     )
                 }
             }

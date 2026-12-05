@@ -7,8 +7,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * 主控台设备排序、观看模式零卡键拦截、活跃远控防误删与 SAF 文件名安全清洗契约单测。
+ */
 class ConsoleAndControllerContractTest {
 
+    /**
+     * 验证受控电脑列表严格按「已收藏置顶 → 在线优先于离线」规则排序。
+     */
     @Test
     fun `sorts console devices with favorites first then online before offline`() {
         val raw = listOf(
@@ -53,6 +59,9 @@ class ConsoleAndControllerContractTest {
         )
     }
 
+    /**
+     * 验证切入观看防误触模式时立即强制释放远端修饰键并阻断后续键盘/文本输入。
+     */
     @Test
     fun `switching session controller to VIEW_ONLY releases modifiers and blocks input`() {
         val session = FakeRemoteSessionController()
@@ -68,6 +77,9 @@ class ConsoleAndControllerContractTest {
         assertTrue(session.recordedTextEvents.isEmpty())
     }
 
+    /**
+     * 验证活跃远控会话进行中禁止删除对应设备，断开会话后允许正常移除。
+     */
     @Test
     fun `prevents deleting device while remote session is active`() {
         val bridge = FakeConsoleBridge()
@@ -89,6 +101,9 @@ class ConsoleAndControllerContractTest {
         assertFalse(bridge.state.value.devices.any { it.deviceId == target.deviceId })
     }
 
+    /**
+     * 验证 SAF 上传文件名清洗逻辑剔除路径分隔符与 `..` 目录穿越序列。
+     */
     @Test
     fun `sanitizes unsafe path characters from SAF upload filenames`() {
         assertEquals("report.pdf", SafUriFileBridge.sanitizeFileName("../../secret/report.pdf"))

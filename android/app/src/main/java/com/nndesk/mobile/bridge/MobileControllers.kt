@@ -247,6 +247,51 @@ interface FileTransferController {
 }
 
 /**
+ * 移动端本地 TCP 端口映射控制器契约（由 `@ui-uu-tools` 的 `PortForwardScreen` 消费，支持全屏独立页与会话内 `380.dp` 抽屉）。
+ */
+interface PortForwardController {
+    val state: StateFlow<PortForwardUiState>
+
+    /** 检测手机本地端口是否可用，并在 `<1024` 特权端口或端口冲突时返回空闲推荐端口。 */
+    fun checkLocalPort(preferredPort: Int): LocalPortCheckUi
+
+    /** 根据远端目标端口推导手机本地可用监听端口（如 `22 -> 10022`）。 */
+    fun suggestLocalPort(remotePort: Int): Int
+
+    /** 新增并立即开启一条手机 `127.0.0.1:<localPort>` → 远端 `<remoteHost>:<remotePort>` 转发隧道。 */
+    fun addTunnel(
+        name: String = "",
+        localPort: Int,
+        remoteHost: String = PortForwardPresetUi.DEFAULT_LOOPBACK_HOST,
+        remotePort: Int,
+    )
+
+    /** 启用或暂停指定端口映射规则。 */
+    fun setTunnelEnabled(ruleId: String, enabled: Boolean)
+
+    /** 立即断开并移除指定端口映射隧道（释放本地监听 Socket）。 */
+    fun removeTunnel(ruleId: String)
+
+    /** 刷新当前活跃端口映射隧道快照。 */
+    fun refreshTunnels()
+
+    /** 一键复制隧道本地访问地址（Web 端口复制完整 `http://127.0.0.1:<port>`，其余复制 `127.0.0.1:<port>`）。 */
+    fun copyLocalAddress(tunnel: PortForwardTunnelUi)
+
+    /** 将指定文本写入手机剪贴板并给出轻量状态提示。 */
+    fun copyText(label: String, text: String)
+
+    /** 对 HTTP/Web 端口调起手机系统浏览器打开 `http://127.0.0.1:<localPort>` 预览远端网页。 */
+    fun openInBrowser(tunnel: PortForwardTunnelUi)
+
+    /** 清除顶部提示或错误消息。 */
+    fun dismissMessage()
+
+    /** 关闭端口映射客户端并释放全部本地监听端口资源。 */
+    fun close()
+}
+
+/**
  * 发起远程桌面或轻量工具连接的统一请求参数。
  */
 data class ConnectSessionParams(
@@ -255,6 +300,7 @@ data class ConnectSessionParams(
     val deviceId: String? = null,
     val displayNameHint: String? = null,
     val initialMode: SessionInteractionMode? = null,
+    val initialLaunchApp: RemoteAppItemUi? = null,
 )
 
 /**
@@ -364,6 +410,27 @@ interface ConsoleBridge {
         peerName: String,
         pinOrPassword: String = "",
     ): FileTransferController
+
+    /** 打开针对指定目标的本地 TCP 端口映射控制器（会话内复用连接，独立进入自动建免视频轻量连接）。 */
+    fun openPortForward(
+        endpointOrTicket: String,
+        peerName: String,
+        pinOrPassword: String = "",
+    ): PortForwardController
+
+    /** 异步拉取或刷新指定受控电脑的已安装桌面应用列表（驱动设备详情页「快速启动」网格）。 */
+    fun refreshRemoteApps(device: DeviceCardUi)
+
+    /** 为指定受控电脑添加自定义快速启动程序路径并本地持久化。 */
+    fun addCustomRemoteApp(
+        endpointId: String,
+        name: String,
+        executablePath: String,
+        args: List<String> = emptyList(),
+    )
+
+    /** 移除指定受控电脑下的单条自定义快速启动项。 */
+    fun removeCustomRemoteApp(endpointId: String, executablePath: String)
 
     /** 强制立即断开所有活跃远控会话（供通知栏「立即断开」与进程划掉兜底调用）。 */
     fun disconnectAllSessions(reason: String)

@@ -9,4 +9,5 @@ object NnDeskRoutes {
     const val REMOTE_SESSION: String = "remote_session"
     const val STANDALONE_TERMINAL: String = "standalone_terminal"
     const val STANDALONE_TRANSFER: String = "standalone_transfer"
+    const val STANDALONE_PORT_FORWARD: String = "standalone_port_forward"
 }

@@ -5,6 +5,7 @@ import android.view.Surface
 import com.nndesk.mobile.bridge.RustCoreMappers.mergeIntoCursor
 import com.nndesk.mobile.bridge.RustCoreMappers.mergeIntoUiState
 import com.nndesk.mobile.bridge.RustCoreMappers.readableError
+import com.nndesk.mobile.bridge.RustCoreMappers.toCoreApp
 import com.nndesk.mobile.bridge.RustCoreMappers.toCoreButton
 import com.nndesk.mobile.bridge.RustCoreMappers.toCoreMode
 import com.nndesk.mobile.bridge.RustCoreMappers.toCorePower
@@ -19,6 +20,7 @@ import com.nndesk.mobile.core.NnDeskNativeBridge
 import com.nndesk.mobile.service.ClipboardBridge
 import com.nndesk.mobile.service.SessionAudioPump
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,6 +49,7 @@ internal class RustSessionControllerAdapter(
     initialDisplayName: String,
     initialDeviceId: String?,
     defaultLandscape: Boolean,
+    initialLaunchApp: RemoteAppItemUi? = null,
     private val clipboardBridge: ClipboardBridge,
     private val onForegroundStateChanged: (active: Boolean, peerName: String?, micActive: Boolean) -> Unit,
     private val onSessionClosed: (RustSessionControllerAdapter) -> Unit,
@@ -55,6 +58,7 @@ internal class RustSessionControllerAdapter(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val surfaceLock = Any()
     private val closed = AtomicBoolean(false)
+    private val pendingInitialLaunchApp = AtomicReference(initialLaunchApp)
 
     private var pendingSurface: Surface? = null
     private var pendingSurfaceWidth: Int = 0
@@ -93,6 +97,24 @@ internal class RustSessionControllerAdapter(
     /** 返回当前活跃 Rust 会话底层整数句柄（供会话内打开终端/文件传输直接零握手复用连接）。 */
     fun activeNativeHandleOrNull(): Long? = rustSession?.nativeHandle()
 
+    /** 在当前已连接远控会话内直接拉起指定远端桌面应用。 */
+    fun launchRemoteApp(app: RemoteAppItemUi) {
+        val current = rustSession
+        if (current != null) {
+            scope.launch {
+                runCatching { current.launchRemoteApp(app.toCoreApp()) }
+                    .onSuccess {
+                        _state.update { it.copy(bannerMessage = "正在远端启动「${app.name}」") }
+                    }
+                    .onFailure { err ->
+                        _state.update { it.copy(bannerMessage = "启动应用失败：${readableError(err)}") }
+                    }
+            }
+        } else {
+            pendingInitialLaunchApp.set(app)
+        }
+    }
+
     private fun startConnection(request: MobileConnectRequest) {
         connectJob?.cancel()
         _state.update {
@@ -115,6 +137,15 @@ internal class RustSessionControllerAdapter(
                 _state.update { snap.mergeIntoUiState(it) }
                 bindPendingSurfaceIfPresent(session.nativeHandle())
                 syncAudioAndForegroundService(session.nativeHandle())
+                pendingInitialLaunchApp.getAndSet(null)?.let { appToLaunch ->
+                    runCatching { session.launchRemoteApp(appToLaunch.toCoreApp()) }
+                        .onSuccess {
+                            _state.update { it.copy(bannerMessage = "已为您拉起「${appToLaunch.name}」") }
+                        }
+                        .onFailure { err ->
+                            _state.update { it.copy(bannerMessage = "启动应用失败：${readableError(err)}") }
+                        }
+                }
                 startElapsedTimer()
             }.onFailure { err ->
                 if (!closed.get()) {

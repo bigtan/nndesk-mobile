@@ -1,8 +1,6 @@
 // @author kongweiguang
 package com.nndesk.mobile.ui.console
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,7 +11,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,67 +20,61 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.nndesk.mobile.bridge.ConsoleBridge
 import com.nndesk.mobile.bridge.ConsoleUiState
 import com.nndesk.mobile.bridge.DeviceCardUi
 import com.nndesk.mobile.bridge.DeviceReachability
-import com.nndesk.mobile.bridge.RemotePowerCommand
-import com.nndesk.mobile.bridge.SessionInteractionMode
+import com.nndesk.mobile.bridge.DiscoverySourceUi
 import com.nndesk.mobile.theme.NnDeskTheme
-import com.nndesk.mobile.ui.components.ActionStripCell
-import com.nndesk.mobile.ui.components.ConfirmActionDialog
+import com.nndesk.mobile.ui.components.AccentTagPill
 import com.nndesk.mobile.ui.components.DeviceOsBadge
-import com.nndesk.mobile.ui.components.SingleInputDialog
+import com.nndesk.mobile.ui.components.OutlineActionButton
+import com.nndesk.mobile.ui.components.PrimaryActionButton
 import com.nndesk.mobile.ui.components.StatusPill
 
 /**
- * Tab 1「设备」页：在线优先、收藏置顶受控电脑卡片，展开 `148dp` Hero 预览与四格平衡动作条。
+ * Tab 1「设备」列表页：
+ * - 非空态：清爽展示已绑定/同账号同步受控电脑卡片（点击任意电脑平滑进入 1:1 UU 设备详情页），
+ *   并在底部顺滑衔接尚未绑定的局域网发现电脑；
+ * - 空状态：修复首轮顶部大片空白失衡问题，使引导卡视觉重心自然舒展，并在下方直接衔接局域网已发现电脑快捷入口。
  */
 @Composable
 fun DevicesTabScreen(
     state: ConsoleUiState,
-    bridge: ConsoleBridge,
     onSwitchToAccount: () -> Unit,
     onSwitchToAssist: () -> Unit,
-    onEnterDesktop: (DeviceCardUi, SessionInteractionMode?) -> Unit,
-    onReturnActiveSession: () -> Unit,
-    onOpenTerminal: (DeviceCardUi) -> Unit,
-    onOpenFileTransfer: (DeviceCardUi) -> Unit,
+    onSelectDevice: (DeviceCardUi) -> Unit,
+    onConnectLanPeer: (DeviceCardUi) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var renamingDevice by remember { mutableStateOf<DeviceCardUi?>(null) }
-    var deletingDevice by remember { mutableStateOf<DeviceCardUi?>(null) }
-    var wolEditingDevice by remember { mutableStateOf<DeviceCardUi?>(null) }
-    var powerMenuDevice by remember { mutableStateOf<DeviceCardUi?>(null) }
-    var pendingPowerConfirm by remember { mutableStateOf<Pair<DeviceCardUi, RemotePowerCommand>?>(null) }
-    var localHint by remember { mutableStateOf<String?>(null) }
+    val savedEndpointSet = remember(state.devices) {
+        state.devices.map { it.endpointId.lowercase() }.toSet()
+    }
+    val unsavedLanPeers = remember(state.lanPeers, savedEndpointSet) {
+        state.lanPeers.filterNot { it.endpointId.lowercase() in savedEndpointSet }
+    }
 
     if (state.devices.isEmpty()) {
-        EmptyDevicesGuide(
+        EmptyDevicesBalancedView(
+            lanPeers = state.lanPeers,
+            lanDiscoveryEnabled = state.preferences.enableLanDiscovery,
+            lanDiscoveryActive = state.lanDiscoveryActive,
             onLoginServer = onSwitchToAccount,
             onEnterAssistCode = onSwitchToAssist,
+            onConnectLanPeer = onConnectLanPeer,
             modifier = modifier.fillMaxSize(),
         )
         return
@@ -94,348 +85,289 @@ fun DevicesTabScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (localHint != null) {
-            item(key = "offline-hint") {
-                OfflineActionHintRow(
-                    hint = localHint.orEmpty(),
-                    onDismiss = { localHint = null },
+        items(items = state.devices, key = { it.deviceId }) { device ->
+            DeviceSummaryCard(
+                device = device,
+                onClick = { onSelectDevice(device) },
+            )
+        }
+
+        if (unsavedLanPeers.isNotEmpty()) {
+            item(key = "lan-discovered-section") {
+                LanQuickDiscoveryCard(
+                    lanPeers = unsavedLanPeers,
+                    lanDiscoveryEnabled = state.preferences.enableLanDiscovery,
+                    lanDiscoveryActive = state.lanDiscoveryActive,
+                    onConnectLanPeer = onConnectLanPeer,
+                    onOpenAssistTab = onSwitchToAssist,
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
         }
-
-        items(items = state.devices, key = { it.deviceId }) { device ->
-            val isExpanded = state.expandedDeviceId == device.deviceId
-            DeviceAccordionCard(
-                device = device,
-                expanded = isExpanded,
-                onToggleExpand = { bridge.toggleExpandedDevice(device.deviceId) },
-                onEnterDesktop = { mode -> onEnterDesktop(device, mode) },
-                onReturnActiveSession = onReturnActiveSession,
-                onOpenFileTransfer = {
-                    if (device.reachability == DeviceReachability.ONLINE) {
-                        onOpenFileTransfer(device)
-                    } else {
-                        localHint = "「${device.name}」当前离线，无法打开文件传输"
-                    }
-                },
-                onOpenTerminal = {
-                    if (device.reachability == DeviceReachability.ONLINE) {
-                        onOpenTerminal(device)
-                    } else {
-                        localHint = "「${device.name}」当前离线，无法打开远程终端"
-                    }
-                },
-                onViewOnlyClick = {
-                    if (device.reachability == DeviceReachability.ONLINE) {
-                        onEnterDesktop(device, SessionInteractionMode.VIEW_ONLY)
-                    } else {
-                        localHint = "「${device.name}」当前离线，无法进入观看模式"
-                    }
-                },
-                onPowerOrWolClick = {
-                    if (device.reachability == DeviceReachability.ONLINE) {
-                        powerMenuDevice = device
-                    } else if (device.canWakeOnLan) {
-                        bridge.wakeDevice(device.deviceId)
-                    } else {
-                        wolEditingDevice = device
-                    }
-                },
-                onWakeDevice = { bridge.wakeDevice(device.deviceId) },
-                onConfigureWol = { wolEditingDevice = device },
-                onRenameRequest = { renamingDevice = device },
-                onToggleFavorite = { bridge.setDeviceFavorite(device.deviceId, !device.favorite) },
-                onDeleteRequest = { deletingDevice = device },
-            )
-        }
-    }
-
-    renamingDevice?.let { target ->
-        SingleInputDialog(
-            title = "重命名电脑",
-            initialValue = target.name,
-            placeholder = "输入便于识别的备注名",
-            onConfirm = { newName ->
-                bridge.renameDevice(target.deviceId, newName)
-                renamingDevice = null
-            },
-            onDismiss = { renamingDevice = null },
-        )
-    }
-
-    deletingDevice?.let { target ->
-        ConfirmActionDialog(
-            title = "删除设备",
-            message = "确定将「${target.name}」从设备列表中移除吗？移除后仍可通过账号同步或协助口令重新添加。",
-            confirmLabel = "删除",
-            onConfirm = {
-                bridge.deleteDevice(target.deviceId)
-                deletingDevice = null
-            },
-            onDismiss = { deletingDevice = null },
-        )
-    }
-
-    wolEditingDevice?.let { target ->
-        WolConfigurationDialog(
-            device = target,
-            onSave = { mac, broadcast ->
-                bridge.configureDeviceWol(target.deviceId, mac, broadcast, target.wolPort)
-                wolEditingDevice = null
-            },
-            onDismiss = { wolEditingDevice = null },
-        )
-    }
-
-    powerMenuDevice?.let { target ->
-        PowerActionPickerDialog(
-            device = target,
-            onSelectCommand = { cmd ->
-                powerMenuDevice = null
-                if (cmd == RemotePowerCommand.LOCK_SCREEN) {
-                    bridge.triggerRemotePower(target, cmd)
-                } else {
-                    pendingPowerConfirm = target to cmd
-                }
-            },
-            onEditWol = {
-                powerMenuDevice = null
-                wolEditingDevice = target
-            },
-            onDismiss = { powerMenuDevice = null },
-        )
-    }
-
-    pendingPowerConfirm?.let { (target, cmd) ->
-        val actionText = if (cmd == RemotePowerCommand.RESTART) "重启" else "关闭"
-        ConfirmActionDialog(
-            title = "${actionText}远端电脑",
-            message = "确定立即${actionText}「${target.name}」吗？远端未保存的工作可能会丢失。",
-            confirmLabel = "确认$actionText",
-            onConfirm = {
-                bridge.triggerRemotePower(target, cmd)
-                pendingPowerConfirm = null
-            },
-            onDismiss = { pendingPowerConfirm = null },
-        )
     }
 }
 
+/**
+ * 单台受控电脑列表卡片：点击整卡进入 1:1 UU 独立设备详情视图（预览卡 + 四格动作条 + 快速启动应用网格）。
+ */
 @Composable
-private fun DeviceAccordionCard(
+private fun DeviceSummaryCard(
     device: DeviceCardUi,
-    expanded: Boolean,
-    onToggleExpand: () -> Unit,
-    onEnterDesktop: (SessionInteractionMode?) -> Unit,
-    onReturnActiveSession: () -> Unit,
-    onViewOnlyClick: () -> Unit,
-    onOpenFileTransfer: () -> Unit,
-    onOpenTerminal: () -> Unit,
-    onPowerOrWolClick: () -> Unit,
-    onWakeDevice: () -> Unit,
-    onConfigureWol: () -> Unit,
-    onRenameRequest: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onDeleteRequest: () -> Unit,
+    onClick: () -> Unit,
 ) {
     val colors = NnDeskTheme.colors
     val shapes = NnDeskTheme.shapes
-    val spacing = NnDeskTheme.spacing
-    val durationMs = NnDeskTheme.motion.transitionDurationMs
     val isOnline = device.reachability == DeviceReachability.ONLINE
-    var menuOpen by remember { mutableStateOf(false) }
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 76.dp)
             .clip(shapes.card)
             .background(colors.surface)
-            .border(1.dp, if (expanded) colors.borderStrong else colors.border, shapes.card)
-            .animateContentSize(animationSpec = tween(durationMs)),
+            .border(
+                width = 1.dp,
+                color = if (device.activeSessionOpen) colors.accent else colors.border,
+                shape = shapes.card,
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 64.dp)
-                .clickable(role = Role.Button, onClick = onToggleExpand)
-                .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DeviceOsBadge(os = device.os, online = isOnline)
-            Spacer(modifier = Modifier.width(12.dp))
+        DeviceOsBadge(os = device.os, online = isOnline, size = 40.dp)
 
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Text(
-                        text = device.name,
-                        style = NnDeskTheme.typography.heading,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (device.favorite) {
-                        Icon(
-                            imageVector = Icons.Rounded.Star,
-                            contentDescription = "已收藏",
-                            tint = colors.warning,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
-                    text = device.lanAddress?.let { "LAN $it" } ?: device.shortEndpointLabel(),
-                    style = NnDeskTheme.typography.monoXs,
-                    color = colors.subtle,
-                    modifier = Modifier.padding(top = 2.dp),
+                    text = device.name,
+                    style = NnDeskTheme.typography.heading,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                if (device.favorite) {
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = "已收藏",
+                        tint = colors.warning,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                if (device.discoverySource == DiscoverySourceUi.ACCOUNT_SYNC) {
+                    AccentTagPill(text = "同账号")
+                }
             }
 
-            StatusPill(
-                reachability = device.reachability,
-                offlineDetail = formatOfflineRelative(device.lastSeenEpochSecs),
+            Spacer(modifier = Modifier.height(3.dp))
+
+            val metaText = when {
+                device.activeSessionOpen -> "远控会话进行中 · 点击管理或进入"
+                !device.lanAddress.isNullOrBlank() -> "LAN ${device.lanAddress}"
+                else -> device.shortEndpointLabel()
+            }
+            Text(
+                text = metaText,
+                style = if (device.activeSessionOpen) {
+                    NnDeskTheme.typography.xs
+                } else {
+                    NnDeskTheme.typography.monoXs
+                },
+                color = if (device.activeSessionOpen) colors.accent else colors.subtle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+        }
 
-            Box {
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(
-                            minWidth = spacing.minTouchTarget,
-                            minHeight = spacing.minTouchTarget,
-                        )
-                        .clickable(role = Role.Button) { menuOpen = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "更多操作",
-                        tint = colors.muted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+        Spacer(modifier = Modifier.width(8.dp))
 
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                    containerColor = colors.popupSurface,
+        StatusPill(
+            reachability = device.reachability,
+            offlineDetail = formatOfflineRelative(device.lastSeenEpochSecs),
+        )
+
+        Spacer(modifier = Modifier.width(4.dp))
+
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = "进入设备详情",
+            tint = colors.muted,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+/**
+ * 视觉重心自然舒展的空状态引导视图 + 下方顺滑衔接的局域网已发现电脑快捷卡片。
+ */
+@Composable
+private fun EmptyDevicesBalancedView(
+    lanPeers: List<DeviceCardUi>,
+    lanDiscoveryEnabled: Boolean,
+    lanDiscoveryActive: Boolean,
+    onLoginServer: () -> Unit,
+    onEnterAssistCode: () -> Unit,
+    onConnectLanPeer: (DeviceCardUi) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NnDeskTheme.colors
+    val shapes = NnDeskTheme.shapes
+
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "empty-guide-card") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shapes.card)
+                    .background(colors.surface)
+                    .border(1.dp, colors.border, shapes.card)
+                    .padding(horizontal = 20.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("重命名设备", style = NnDeskTheme.typography.body, color = colors.foreground) },
-                        onClick = {
-                            menuOpen = false
-                            onRenameRequest()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (device.favorite) "取消收藏置顶" else "设为收藏置顶",
-                                style = NnDeskTheme.typography.body,
-                                color = colors.foreground,
-                            )
-                        },
-                        onClick = {
-                            menuOpen = false
-                            onToggleFavorite()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("配置 WoL 物理地址", style = NnDeskTheme.typography.body, color = colors.foreground) },
-                        onClick = {
-                            menuOpen = false
-                            onConfigureWol()
-                        },
-                    )
-                    if (!isOnline && device.canWakeOnLan) {
-                        DropdownMenuItem(
-                            text = { Text("发送 WoL 远程开机", style = NnDeskTheme.typography.body, color = colors.accent) },
-                            onClick = {
-                                menuOpen = false
-                                onWakeDevice()
-                            },
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(shapes.panel)
+                            .background(colors.accentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Devices,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(23.dp),
                         )
                     }
-                    DropdownMenuItem(
-                        enabled = !device.activeSessionOpen,
-                        text = {
-                            Text(
-                                text = if (device.activeSessionOpen) "删除设备（远控中不可删）" else "删除设备",
-                                style = NnDeskTheme.typography.body,
-                                color = if (device.activeSessionOpen) colors.subtle else colors.danger,
-                            )
-                        },
-                        onClick = {
-                            menuOpen = false
-                            onDeleteRequest()
-                        },
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "添加你的第一台远程电脑",
+                            style = NnDeskTheme.typography.heading,
+                            color = colors.foreground,
+                        )
+                        Text(
+                            text = "同账号免密直连 · 快速启动应用 · 文件互传与终端",
+                            style = NnDeskTheme.typography.xs,
+                            color = colors.muted,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
                 }
+
+                Text(
+                    text = "登录自建服务器即可自动同步名下全部受控电脑并开启免验证码直连；也可直接输入伙伴发来的 nnd1: 协助口令临时连接。",
+                    style = NnDeskTheme.typography.body,
+                    color = colors.muted,
+                )
+
+                PrimaryActionButton(
+                    text = "登录自建服同步我的电脑",
+                    onClick = onLoginServer,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlineActionButton(
+                    text = "输入协助口令远控他人",
+                    onClick = onEnterAssistCode,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
 
-        if (expanded) {
-            HeroDesktopPreviewBox(
-                device = device,
-                isOnline = isOnline,
-                onEnterDesktop = { onEnterDesktop(null) },
-                onReturnActiveSession = onReturnActiveSession,
-                onWakeDevice = onWakeDevice,
-                onConfigureWol = onConfigureWol,
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+        item(key = "empty-lan-card") {
+            LanQuickDiscoveryCard(
+                lanPeers = lanPeers,
+                lanDiscoveryEnabled = lanDiscoveryEnabled,
+                lanDiscoveryActive = lanDiscoveryActive,
+                onConnectLanPeer = onConnectLanPeer,
+                onOpenAssistTab = onEnterAssistCode,
             )
-
-            HorizontalDivider(thickness = 1.dp, color = colors.border)
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(spacing.actionStripHeight),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ActionStripCell(
-                    icon = Icons.Rounded.Visibility,
-                    label = "观看模式",
-                    dimmed = !isOnline,
-                    onClick = onViewOnlyClick,
-                    modifier = Modifier.weight(1f),
-                )
-                VerticalHairline()
-                ActionStripCell(
-                    icon = Icons.Rounded.FolderOpen,
-                    label = "文件传输",
-                    dimmed = !isOnline,
-                    onClick = onOpenFileTransfer,
-                    modifier = Modifier.weight(1f),
-                )
-                VerticalHairline()
-                ActionStripCell(
-                    icon = Icons.Rounded.Terminal,
-                    label = "远程终端",
-                    dimmed = !isOnline,
-                    onClick = onOpenTerminal,
-                    modifier = Modifier.weight(1f),
-                )
-                VerticalHairline()
-                ActionStripCell(
-                    icon = Icons.Rounded.PowerSettingsNew,
-                    label = if (isOnline) "电源" else "WoL",
-                    dimmed = false,
-                    onClick = onPowerOrWolClick,
-                    modifier = Modifier.weight(1f),
-                )
-            }
         }
     }
 }
 
 @Composable
-private fun VerticalHairline() {
-    Box(
-        modifier = Modifier
-            .width(1.dp)
-            .fillMaxHeight()
-            .background(NnDeskTheme.colors.border),
-    )
+private fun LanQuickDiscoveryCard(
+    lanPeers: List<DeviceCardUi>,
+    lanDiscoveryEnabled: Boolean,
+    lanDiscoveryActive: Boolean,
+    onConnectLanPeer: (DeviceCardUi) -> Unit,
+    onOpenAssistTab: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NnDeskTheme.colors
+    val shapes = NnDeskTheme.shapes
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shapes.card)
+            .background(colors.surface)
+            .border(1.dp, colors.border, shapes.card)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "局域网已发现电脑",
+                style = NnDeskTheme.typography.heading,
+                color = colors.foreground,
+            )
+            AccentTagPill(
+                text = if (lanDiscoveryActive) "LAN 实时发现" else "同网段直连",
+                isSuccess = lanDiscoveryActive,
+            )
+        }
+
+        if (lanPeers.isEmpty()) {
+            val emptyDesc = if (lanDiscoveryEnabled) {
+                "手机与电脑连接同一 Wi-Fi 后，开启局域网发现的电脑会自动出现在此处，一键低延迟直连。"
+            } else {
+                "当前已关闭局域网自动发现，可在「我的 → 网络」中重新开启。"
+            }
+            Text(
+                text = emptyDesc,
+                style = NnDeskTheme.typography.sm,
+                color = colors.muted,
+            )
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = NnDeskTheme.spacing.minTouchTarget)
+                    .clip(shapes.ctrl)
+                    .clickable(role = Role.Button, onClick = onOpenAssistTab),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = "前往「远程协助」通过 IP 或口令连接 ›",
+                    style = NnDeskTheme.typography.smMedium,
+                    color = colors.accent,
+                )
+            }
+        } else {
+            lanPeers.forEachIndexed { idx, peer ->
+                if (idx > 0) {
+                    HorizontalDivider(thickness = 1.dp, color = colors.border)
+                }
+                LanPeerRow(
+                    peer = peer,
+                    onConnect = { onConnectLanPeer(peer) },
+                )
+            }
+        }
+    }
 }

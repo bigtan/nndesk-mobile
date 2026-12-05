@@ -3,14 +3,19 @@ package com.nndesk.mobile.bridge
 
 import android.content.Context
 import android.os.Build
+import android.util.Log
+import com.nndesk.mobile.bridge.RustCoreMappers.readableError
 import com.nndesk.mobile.service.ClipboardBridge
 import com.nndesk.mobile.service.KeystoreMasterKeyProvider
 import com.nndesk.mobile.service.MulticastLockGuard
 import com.nndesk.mobile.service.RemoteSessionForegroundService
 import com.nndesk.mobile.service.SafUriFileBridge
 import com.nndesk.mobile.theme.NnDeskThemeMode
+import java.lang.reflect.Proxy
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,8 +24,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * 底层运行时后端抽象：当 Rust `MobileCoreRuntime` 绑定接入后直接由 `RustCoreBackend` 驱动，
- * 同时支持在无原生库的纯 JVM 测试环境下优雅退化。
+ * 底层运行时后端抽象：生产环境统一由后台线程初始化的 [RustMobileCoreBackend] 驱动，支持单测显式注入。
  */
 interface MobileRuntimeBackend {
     val state: StateFlow<ConsoleUiState>
@@ -52,12 +56,16 @@ interface MobileRuntimeBackend {
     fun activeSessionController(): RemoteSessionController?
     fun openTerminal(endpointOrTicket: String, peerName: String, pinOrPassword: String): TerminalController
     fun openFileTransfer(endpointOrTicket: String, peerName: String, pinOrPassword: String): FileTransferController
+    fun openPortForward(endpointOrTicket: String, peerName: String, pinOrPassword: String): PortForwardController
+    fun refreshRemoteApps(device: DeviceCardUi)
     fun disconnectAllSessions(reason: String)
 }
 
 /**
  * 生产环境 Android 主控台桥接编排器：
- * 统一衔接 Android 系统级服务（Keystore、组播锁、网络监听、剪贴板、SAF 文件桥、前台通知服务）与 Rust 共享内核。
+ * 1. 冷启动在 `Dispatchers.IO` 异步创建 [RustMobileCoreBackend]，主线程零阻塞；
+ * 2. 禁止静默降级为空内存假后端：初始化失败时输出完整 `Log.e("NnDeskCore", ...)` 堆栈，
+ *    并在横幅与账号卡片显式展示错误原因与「点击右上角刷新 / 立即同步重试初始化」入口。
  */
 class AndroidConsoleBridge(
     private val appContext: Context,
@@ -70,30 +78,115 @@ class AndroidConsoleBridge(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val localStore = MobileLocalStore(appContext)
-    private val backend: MobileRuntimeBackend = backendOverride ?: createDefaultBackend()
+    private val customAppsCache = MutableStateFlow(localStore.loadAllCustomApps())
+    private val initializingBackend = AtomicBoolean(false)
 
-    private val _state = MutableStateFlow(
-        ConsoleUiState(preferences = localStore.loadPreferences()),
-    )
-    override val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
+    @Volatile
+    private var backendRef: MobileRuntimeBackend? = backendOverride
+
+    @Volatile
+    private var lastInitFailure: Throwable? = null
+
+    private var backendCollectJob: Job? = null
 
     @Volatile
     private var assistTabVisible: Boolean = false
 
+    private val _state = MutableStateFlow(
+        ConsoleUiState(
+            preferences = localStore.loadPreferences(),
+            refreshingDevices = backendOverride == null,
+            deviceApps = mergeCustomAndBackendApps(emptyMap(), customAppsCache.value),
+        ),
+    )
+    override val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
+
     init {
-        val initialPrefs = localStore.loadPreferences()
-        backend.syncPreferences(initialPrefs)
-        scope.launch {
-            backend.state.collect { backendSnapshot ->
+        scope.launch(Dispatchers.IO) {
+            runCatching { safUriBridge.cleanupStaleTransferCache() }
+        }
+        if (backendOverride != null) {
+            attachReadyBackend(backendOverride)
+        } else {
+            ensureBackendInitializedAsync()
+        }
+    }
+
+    /**
+     * 在 `Dispatchers.IO` 异步创建或重试初始化 Rust 核心后端，完成后切换响应式状态流。
+     */
+    private fun ensureBackendInitializedAsync(afterReady: ((MobileRuntimeBackend) -> Unit)? = null) {
+        backendRef?.let { ready ->
+            afterReady?.invoke(ready)
+            return
+        }
+        if (!initializingBackend.compareAndSet(false, true)) return
+        _state.update {
+            it.copy(
+                refreshingDevices = true,
+                bannerMessage = if (lastInitFailure != null) "正在重试初始化远控内核…" else it.bannerMessage,
+                bannerIsError = false,
+            )
+        }
+        scope.launch(Dispatchers.IO) {
+            try {
+                val created = RustMobileCoreBackend(
+                    appContext = appContext,
+                    keystoreProvider = keyProvider,
+                    clipboardBridge = clipboardBridge,
+                    safUriBridge = safUriBridge,
+                )
+                lastInitFailure = null
+                attachReadyBackend(created)
+                afterReady?.invoke(created)
+            } catch (err: Throwable) {
+                Log.e(LOG_TAG, "MobileCoreRuntime.create failed", err)
+                lastInitFailure = err
+                val reason = runCatching { readableError(err) }
+                    .getOrElse { err.message ?: err.javaClass.simpleName }
                 _state.update { cur ->
+                    cur.copy(
+                        refreshingDevices = false,
+                        bannerMessage = "内核初始化失败：$reason（点右上角刷新重试初始化）",
+                        bannerIsError = true,
+                        account = cur.account.copy(
+                            authenticating = false,
+                            syncing = false,
+                            probing = false,
+                            errorMessage = "内核初始化失败：$reason（点击立即同步或右上角刷新重试初始化）",
+                        ),
+                    )
+                }
+            } finally {
+                initializingBackend.set(false)
+            }
+        }
+    }
+
+    private fun attachReadyBackend(readyBackend: MobileRuntimeBackend) {
+        backendRef = readyBackend
+        readyBackend.syncPreferences(_state.value.preferences)
+        val shouldHoldLan = assistTabVisible && _state.value.preferences.enableLanDiscovery
+        val held = multicastLockGuard.updateDesiredState(shouldHoldLan)
+        readyBackend.setLanDiscoveryEnabled(held)
+
+        backendCollectJob?.cancel()
+        backendCollectJob = scope.launch {
+            readyBackend.state.collect { backendSnapshot ->
+                _state.update { cur ->
+                    val mergedApps = mergeCustomAndBackendApps(backendSnapshot.deviceApps, customAppsCache.value)
+                    val wasInitBanner = cur.bannerMessage?.startsWith("内核初始化失败") == true ||
+                        cur.bannerMessage == "正在重试初始化远控内核…"
+                    val nextBanner = backendSnapshot.bannerMessage ?: cur.bannerMessage.takeUnless { wasInitBanner }
                     backendSnapshot.copy(
                         preferences = cur.preferences,
+                        deviceApps = mergedApps,
                         lanDiscoveryActive = multicastLockGuard.isHeld,
-                        bannerMessage = backendSnapshot.bannerMessage ?: cur.bannerMessage,
-                        bannerIsError = if (backendSnapshot.bannerMessage != null) {
-                            backendSnapshot.bannerIsError
-                        } else {
-                            cur.bannerIsError
+                        bannerMessage = nextBanner,
+                        bannerIsError = when {
+                            backendSnapshot.bannerMessage != null -> backendSnapshot.bannerIsError
+                            nextBanner == null -> false
+                            else -> cur.bannerIsError
                         },
                     )
                 }
@@ -101,59 +194,54 @@ class AndroidConsoleBridge(
         }
     }
 
-    /**
-     * 系统 `ConnectivityManager` 检测到 Wi-Fi / 5G 切换时调用，同步刷新组播锁并通知 Rust 重连。
-     */
-    fun onSystemNetworkChanged() {
-        syncMulticastAndLanState()
-        backend.onNetworkChanged()
+    private inline fun withBackendOrRetry(crossinline action: (MobileRuntimeBackend) -> Unit) {
+        val current = backendRef
+        if (current != null) action(current) else ensureBackendInitializedAsync { action(it) }
     }
 
-    override fun refreshDevices() = backend.refreshDevices()
+    fun onSystemNetworkChanged() {
+        syncMulticastAndLanState()
+        backendRef?.onNetworkChanged() ?: ensureBackendInitializedAsync()
+    }
+
+    override fun refreshDevices() = withBackendOrRetry { it.refreshDevices() }
 
     override fun toggleExpandedDevice(deviceId: String) {
         _state.update { cur ->
-            val next = if (cur.expandedDeviceId == deviceId) null else deviceId
-            cur.copy(expandedDeviceId = next)
+            cur.copy(expandedDeviceId = if (cur.expandedDeviceId == deviceId) null else deviceId)
         }
     }
 
     override fun renameDevice(deviceId: String, newName: String) =
-        backend.renameDevice(deviceId, newName)
+        withBackendOrRetry { it.renameDevice(deviceId, newName) }
 
     override fun setDeviceFavorite(deviceId: String, favorite: Boolean) =
-        backend.setDeviceFavorite(deviceId, favorite)
+        withBackendOrRetry { it.setDeviceFavorite(deviceId, favorite) }
 
-    override fun configureDeviceWol(
-        deviceId: String,
-        macAddress: String,
-        broadcastAddr: String,
-        port: Int,
-    ) = backend.configureDeviceWol(deviceId, macAddress, broadcastAddr, port)
+    override fun configureDeviceWol(deviceId: String, macAddress: String, broadcastAddr: String, port: Int) =
+        withBackendOrRetry { it.configureDeviceWol(deviceId, macAddress, broadcastAddr, port) }
 
-    override fun wakeDevice(deviceId: String) = backend.wakeDevice(deviceId)
-
-    override fun deleteDevice(deviceId: String) = backend.deleteDevice(deviceId)
+    override fun wakeDevice(deviceId: String) = withBackendOrRetry { it.wakeDevice(deviceId) }
+    override fun deleteDevice(deviceId: String) = withBackendOrRetry { it.deleteDevice(deviceId) }
 
     override fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand) =
-        backend.triggerRemotePower(device, command)
+        withBackendOrRetry { it.triggerRemotePower(device, command) }
 
     override fun parseAssistInput(rawText: String): ParsedAssistInputUi =
-        backend.parseAssistInput(rawText)
+        backendRef?.parseAssistInput(rawText) ?: AssistTicketParser.parse(rawText)
 
     override fun readClipboardAssistCandidate(): ParsedAssistInputUi? {
         val raw = clipboardBridge.readPrimaryText() ?: return null
-        val parsed = parseAssistInput(raw)
-        return parsed.takeIf { it.validTarget || it.pin.isNotEmpty() }
+        return parseAssistInput(raw).takeIf { it.validTarget || it.pin.isNotEmpty() }
     }
 
     override fun toggleRecentPeerFavorite(endpointId: String) =
-        backend.toggleRecentPeerFavorite(endpointId)
+        withBackendOrRetry { it.toggleRecentPeerFavorite(endpointId) }
 
     override fun removeRecentPeer(endpointId: String) =
-        backend.removeRecentPeer(endpointId)
+        withBackendOrRetry { it.removeRecentPeer(endpointId) }
 
-    override fun clearRecentPeers() = backend.clearRecentPeers()
+    override fun clearRecentPeers() = withBackendOrRetry { it.clearRecentPeers() }
 
     override fun setAssistTabVisible(visible: Boolean) {
         assistTabVisible = visible
@@ -165,42 +253,34 @@ class AndroidConsoleBridge(
         postBanner("已复制$label", isError = false)
     }
 
-    override fun probeServer(serverUrl: String) = backend.probeServer(serverUrl)
+    override fun probeServer(serverUrl: String) = withBackendOrRetry { it.probeServer(serverUrl) }
 
     override fun loginAccount(serverUrl: String, username: String, password: String) {
         updatePreferences { it.copy(serverUrl = serverUrl.trim()) }
-        backend.loginAccount(serverUrl, username, password)
+        withBackendOrRetry { it.loginAccount(serverUrl, username, password) }
     }
 
-    override fun registerAccount(
-        serverUrl: String,
-        username: String,
-        password: String,
-        inviteCode: String?,
-    ) {
+    override fun registerAccount(serverUrl: String, username: String, password: String, inviteCode: String?) {
         updatePreferences { it.copy(serverUrl = serverUrl.trim()) }
-        backend.registerAccount(serverUrl, username, password, inviteCode)
+        withBackendOrRetry { it.registerAccount(serverUrl, username, password, inviteCode) }
     }
 
-    override fun syncAccountDevices() = backend.syncAccountDevices()
+    override fun syncAccountDevices() = withBackendOrRetry { it.syncAccountDevices() }
+    override fun logoutAccount() = withBackendOrRetry { it.logoutAccount() }
 
-    override fun logoutAccount() = backend.logoutAccount()
-
-    override fun updateThemeMode(mode: NnDeskThemeMode) {
-        updatePreferences { it.copy(themeMode = mode) }
-    }
+    override fun updateThemeMode(mode: NnDeskThemeMode) = updatePreferences { it.copy(themeMode = mode) }
 
     override fun updatePreferences(transform: (MobilePreferencesUi) -> MobilePreferencesUi) {
         val saved = localStore.savePreferences(transform(_state.value.preferences))
         _state.update { it.copy(preferences = saved) }
-        backend.syncPreferences(saved)
+        backendRef?.syncPreferences(saved)
         syncMulticastAndLanState()
     }
 
     override fun exportAndShareDiagnostics() {
         scope.launch(Dispatchers.IO) {
             runCatching {
-                val logs = backend.exportDiagnosticLogs()
+                val logs = backendRef?.exportDiagnosticLogs() ?: buildUnreadyDiagnosticLog()
                 safUriBridge.writeAndShareDiagnosticLog(logs)
             }.onFailure { err ->
                 postBanner("导出诊断日志失败：${err.message ?: "未知异常"}", isError = true)
@@ -213,44 +293,119 @@ class AndroidConsoleBridge(
     }
 
     override fun openRemoteSession(params: ConnectSessionParams): RemoteSessionController {
-        val prefs = _state.value.preferences
-        return backend.openRemoteSession(
-            params = params,
-            preferences = prefs,
-            onSessionActiveChanged = { active, peerName, micActive ->
-                if (active && !peerName.isNullOrBlank()) {
-                    RemoteSessionForegroundService.startOrUpdate(appContext, peerName, micActive)
-                } else {
-                    RemoteSessionForegroundService.stop(appContext)
-                }
-            },
+        backendRef?.let { current ->
+            return current.openRemoteSession(
+                params = params,
+                preferences = _state.value.preferences,
+                onSessionActiveChanged = { active, peerName, micActive ->
+                    if (active && !peerName.isNullOrBlank()) {
+                        RemoteSessionForegroundService.startOrUpdate(appContext, peerName, micActive)
+                    } else {
+                        RemoteSessionForegroundService.stop(appContext)
+                    }
+                },
+            )
+        }
+        ensureBackendInitializedAsync()
+        val msg = unavailableBackendMessage()
+        postBanner(msg, isError = true)
+        val failedFlow = MutableStateFlow(
+            RemoteSessionUiState(
+                deviceId = params.deviceId,
+                endpointId = params.targetTicketOrEndpoint,
+                peerName = params.displayNameHint ?: shortenEndpointId(params.targetTicketOrEndpoint),
+                phase = SessionLifecyclePhase.FAILED,
+                errorMessage = msg,
+            ),
         )
+        return unreadyControllerProxy(failedFlow.asStateFlow()) { method, _ ->
+            if (method == "disconnect") failedFlow.update { it.copy(phase = SessionLifecyclePhase.CLOSED) }
+            Unit
+        }
     }
 
-    override fun activeSessionController(): RemoteSessionController? =
-        backend.activeSessionController()
+    override fun activeSessionController(): RemoteSessionController? = backendRef?.activeSessionController()
 
-    override fun openTerminal(
-        endpointOrTicket: String,
-        peerName: String,
-        pinOrPassword: String,
-    ): TerminalController = backend.openTerminal(endpointOrTicket, peerName, pinOrPassword)
+    override fun openTerminal(endpointOrTicket: String, peerName: String, pinOrPassword: String): TerminalController =
+        backendRef?.openTerminal(endpointOrTicket, peerName, pinOrPassword) ?: run {
+            ensureBackendInitializedAsync()
+            val msg = unavailableBackendMessage()
+            unreadyControllerProxy(
+                MutableStateFlow(TerminalUiState(peerName = peerName, endpointId = endpointOrTicket, errorMessage = msg)).asStateFlow(),
+            )
+        }
 
-    override fun openFileTransfer(
-        endpointOrTicket: String,
-        peerName: String,
-        pinOrPassword: String,
-    ): FileTransferController = backend.openFileTransfer(endpointOrTicket, peerName, pinOrPassword)
+    override fun openFileTransfer(endpointOrTicket: String, peerName: String, pinOrPassword: String): FileTransferController =
+        backendRef?.openFileTransfer(endpointOrTicket, peerName, pinOrPassword) ?: run {
+            ensureBackendInitializedAsync()
+            val msg = unavailableBackendMessage()
+            unreadyControllerProxy(
+                MutableStateFlow(FileTransferUiState(peerName = peerName, endpointId = endpointOrTicket, directoryError = msg)).asStateFlow(),
+            )
+        }
+
+    override fun openPortForward(endpointOrTicket: String, peerName: String, pinOrPassword: String): PortForwardController =
+        backendRef?.openPortForward(endpointOrTicket, peerName, pinOrPassword) ?: run {
+            ensureBackendInitializedAsync()
+            val msg = unavailableBackendMessage()
+            unreadyControllerProxy(
+                MutableStateFlow(PortForwardUiState(peerName = peerName, endpointId = endpointOrTicket, errorMessage = msg)).asStateFlow(),
+            ) { method, args ->
+                val portArg = (args?.firstOrNull() as? Int) ?: 8080
+                when (method) {
+                    "checkLocalPort" -> LocalPortCheckUi(portArg, false, PortForwardPresetUi.defaultSuggestedLocalPort(portArg), msg)
+                    "suggestLocalPort" -> PortForwardPresetUi.defaultSuggestedLocalPort(portArg)
+                    else -> Unit
+                }
+            }
+        }
+
+    override fun refreshRemoteApps(device: DeviceCardUi) = withBackendOrRetry { it.refreshRemoteApps(device) }
+
+    override fun addCustomRemoteApp(endpointId: String, name: String, executablePath: String, args: List<String>) {
+        val cleanName = name.trim()
+        val cleanPath = executablePath.trim()
+        if (cleanName.isEmpty() || cleanPath.isEmpty()) {
+            postBanner("请填写完整的应用名称与可执行文件路径", isError = true)
+            return
+        }
+        val epKey = endpointId.trim().lowercase()
+        val newItem = RemoteAppItemUi(
+            name = cleanName,
+            executablePath = cleanPath,
+            args = args.map(String::trim).filter(String::isNotEmpty),
+            isCustom = true,
+        )
+        val deduped = listOf(newItem) + customAppsCache.value[epKey].orEmpty().filterNot { it.stableKey == newItem.stableKey }
+        val updatedMap = localStore.saveCustomAppsForEndpoint(epKey, deduped)
+        customAppsCache.value = updatedMap
+        _state.update { cur ->
+            cur.copy(
+                deviceApps = mergeCustomAndBackendApps(cur.deviceApps, updatedMap),
+                bannerMessage = "已添加快速启动应用「$cleanName」",
+                bannerIsError = false,
+            )
+        }
+    }
+
+    override fun removeCustomRemoteApp(endpointId: String, executablePath: String) {
+        val epKey = endpointId.trim().lowercase()
+        val targetKey = executablePath.trim().lowercase()
+        val nextList = customAppsCache.value[epKey].orEmpty().filterNot { it.stableKey == targetKey }
+        val updatedMap = localStore.saveCustomAppsForEndpoint(epKey, nextList)
+        customAppsCache.value = updatedMap
+        _state.update { cur -> cur.copy(deviceApps = mergeCustomAndBackendApps(cur.deviceApps, updatedMap)) }
+    }
 
     override fun disconnectAllSessions(reason: String) {
-        backend.disconnectAllSessions(reason)
+        backendRef?.disconnectAllSessions(reason)
         RemoteSessionForegroundService.stop(appContext)
     }
 
     private fun syncMulticastAndLanState() {
         val shouldHold = assistTabVisible && _state.value.preferences.enableLanDiscovery
         val held = multicastLockGuard.updateDesiredState(shouldHold)
-        backend.setLanDiscoveryEnabled(held)
+        backendRef?.setLanDiscoveryEnabled(held)
         _state.update { it.copy(lanDiscoveryActive = held) }
     }
 
@@ -258,85 +413,57 @@ class AndroidConsoleBridge(
         _state.update { it.copy(bannerMessage = message, bannerIsError = isError) }
     }
 
-    private fun createDefaultBackend(): MobileRuntimeBackend =
-        runCatching {
-            RustMobileCoreBackend(
-                appContext = appContext,
-                keystoreProvider = keyProvider,
-                clipboardBridge = clipboardBridge,
-                safUriBridge = safUriBridge,
-            )
-        }.getOrElse {
-            InMemoryFallbackBackend()
+    private fun unavailableBackendMessage(): String =
+        lastInitFailure?.let { "远控内核初始化失败（${it.message ?: it.javaClass.simpleName}），正在重试初始化" }
+            ?: "正在初始化远控内核，请稍候再试"
+
+    private fun buildUnreadyDiagnosticLog(): String = buildString {
+        appendLine("=== nnDesk Mobile Diagnostics (Core Unready) ===")
+        appendLine("model=${Build.MANUFACTURER} ${Build.MODEL}, sdk=${Build.VERSION.SDK_INT}")
+        lastInitFailure?.let { appendLine("initError=${it.stackTraceToString()}") }
+    }
+
+    private fun mergeCustomAndBackendApps(
+        backendApps: Map<String, DeviceAppsSectionUi>,
+        customAppsByEp: Map<String, List<RemoteAppItemUi>>,
+    ): Map<String, DeviceAppsSectionUi> {
+        val allKeys = (backendApps.keys.map(String::lowercase) + customAppsByEp.keys.map(String::lowercase)).toSet()
+        if (allKeys.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, DeviceAppsSectionUi>(allKeys.size)
+        for (epKey in allKeys) {
+            val base = backendApps.entries.firstOrNull { it.key.equals(epKey, ignoreCase = true) }?.value
+                ?: DeviceAppsSectionUi()
+            out[epKey] = base.copy(customApps = customAppsByEp[epKey].orEmpty())
         }
+        return out
+    }
+
+    companion object {
+        private const val LOG_TAG = "NnDeskCore"
+    }
 }
 
 /**
- * 在尚未加载原生 `.so` 的环境（如纯 JVM 预览测试）下提供的干净无假数据兜底后端。
+ * 为尚未完成内核初始化前被调用的独立控制器生成安全只读错误代理（绝不返回虚假设备或目录数据）。
  */
-private class InMemoryFallbackBackend : MobileRuntimeBackend {
-    private val delegate = FakeConsoleBridge(
-        initialState = ConsoleUiState(
-            localEndpointId = "",
-            devices = emptyList(),
-            lanPeers = emptyList(),
-            recentPeers = emptyList(),
-        ),
-    )
-
-    override val state: StateFlow<ConsoleUiState> = delegate.state
-
-    override fun syncPreferences(preferences: MobilePreferencesUi) {
-        delegate.updatePreferences { preferences }
-    }
-
-    override fun onNetworkChanged() = Unit
-    override fun setLanDiscoveryEnabled(enabled: Boolean) = delegate.setAssistTabVisible(enabled)
-    override fun refreshDevices() = delegate.refreshDevices()
-    override fun renameDevice(deviceId: String, newName: String) = delegate.renameDevice(deviceId, newName)
-    override fun setDeviceFavorite(deviceId: String, favorite: Boolean) = delegate.setDeviceFavorite(deviceId, favorite)
-    override fun configureDeviceWol(deviceId: String, macAddress: String, broadcastAddr: String, port: Int) =
-        delegate.configureDeviceWol(deviceId, macAddress, broadcastAddr, port)
-    override fun wakeDevice(deviceId: String) = delegate.wakeDevice(deviceId)
-    override fun deleteDevice(deviceId: String) = delegate.deleteDevice(deviceId)
-    override fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand) =
-        delegate.triggerRemotePower(device, command)
-    override fun parseAssistInput(rawText: String): ParsedAssistInputUi = delegate.parseAssistInput(rawText)
-    override fun toggleRecentPeerFavorite(endpointId: String) = delegate.toggleRecentPeerFavorite(endpointId)
-    override fun removeRecentPeer(endpointId: String) = delegate.removeRecentPeer(endpointId)
-    override fun clearRecentPeers() = delegate.clearRecentPeers()
-    override fun probeServer(serverUrl: String) = delegate.probeServer(serverUrl)
-    override fun loginAccount(serverUrl: String, username: String, password: String) =
-        delegate.loginAccount(serverUrl, username, password)
-    override fun registerAccount(serverUrl: String, username: String, password: String, inviteCode: String?) =
-        delegate.registerAccount(serverUrl, username, password, inviteCode)
-    override fun syncAccountDevices() = delegate.syncAccountDevices()
-    override fun logoutAccount() = delegate.logoutAccount()
-
-    override fun exportDiagnosticLogs(): String = buildString {
-        appendLine("=== nnDesk Mobile Diagnostics ===")
-        appendLine("model=${Build.MANUFACTURER} ${Build.MODEL}")
-        appendLine("sdk=${Build.VERSION.SDK_INT}")
-        appendLine("backend=FallbackAdapter (native .so not loaded)")
-    }
-
-    override fun openRemoteSession(
-        params: ConnectSessionParams,
-        preferences: MobilePreferencesUi,
-        onSessionActiveChanged: (active: Boolean, peerName: String?, micActive: Boolean) -> Unit,
-    ): RemoteSessionController {
-        val ctrl = delegate.openRemoteSession(params)
-        onSessionActiveChanged(true, ctrl.state.value.peerName, false)
-        return ctrl
-    }
-
-    override fun activeSessionController(): RemoteSessionController? = delegate.activeSessionController()
-
-    override fun openTerminal(endpointOrTicket: String, peerName: String, pinOrPassword: String): TerminalController =
-        delegate.openTerminal(endpointOrTicket, peerName, pinOrPassword)
-
-    override fun openFileTransfer(endpointOrTicket: String, peerName: String, pinOrPassword: String): FileTransferController =
-        delegate.openFileTransfer(endpointOrTicket, peerName, pinOrPassword)
-
-    override fun disconnectAllSessions(reason: String) = delegate.disconnectAllSessions(reason)
-}
+private inline fun <reified T : Any> unreadyControllerProxy(
+    stateFlow: StateFlow<*>,
+    noinline customHandler: ((methodName: String, args: Array<out Any?>?) -> Any?)? = null,
+): T =
+    Proxy.newProxyInstance(
+        T::class.java.classLoader,
+        arrayOf(T::class.java),
+    ) { _, method, args ->
+        when (method.name) {
+            "getState" -> stateFlow
+            "equals" -> false
+            "hashCode" -> System.identityHashCode(stateFlow)
+            "toString" -> "UnreadyController(${T::class.java.simpleName})"
+            else -> customHandler?.invoke(method.name, args) ?: when (method.returnType) {
+                java.lang.Boolean.TYPE -> false
+                java.lang.Integer.TYPE -> 0
+                String::class.java -> ""
+                else -> Unit
+            }
+        }
+    } as T

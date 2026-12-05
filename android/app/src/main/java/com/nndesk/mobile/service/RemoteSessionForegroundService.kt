@@ -20,40 +20,61 @@ import com.nndesk.mobile.NnDeskApplication
 import com.nndesk.mobile.R
 
 /**
- * 远程桌面活跃会话轻量前台保活服务（适配 Android 14/15 `foregroundServiceType` 强校验）。
+ * 远程桌面活跃会话轻量前台保活服务（适配 Android 14/15 `foregroundServiceType` 与 5s 前台提升强校验）。
  *
- * 核心职责：
- * 1. 在远控活跃期维持 QUIC 连接与低延迟音频不被系统后台冻结；
- * 2. 常驻通知提供「返回远控」与「立即断开」两个一键动作；
- * 3. 在 `onTaskRemoved`（用户从最近任务划掉 App）时立即通知 Rust 断开会话，确保释放被控端修饰键与自适应虚拟屏。
+ * 核心职责与生命周期防崩保证：
+ * 1. 维护全局 `ServiceLifecycleState` 状态机：未发起启动时 `stop()` 严格空操作，绝不乱调 `stopService`；
+ * 2. 若 `ContextCompat.startForegroundService()` 已发出但 `onStartCommand` 尚未执行期间收到 `stop()`，
+ *    绝不提前 `stopService`（否则触发 Android 15 `ForegroundServiceDidNotStartInTimeException`），
+ *    而是标记 `pendingStopAfterPromote`，待 `onStartCommand` 先完成 `startForegroundCompat` 履约后同帧立即卸载；
+ * 3. `onStartCommand` 任意分支（含 `ACTION_STOP_SERVICE` / `ACTION_DISCONNECT_NOW`）若当前实例尚未完成
+ *    `startForeground`，均强制先执行一次 `startForegroundCompat` 再立刻 `stopForegroundCompat` + `stopSelf`。
  */
 class RemoteSessionForegroundService : Service() {
+
+    private var promotedInThisInstance: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_SERVICE -> {
-                stopForegroundCompat()
-                stopSelf()
+                ensureForegroundContractSatisfied(peerName = "远端电脑", micActive = false)
+                stopForegroundAndResetState()
                 return START_NOT_STICKY
             }
 
             ACTION_DISCONNECT_NOW -> {
-                NnDeskApplication.from(this)
-                    .consoleBridge
-                    .disconnectAllSessions("user_notification_disconnect")
-                stopForegroundCompat()
-                stopSelf()
+                ensureForegroundContractSatisfied(peerName = "远端电脑", micActive = false)
+                runCatching {
+                    NnDeskApplication.from(this)
+                        .consoleBridge
+                        .disconnectAllSessions("user_notification_disconnect")
+                }
+                stopForegroundAndResetState()
                 return START_NOT_STICKY
             }
 
             else -> {
                 val peerName = intent?.getStringExtra(EXTRA_PEER_NAME)?.ifBlank { null } ?: "远端电脑"
                 val micActive = intent?.getBooleanExtra(EXTRA_MIC_ACTIVE, false) == true
-                ensureNotificationChannel()
-                val notification = buildSessionNotification(peerName)
-                startForegroundCompat(notification, micActive)
+                promoteOrUpdateForeground(peerName = peerName, micActive = micActive)
+
+                val stopImmediately = synchronized(stateLock) {
+                    if (pendingStopAfterPromote) {
+                        pendingStopAfterPromote = false
+                        lifecycleState = ServiceLifecycleState.IDLE
+                        true
+                    } else {
+                        lifecycleState = ServiceLifecycleState.FOREGROUND_ACTIVE
+                        false
+                    }
+                }
+                if (stopImmediately) {
+                    stopForegroundCompat()
+                    promotedInThisInstance = false
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
         }
@@ -66,9 +87,51 @@ class RemoteSessionForegroundService : Service() {
                 .consoleBridge
                 .disconnectAllSessions("android_task_removed")
         }
-        stopForegroundCompat()
-        stopSelf()
+        stopForegroundAndResetState()
         super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        promotedInThisInstance = false
+        synchronized(stateLock) {
+            pendingStopAfterPromote = false
+            lifecycleState = ServiceLifecycleState.IDLE
+        }
+        super.onDestroy()
+    }
+
+    /**
+     * 若当前服务实例尚未调用过 `startForeground`，先挂一次通知满足系统 `startForegroundService` 5s 契约。
+     */
+    private fun ensureForegroundContractSatisfied(peerName: String, micActive: Boolean) {
+        if (!promotedInThisInstance) {
+            promoteOrUpdateForeground(peerName = peerName, micActive = micActive)
+        }
+    }
+
+    /**
+     * 创建通知渠道并调用 `startForeground` 进入或更新前台保活状态。
+     */
+    private fun promoteOrUpdateForeground(peerName: String, micActive: Boolean) {
+        ensureNotificationChannel()
+        val notification = buildSessionNotification(peerName)
+        startForegroundCompat(notification, micActive)
+        promotedInThisInstance = true
+    }
+
+    /**
+     * 退出前台通知、重置全局生命周期状态并销毁服务实例。
+     */
+    private fun stopForegroundAndResetState() {
+        if (promotedInThisInstance) {
+            stopForegroundCompat()
+            promotedInThisInstance = false
+        }
+        synchronized(stateLock) {
+            pendingStopAfterPromote = false
+            lifecycleState = ServiceLifecycleState.IDLE
+        }
+        stopSelf()
     }
 
     private fun startForegroundCompat(notification: Notification, micActive: Boolean) {
@@ -142,6 +205,12 @@ class RemoteSessionForegroundService : Service() {
     }
 
     companion object {
+        private enum class ServiceLifecycleState {
+            IDLE,
+            START_REQUESTED,
+            FOREGROUND_ACTIVE,
+        }
+
         private const val CHANNEL_ID = "nndesk_remote_session"
         private const val NOTIFICATION_ID = 4201
 
@@ -151,6 +220,10 @@ class RemoteSessionForegroundService : Service() {
 
         private const val EXTRA_PEER_NAME = "extra_peer_name"
         private const val EXTRA_MIC_ACTIVE = "extra_mic_active"
+
+        private val stateLock = Any()
+        private var lifecycleState = ServiceLifecycleState.IDLE
+        private var pendingStopAfterPromote = false
 
         /**
          * 启动或更新远控前台通知状态。
@@ -162,18 +235,55 @@ class RemoteSessionForegroundService : Service() {
                 putExtra(EXTRA_PEER_NAME, peerName)
                 putExtra(EXTRA_MIC_ACTIVE, micActive)
             }
+            synchronized(stateLock) {
+                pendingStopAfterPromote = false
+                if (lifecycleState == ServiceLifecycleState.IDLE) {
+                    lifecycleState = ServiceLifecycleState.START_REQUESTED
+                }
+            }
             runCatching {
                 ContextCompat.startForegroundService(appCtx, intent)
+            }.onFailure {
+                synchronized(stateLock) {
+                    lifecycleState = ServiceLifecycleState.IDLE
+                    pendingStopAfterPromote = false
+                }
             }
         }
 
         /**
-         * 远控结束时立即停止并移除通知栏常驻卡片。
+         * 安全请求停止远控前台保活服务：
+         * - 若从未启动（`IDLE`），直接返回不触碰系统服务；
+         * - 若 `startForegroundService` 已入队但尚未执行 `startForeground`（`START_REQUESTED`），
+         *   仅置位 `pendingStopAfterPromote`，由 `onStartCommand` 完成前台履约后同帧卸载；
+         * - 若已处于 `FOREGROUND_ACTIVE`，派发 `ACTION_STOP_SERVICE` 平滑退出前台并停止服务。
          */
         fun stop(context: Context) {
             val appCtx = context.applicationContext
-            runCatching {
-                appCtx.stopService(Intent(appCtx, RemoteSessionForegroundService::class.java))
+            val dispatchStopIntent = synchronized(stateLock) {
+                when (lifecycleState) {
+                    ServiceLifecycleState.IDLE -> false
+                    ServiceLifecycleState.START_REQUESTED -> {
+                        pendingStopAfterPromote = true
+                        false
+                    }
+                    ServiceLifecycleState.FOREGROUND_ACTIVE -> {
+                        pendingStopAfterPromote = true
+                        true
+                    }
+                }
+            }
+            if (dispatchStopIntent) {
+                runCatching {
+                    val stopIntent = Intent(appCtx, RemoteSessionForegroundService::class.java).apply {
+                        action = ACTION_STOP_SERVICE
+                    }
+                    appCtx.startService(stopIntent)
+                }.onFailure {
+                    runCatching {
+                        appCtx.stopService(Intent(appCtx, RemoteSessionForegroundService::class.java))
+                    }
+                }
             }
         }
     }

@@ -133,6 +133,7 @@ data class ConsoleUiState(
     val lanDiscoveryActive: Boolean = false,
     val account: AccountStateUi = AccountStateUi(),
     val preferences: MobilePreferencesUi = MobilePreferencesUi(),
+    val deviceApps: Map<String, DeviceAppsSectionUi> = emptyMap(),
     val bannerMessage: String? = null,
     val bannerIsError: Boolean = false,
 )

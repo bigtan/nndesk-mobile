@@ -23,34 +23,42 @@ data class StagedUploadFile(
  *
  * 设计原因：避免申请 `MANAGE_EXTERNAL_STORAGE` 流氓全盘权限，
  * 将系统选择器授权的单次 `Uri` 安全转存至应用专属 `cacheDir` 供底层流式分块发送/BLAKE3 校验，
- * 并在下载校验通过后写回用户指定 `Uri` 或唤起原生系统分享面板。
+ * 并在上传终态（完成/取消/失败）及下载写回后立即回收临时文件，同时在冷启动异步清理超过 1 小时的陈旧残留。
  */
 class SafUriFileBridge(context: Context) {
     private val appContext = context.applicationContext
-    private val uploadStagingDir = File(appContext.cacheDir, "transfers/upload")
-    private val downloadStagingDir = File(appContext.cacheDir, "transfers/download")
-    private val diagnosticsDir = File(appContext.cacheDir, "diagnostics")
+    private val cacheRootDir = appContext.cacheDir
+    private val uploadStagingDir = File(cacheRootDir, "transfers/upload")
+    private val downloadStagingDir = File(cacheRootDir, "transfers/download")
+    private val diagnosticsDir = File(cacheRootDir, "diagnostics")
 
     /**
      * 读取 SAF `Uri` 元数据并流式落盘至临时上传目录（须在后台 IO 线程调用）。
+     * 若中途发生读取或写入异常，立即清理半成品文件杜绝残留。
      */
-    fun stageUploadUri(uri: Uri): StagedUploadFile {
+    fun stageUploadUri(uri: Uri, targetFileOverride: File? = null): StagedUploadFile {
         if (!uploadStagingDir.exists()) uploadStagingDir.mkdirs()
         val displayName = sanitizeFileName(queryDisplayName(uri) ?: "upload_${System.currentTimeMillis()}")
-        val uniqueFile = File(uploadStagingDir, "${UUID.randomUUID()}_$displayName")
-        val resolver = appContext.contentResolver
-        val input = resolver.openInputStream(uri)
-            ?: throw IllegalStateException("无法读取所选手机文件：$displayName")
-        input.use { inStream ->
-            uniqueFile.outputStream().use { outStream ->
-                inStream.copyTo(outStream, DEFAULT_BUFFER_SIZE)
+        val uniqueFile = targetFileOverride ?: File(uploadStagingDir, "${UUID.randomUUID()}_$displayName")
+        uniqueFile.parentFile?.let { parent -> if (!parent.exists()) parent.mkdirs() }
+        try {
+            val resolver = appContext.contentResolver
+            val input = resolver.openInputStream(uri)
+                ?: throw IllegalStateException("无法读取所选手机文件：$displayName")
+            input.use { inStream ->
+                uniqueFile.outputStream().use { outStream ->
+                    inStream.copyTo(outStream, DEFAULT_BUFFER_SIZE)
+                }
             }
+            return StagedUploadFile(
+                localFile = uniqueFile,
+                displayName = displayName,
+                sizeBytes = uniqueFile.length(),
+            )
+        } catch (err: Throwable) {
+            deleteStagedFile(uniqueFile)
+            throw err
         }
-        return StagedUploadFile(
-            localFile = uniqueFile,
-            displayName = displayName,
-            sizeBytes = uniqueFile.length(),
-        )
     }
 
     /**
@@ -60,6 +68,26 @@ class SafUriFileBridge(context: Context) {
         if (!downloadStagingDir.exists()) downloadStagingDir.mkdirs()
         val safeName = sanitizeFileName(remoteFileName)
         return File(downloadStagingDir, "${UUID.randomUUID()}_$safeName")
+    }
+
+    /**
+     * 立即安全删除位于应用 `cacheDir` 管控范围内的临时上传/下载文件及其 `.nndpart` 分片文件。
+     */
+    fun deleteStagedFile(file: File?): Boolean =
+        safeDeleteUnderRoot(cacheRootDir, file)
+
+    /**
+     * 扫描上传、下载与诊断缓存目录，异步清理遗留超过 [maxAgeMillis]（默认 1 小时）的陈旧临时文件。
+     */
+    fun cleanupStaleTransferCache(
+        maxAgeMillis: Long = STALE_CACHE_MAX_AGE_MS,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Int {
+        var deletedCount = 0
+        deletedCount += purgeStaleFilesInDirectory(uploadStagingDir, maxAgeMillis, nowMillis)
+        deletedCount += purgeStaleFilesInDirectory(downloadStagingDir, maxAgeMillis, nowMillis)
+        deletedCount += purgeStaleFilesInDirectory(diagnosticsDir, maxAgeMillis, nowMillis)
+        return deletedCount
     }
 
     /**
@@ -126,6 +154,9 @@ class SafUriFileBridge(context: Context) {
     }
 
     companion object {
+        /** 陈旧上传/下载临时缓存保留上限：1 小时（毫秒）。 */
+        const val STALE_CACHE_MAX_AGE_MS: Long = 60L * 60L * 1_000L
+
         /**
          * 清洗外部文件名中的路径分隔符与 `..` 序列，防止路径穿越风险。
          */
@@ -137,6 +168,57 @@ class SafUriFileBridge(context: Context) {
                 .replace(Regex("""[\u0000-\u001F]"""), "")
                 .trim()
             return base.ifEmpty { "file.bin" }
+        }
+
+        /**
+         * 仅当目标文件规范路径严格位于 [rootDir] 内部时执行删除，并连带清理同名 `.nndpart` 临时文件。
+         */
+        fun safeDeleteUnderRoot(rootDir: File, target: File?): Boolean {
+            if (target == null) return false
+            return runCatching {
+                val canonicalRoot = rootDir.canonicalFile.path
+                val canonicalTarget = target.canonicalFile
+                val prefix = if (canonicalRoot.endsWith(File.separator)) {
+                    canonicalRoot
+                } else {
+                    canonicalRoot + File.separator
+                }
+                if (!canonicalTarget.path.startsWith(prefix)) {
+                    return false
+                }
+                val partSibling = File(canonicalTarget.parentFile, "${canonicalTarget.name}.nndpart")
+                val partDeleted = if (partSibling.exists()) partSibling.delete() else false
+                val mainDeleted = if (canonicalTarget.exists() && canonicalTarget.isFile) {
+                    canonicalTarget.delete()
+                } else {
+                    false
+                }
+                mainDeleted || partDeleted
+            }.getOrDefault(false)
+        }
+
+        /**
+         * 递归清理目录中最后修改时间早于 `nowMillis - maxAgeMillis` 的陈旧临时文件。
+         */
+        fun purgeStaleFilesInDirectory(
+            directory: File,
+            maxAgeMillis: Long,
+            nowMillis: Long = System.currentTimeMillis(),
+        ): Int {
+            if (!directory.exists() || !directory.isDirectory) return 0
+            val cutoff = nowMillis - maxAgeMillis.coerceAtLeast(0L)
+            var deleted = 0
+            val children = directory.listFiles() ?: return 0
+            for (child in children) {
+                if (child.isDirectory) {
+                    deleted += purgeStaleFilesInDirectory(child, maxAgeMillis, nowMillis)
+                } else if (child.isFile && child.lastModified() <= cutoff) {
+                    if (runCatching { child.delete() }.getOrDefault(false)) {
+                        deleted += 1
+                    }
+                }
+            }
+            return deleted
         }
     }
 }

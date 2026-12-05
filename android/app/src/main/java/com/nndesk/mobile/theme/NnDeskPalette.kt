@@ -6,6 +6,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.nndesk.mobile.bridge.RemoteAppCategoryUi
 
 /**
  * 外观主题三态偏好，与桌面端 `ThemePreference` 保持 1:1 语义一致。
@@ -60,6 +61,13 @@ data class NnDeskColorScheme(
     val heroOrbInner: Color,
     val heroOrbBorder: Color,
     val heroOrbGlow: Color,
+    val heroSkyTop: Color,
+    val heroSkyBottom: Color,
+    val heroRibbonDeep: Color,
+    val heroRibbonPrimary: Color,
+    val heroRibbonSecondary: Color,
+    val heroRibbonHighlight: Color,
+    val heroBottomScrim: Color,
     val heroCtaBg: Color,
     val heroCtaBorder: Color,
     val videoCanvasBackdrop: Color,
@@ -76,6 +84,15 @@ data class NnDeskColorScheme(
     val osMacos: Color,
     val osLinux: Color,
     val osOffline: Color,
+    val appTileBrowser: Color,
+    val appTileTerminal: Color,
+    val appTileCode: Color,
+    val appTileGame: Color,
+    val appTileExplorer: Color,
+    val appTileOffice: Color,
+    val appTileMedia: Color,
+    val appTileChat: Color,
+    val appTileSystem: Color,
     val termBg: Color,
     val termFg: Color,
     val termCursor: Color,
@@ -94,6 +111,23 @@ data class NnDeskColorScheme(
             successPillBg to primaryForeground
         } else {
             hover to subtle
+        }
+
+    /**
+     * 按远端应用分类返回「快速启动」圆角图标底色与前景矢量色，零业务侧色值字面量。
+     */
+    fun remoteAppIconColors(category: RemoteAppCategoryUi): Pair<Color, Color> =
+        when (category) {
+            RemoteAppCategoryUi.BROWSER -> appTileBrowser to primaryForeground
+            RemoteAppCategoryUi.TERMINAL -> appTileTerminal to hudAccent
+            RemoteAppCategoryUi.CODE_IDE -> appTileCode to primaryForeground
+            RemoteAppCategoryUi.GAME -> appTileGame to primaryForeground
+            RemoteAppCategoryUi.FILE_EXPLORER -> appTileExplorer to primaryForeground
+            RemoteAppCategoryUi.OFFICE_DOC -> appTileOffice to primaryForeground
+            RemoteAppCategoryUi.MEDIA_CREATIVE -> appTileMedia to primaryForeground
+            RemoteAppCategoryUi.CHAT_SOCIAL -> appTileChat to primaryForeground
+            RemoteAppCategoryUi.SYSTEM_TOOL -> appTileSystem to primaryForeground
+            RemoteAppCategoryUi.GENERIC_APP -> accent to primaryForeground
         }
 }
 
@@ -152,6 +186,13 @@ object NnDeskPalette {
             heroOrbInner = heroIndigo.copy(alpha = 0.18f),
             heroOrbBorder = white.copy(alpha = 0.10f),
             heroOrbGlow = heroBlue.copy(alpha = 0.32f),
+            heroSkyTop = Color(0xFFBBD7F6),
+            heroSkyBottom = Color(0xFF7CAEE8),
+            heroRibbonDeep = Color(0xFF002D9C),
+            heroRibbonPrimary = Color(0xFF0B57D0),
+            heroRibbonSecondary = Color(0xFF2581F8),
+            heroRibbonHighlight = Color(0xFF7CC4FF),
+            heroBottomScrim = Color(0xBD09152E),
             heroCtaBg = slate900.copy(alpha = 0.58f),
             heroCtaBorder = white.copy(alpha = 0.28f),
             videoCanvasBackdrop = Color(0xFF000000),
@@ -168,6 +209,15 @@ object NnDeskPalette {
             osMacos = Color(0xFF27272A),
             osLinux = Color(0xFFEA580C),
             osOffline = Color(0xFF9CA3AF),
+            appTileBrowser = Color(0xFF0284C7),
+            appTileTerminal = Color(0xFF1E293B),
+            appTileCode = Color(0xFF4F46E5),
+            appTileGame = Color(0xFFE11D48),
+            appTileExplorer = Color(0xFFD97706),
+            appTileOffice = Color(0xFF2563EB),
+            appTileMedia = Color(0xFF7C3AED),
+            appTileChat = Color(0xFF059669),
+            appTileSystem = Color(0xFF0D9488),
             termBg = Color(0xFFFAFBFC),
             termFg = Color(0xFF1E293B),
             termCursor = Color(0xFF2563EB),
@@ -244,6 +294,13 @@ object NnDeskPalette {
             heroOrbInner = heroIndigo.copy(alpha = 0.16f),
             heroOrbBorder = white.copy(alpha = 0.10f),
             heroOrbGlow = heroBlue.copy(alpha = 0.30f),
+            heroSkyTop = Color(0xFF10244A),
+            heroSkyBottom = Color(0xFF09152E),
+            heroRibbonDeep = Color(0xFF062C80),
+            heroRibbonPrimary = Color(0xFF145CE0),
+            heroRibbonSecondary = Color(0xFF3388FF),
+            heroRibbonHighlight = Color(0xFF7EC8FF),
+            heroBottomScrim = Color(0xCC060D1D),
             heroCtaBg = slate900.copy(alpha = 0.64f),
             heroCtaBorder = white.copy(alpha = 0.28f),
             videoCanvasBackdrop = black,
@@ -260,6 +317,15 @@ object NnDeskPalette {
             osMacos = Color(0xFF3F3F46),
             osLinux = Color(0xFFEA580C),
             osOffline = Color(0xFF6B7280),
+            appTileBrowser = Color(0xFF0369A1),
+            appTileTerminal = Color(0xFF0F172A),
+            appTileCode = Color(0xFF4338CA),
+            appTileGame = Color(0xFFBE123C),
+            appTileExplorer = Color(0xFFB45309),
+            appTileOffice = Color(0xFF1D4ED8),
+            appTileMedia = Color(0xFF6D28D9),
+            appTileChat = Color(0xFF047857),
+            appTileSystem = Color(0xFF0F766E),
             termBg = Color(0xFF0F1218),
             termFg = Color(0xFFE2E8F0),
             termCursor = Color(0xFF60A5FA),
