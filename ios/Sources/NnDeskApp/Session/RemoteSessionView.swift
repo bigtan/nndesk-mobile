@@ -1,0 +1,419 @@
+// @author kongweiguang
+#if canImport(SwiftUI) && canImport(UIKit)
+import Foundation
+import NnDeskIOSCore
+import SwiftUI
+import UIKit
+
+/// 横屏沉浸式远程桌面顶层视窗（`RemoteSessionView`）：
+/// 1. 启用 `.persistentSystemOverlays(.hidden)` 自动隐藏底部 Home Indicator 与顶部状态栏，并精细传递灵动岛（Dynamic Island）安全边距；
+/// 2. **上层独立裁切视口（`.clipped()`）**：将 `SampleBufferVideoView`、`CursorOverlayCanvas` 与 `TouchGestureOverlay`
+///    共置于同一严格裁剪容器内，底部弹起内置 PC 键盘或系统中文输入法时自动按光标位置上推聚焦，**绝不越界穿透到键盘之上**；
+/// 3. **零背景重影**：打开控制中心或文件/端口映射/终端抽屉时自动隐藏贴边悬浮球与顶部 HUD 微胶囊；
+/// 4. **零卡键生命周期守卫**：切入 `观看模式`、退后台、失焦或退出远控时立即释放全部修饰键与鼠标拖拽锁。
+@MainActor
+public struct RemoteSessionView: View {
+    @Environment(\.nnDeskColors) private var colors
+    @Environment(\.nnDeskMetrics) private var metrics
+    @Environment(\.nnDeskMotion) private var motion
+
+    @Bindable public var store: RemoteSessionStore
+    public let externalOverlayOpen: Bool
+    public let onToggleLandscape: () -> Void
+    public let onOpenFileTransfer: () -> Void
+    public let onOpenTerminal: () -> Void
+    public let onOpenPortForward: () -> Void
+    public let onExitSession: () -> Void
+
+    @State private var systemKeyboardHeightPts: CGFloat = 0
+    @State private var externalMouseActive: Bool = false
+    @State private var touchRipple: DirectTouchRippleSnapshot?
+    @State private var rippleTask: Task<Void, Never>?
+
+    public init(
+        store: RemoteSessionStore,
+        externalOverlayOpen: Bool = false,
+        onToggleLandscape: @escaping () -> Void = {},
+        onOpenFileTransfer: @escaping () -> Void,
+        onOpenTerminal: @escaping () -> Void,
+        onOpenPortForward: @escaping () -> Void,
+        onExitSession: @escaping () -> Void
+    ) {
+        self.store = store
+        self.externalOverlayOpen = externalOverlayOpen
+        self.onToggleLandscape = onToggleLandscape
+        self.onOpenFileTransfer = onOpenFileTransfer
+        self.onOpenTerminal = onOpenTerminal
+        self.onOpenPortForward = onOpenPortForward
+        self.onExitSession = onExitSession
+    }
+
+    private var effectiveKeyboardMode: SessionKeyboardMode {
+        store.snapshot.interactionMode == .viewOnly ? .hidden : store.keyboardMode
+    }
+
+    private var anyOverlayOpen: Bool {
+        externalOverlayOpen || store.activeDrawer != .none
+    }
+
+    public var body: some View {
+        GeometryReader { proxy in
+            let fullSize = proxy.size
+            let insets = proxy.safeAreaInsets
+            let bottomOccluded = computeBottomOccludedHeight(fullSize: fullSize, safeAreaInsets: insets)
+            let visibleHeight = max(fullSize.height - bottomOccluded, 1.0)
+
+            ZStack(alignment: .topLeading) {
+                colors.videoCanvasBackdrop
+                    .ignoresSafeArea()
+
+                VStack(spacing: 0) {
+                    // 上层独立物理裁切视口：视频硬解层 + 0ms 本地光标 + 触控/键鼠直通层严格同域裁剪
+                    ZStack(alignment: .topLeading) {
+                        SampleBufferVideoView(
+                            viewport: store.viewport,
+                            videoRenderer: store.videoRenderer
+                        )
+                        .frame(width: fullSize.width, height: visibleHeight)
+
+                        CursorOverlayCanvas(
+                            interactionMode: store.snapshot.interactionMode,
+                            externalMouseActive: externalMouseActive,
+                            cursorNormalized: store.localCursorNormalized,
+                            remoteCursor: store.cursor,
+                            viewport: store.viewport,
+                            touchRipple: touchRipple
+                        )
+                        .frame(width: fullSize.width, height: visibleHeight)
+
+                        TouchGestureOverlay(
+                            store: store,
+                            isCanvasFirstResponderDesired: effectiveKeyboardMode != .systemIme && !anyOverlayOpen,
+                            onDirectTouchRipple: { point in
+                                triggerTapRipple(at: point)
+                            },
+                            onExternalMouseDetected: {
+                                externalMouseActive = true
+                            },
+                            onExternalKeyboardDetected: {
+                                if store.keyboardMode == .builtinPc {
+                                    store.setKeyboardMode(.hidden)
+                                }
+                            }
+                        )
+                        .frame(width: fullSize.width, height: visibleHeight)
+
+                        if !anyOverlayOpen {
+                            topTelemetryAndStatusOverlay(safeAreaInsets: insets)
+                        }
+
+                        VirtualMouseCapsuleView(
+                            store: store,
+                            containerSize: CGSize(width: fullSize.width, height: visibleHeight),
+                            safeAreaInsets: insets,
+                            hiddenByOverlay: anyOverlayOpen
+                        )
+
+                        FloatingControlBallView(
+                            store: store,
+                            containerSize: CGSize(width: fullSize.width, height: visibleHeight),
+                            safeAreaInsets: insets,
+                            hiddenByOverlay: externalOverlayOpen,
+                            onTapOpenControlCenter: {
+                                store.activeDrawer = .controlCenter
+                            }
+                        )
+                    }
+                    .frame(width: fullSize.width, height: visibleHeight)
+                    .clipped()
+                    .coordinateSpace(name: "sessionUpperViewport")
+
+                    // 下层虚拟键盘停靠坞（完全位于 `.clipped()` 裁切区之外，零光标越界）
+                    bottomKeyboardDock(fullSize: fullSize, safeAreaInsets: insets)
+                }
+
+                // 建连多阶段握手或失败恢复居中轻卡片（随时可取消，绝不死锁）
+                lifecycleStateCardOverlay
+
+                // 毛玻璃控制中心抽屉
+                if store.activeDrawer == .controlCenter {
+                    ControlCenterSheetView(
+                        store: store,
+                        containerSize: fullSize,
+                        safeAreaInsets: insets,
+                        onDismiss: {
+                            store.activeDrawer = .none
+                        },
+                        onToggleLandscape: onToggleLandscape,
+                        onOpenFileTransfer: onOpenFileTransfer,
+                        onOpenTerminal: onOpenTerminal,
+                        onOpenPortForward: onOpenPortForward,
+                        onExitSession: onExitSession
+                    )
+                }
+            }
+            .onAppear {
+                refreshDeviceMaxFps()
+                syncViewport(fullSize: fullSize, bottomOccluded: bottomOccluded)
+            }
+            .onChange(of: fullSize) { _, nextSize in
+                let nextOccluded = computeBottomOccludedHeight(fullSize: nextSize, safeAreaInsets: insets)
+                syncViewport(fullSize: nextSize, bottomOccluded: nextOccluded)
+            }
+            .onChange(of: bottomOccluded) { _, nextOccluded in
+                syncViewport(fullSize: fullSize, bottomOccluded: nextOccluded)
+            }
+        }
+        .ignoresSafeArea(.container)
+        .ignoresSafeArea(.keyboard)
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
+        .onChange(of: store.snapshot.interactionMode) { _, nextMode in
+            if nextMode == .viewOnly {
+                store.releaseAllModifiersAndLocks()
+                store.setKeyboardMode(.hidden)
+            }
+        }
+        .onChange(of: store.snapshot.phase) { _, nextPhase in
+            if nextPhase == .closed {
+                onExitSession()
+            } else if nextPhase != .streaming {
+                store.releaseAllModifiersAndLocks()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            updateSystemKeyboardHeight(from: note)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            systemKeyboardHeightPts = 0
+        }
+        .onDisappear {
+            rippleTask?.cancel()
+            store.releaseAllModifiersAndLocks()
+        }
+    }
+
+    // MARK: - 底部键盘坞与遮挡高度计算
+
+    @ViewBuilder
+    private func bottomKeyboardDock(fullSize: CGSize, safeAreaInsets: EdgeInsets) -> some View {
+        switch effectiveKeyboardMode {
+        case .hidden:
+            EmptyView()
+        case .builtinPc:
+            PcVirtualKeyboardView(
+                store: store,
+                containerSize: fullSize,
+                safeAreaInsets: safeAreaInsets
+            )
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        case .systemIme:
+            VStack(spacing: 0) {
+                ExtendedShortcutBarView(
+                    store: store,
+                    safeAreaInsets: safeAreaInsets
+                )
+                if systemKeyboardHeightPts > 0 {
+                    NnDeskPalette.clear
+                        .frame(height: systemKeyboardHeightPts)
+                }
+            }
+        }
+    }
+
+    private func computeBottomOccludedHeight(fullSize: CGSize, safeAreaInsets: EdgeInsets) -> CGFloat {
+        switch effectiveKeyboardMode {
+        case .hidden:
+            return 0
+        case .builtinPc:
+            let contentH = PcVirtualKeyboardView.preferredContentHeight(
+                for: fullSize,
+                ratio: metrics.pcKeyboardLandscapeHeightRatio
+            )
+            return contentH + max(safeAreaInsets.bottom, 5) + 4
+        case .systemIme:
+            return CGFloat(metrics.shortcutBarHeight) + systemKeyboardHeightPts
+        }
+    }
+
+    private func syncViewport(fullSize: CGSize, bottomOccluded: CGFloat) {
+        guard fullSize.width > 1, fullSize.height > 1 else { return }
+        withAnimation(motion.transitionAnimation) {
+            store.updateViewportGeometry(
+                size: ViewportSize(width: fullSize.width, height: fullSize.height),
+                bottomOccludedPts: Double(max(bottomOccluded, 0))
+            )
+        }
+    }
+
+    private func updateSystemKeyboardHeight(from notification: Notification) {
+        guard let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
+            return
+        }
+        let screenBounds = UIScreen.main.bounds
+        let overlap = max(0, screenBounds.maxY - endFrame.minY)
+        systemKeyboardHeightPts = overlap
+    }
+
+    private func refreshDeviceMaxFps() {
+        let maxHz = UIScreen.main.maximumFramesPerSecond
+        store.maxScreenFps = Int32(min(max(maxHz, 60), 120))
+    }
+
+    // MARK: - 顶部穿透式微胶囊与网络重连/观看模式提示条
+
+    private func topTelemetryAndStatusOverlay(safeAreaInsets: EdgeInsets) -> some View {
+        let topPad = max(safeAreaInsets.top + 6, 8)
+        let trailPad = max(safeAreaInsets.trailing + 12, 14)
+        let leadPad = max(safeAreaInsets.leading + 12, 14)
+
+        return VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                if store.snapshot.interactionMode == .viewOnly {
+                    HStack(spacing: 5) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(colors.warning)
+                        Text("观看模式")
+                            .font(.system(size: CGFloat(metrics.fontMicro), weight: .semibold))
+                            .foregroundStyle(colors.hudForeground)
+                        Button {
+                            store.setInteractionMode(.mousePointer)
+                        } label: {
+                            Text("解锁操控")
+                                .font(.system(size: CGFloat(metrics.fontMicro), weight: .semibold))
+                                .foregroundStyle(colors.accent)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule(style: .continuous).fill(colors.hudSurface))
+                    .overlay(Capsule(style: .continuous).strokeBorder(colors.hudBorder, lineWidth: 1))
+                }
+
+                Spacer(minLength: 4)
+
+                if store.hudVisible && store.snapshot.phase == .streaming {
+                    Text(store.snapshot.headerTelemetryLine)
+                        .font(.system(size: CGFloat(metrics.monoXs), weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(colors.hudForeground)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule(style: .continuous).fill(colors.hudSurface))
+                        .overlay(Capsule(style: .continuous).strokeBorder(colors.hudBorder, lineWidth: 1))
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.top, topPad)
+            .padding(.leading, leadPad)
+            .padding(.trailing, trailPad)
+
+            if store.snapshot.phase == .reconnecting {
+                reconnectingBanner
+            }
+        }
+    }
+
+    private var reconnectingBanner: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .tint(colors.warning)
+                .controlSize(.small)
+            Text("网络切换，正在重连（第 \(max(store.snapshot.reconnectAttempt, 1)) 次）…")
+                .font(.system(size: CGFloat(metrics.fontXs), weight: .medium))
+                .foregroundStyle(colors.hudForeground)
+                .lineLimit(1)
+            Button("立即重试") {
+                Task { await store.reconnect() }
+            }
+            .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
+            .foregroundStyle(colors.accent)
+            .buttonStyle(.plain)
+
+            Button("退出") {
+                onExitSession()
+            }
+            .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
+            .foregroundStyle(colors.danger)
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Capsule(style: .continuous).fill(colors.hudSurface))
+        .overlay(Capsule(style: .continuous).strokeBorder(colors.warning.opacity(0.45), lineWidth: 1))
+    }
+
+    // MARK: - 握手与失败恢复轻卡片
+
+    @ViewBuilder
+    private var lifecycleStateCardOverlay: some View {
+        let phase = store.snapshot.phase
+        let isHandshake = phase == .connecting || phase == .authenticating || phase == .negotiating || phase == .disconnecting
+        if isHandshake || phase == .failed {
+            let cardShape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusCard), style: .continuous)
+            ZStack {
+                colors.scrim.ignoresSafeArea()
+
+                VStack(spacing: 12) {
+                    if phase == .failed {
+                        Image(systemName: "wifi.exclamationmark")
+                            .font(.system(size: 26, weight: .semibold))
+                            .foregroundStyle(colors.danger)
+
+                        Text("连接未能建立")
+                            .font(.system(size: CGFloat(metrics.fontHeading), weight: .semibold))
+                            .foregroundStyle(colors.foreground)
+
+                        Text(store.snapshot.lastError ?? "远端主机未响应或网络不可达，请检查设备在线状态后重试。")
+                            .font(.system(size: CGFloat(metrics.fontSm)))
+                            .foregroundStyle(colors.muted)
+                            .multilineTextAlignment(.center)
+
+                        HStack(spacing: 10) {
+                            OutlineActionButton(title: "返回", action: onExitSession)
+                            PrimaryActionButton(title: "重新连接") {
+                                Task { await store.reconnect() }
+                            }
+                        }
+                    } else {
+                        ProgressView()
+                            .tint(colors.accent)
+                            .controlSize(.regular)
+
+                        Text(store.snapshot.remoteHostName.isEmpty ? "远端电脑" : store.snapshot.remoteHostName)
+                            .font(.system(size: CGFloat(metrics.fontHeading), weight: .semibold))
+                            .foregroundStyle(colors.foreground)
+
+                        Text(phase.statusLabel)
+                            .font(.system(size: CGFloat(metrics.fontSm)))
+                            .foregroundStyle(colors.muted)
+
+                        OutlineActionButton(title: "取消连接", action: onExitSession)
+                            .frame(maxWidth: 160)
+                    }
+                }
+                .padding(20)
+                .frame(minWidth: 260, maxWidth: 340)
+                .background(cardShape.fill(colors.popupSurface))
+                .overlay(cardShape.strokeBorder(colors.popupBorder, lineWidth: 1))
+            }
+        }
+    }
+
+    private func triggerTapRipple(at point: CGPoint) {
+        rippleTask?.cancel()
+        touchRipple = DirectTouchRippleSnapshot(point: point, progress: 0.15)
+        rippleTask = Task { @MainActor in
+            let steps = 4
+            for idx in 1...steps {
+                try? await Task.sleep(nanoseconds: 32_000_000)
+                guard !Task.isCancelled else { return }
+                touchRipple = DirectTouchRippleSnapshot(point: point, progress: Double(idx) / Double(steps))
+            }
+            touchRipple = nil
+        }
+    }
+}
+#endif
