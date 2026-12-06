@@ -135,6 +135,10 @@ extension RemoteSessionStore {
     // MARK: - 控制中心全量实时控制开关
 
     public func setInteractionMode(_ mode: SessionInteractionMode) {
+        if mode != .viewOnly && !snapshot.grantedFullControl {
+            onToast?("被控端仅授予观看权限，无法切换为操控模式", .warning)
+            return
+        }
         if mode == .viewOnly {
             releaseAllModifiersAndLocks()
             keyboardMode = .hidden
@@ -283,13 +287,22 @@ extension RemoteSessionStore {
     }
 
     public func sendClipboardText(_ text: String) async {
-        guard let client, !text.isEmpty else { return }
+        guard !text.isEmpty else {
+            notifyClipboardEmpty()
+            return
+        }
+        guard let client else { return }
         do {
             try await client.sendClipboardText(text)
             onToast?("已同步剪贴板到远端电脑", .success)
         } catch {
             onToast?(LiveRustTypeMappers.describeError(error), .error)
         }
+    }
+
+    /// 供本地系统粘贴板为空时触发轻提示，避免用户点击「发送剪贴板」无任何反馈。
+    public func notifyClipboardEmpty() {
+        onToast?("当前剪贴板为空，暂无可同步文本", .info)
     }
 
     // MARK: - 内部指令派发辅助

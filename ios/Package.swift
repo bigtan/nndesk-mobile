@@ -77,21 +77,10 @@ let package = Package(
         .macOS(.v14),
     ],
     products: [
-        .executable(
+        // xtool 1.24.0 工程产品契约：主包必须且仅暴露单一 `.library(name: "NnDeskApp")`，由 xtool 合成入口包装。
+        .library(
             name: "NnDeskApp",
             targets: ["NnDeskApp"]
-        ),
-        .library(
-            name: "NnDeskIOSCore",
-            targets: ["NnDeskIOSCore"]
-        ),
-        .library(
-            name: "NnDeskIOSMedia",
-            targets: ["NnDeskIOSMedia"]
-        ),
-        .library(
-            name: "NnDeskIOSPlatform",
-            targets: ["NnDeskIOSPlatform"]
         ),
     ],
     targets: [
@@ -127,7 +116,7 @@ let package = Package(
             path: "Sources/NnDeskIOSPlatform",
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
-        .executableTarget(
+        .target(
             name: "NnDeskApp",
             dependencies: [
                 "NnDeskIOSCore",

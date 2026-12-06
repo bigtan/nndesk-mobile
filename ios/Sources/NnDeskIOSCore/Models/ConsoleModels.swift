@@ -99,6 +99,28 @@ public enum ConnectionAuthKind: String, Codable, Sendable {
     case temporaryPin
     case unattendedPassword
     case trustedPeer
+
+    /// 统一清洗用户输入凭据并判定鉴权类型：
+    /// - 同账号受信任电脑直接走 `.trustedPeer` 免密直连；
+    /// - 非同账号场景下剔除空白与 `-`，若还原后恰为 6 位纯数字（如 `"847 291"` -> `"847291"`）则识别为 `.temporaryPin`；
+    /// - 其余非空凭据识别为 `.unattendedPassword`（保留密码内部合法连字符，仅去除首尾空白）。
+    public static func resolve(
+        sameAccountTrusted: Bool,
+        rawCredential: String
+    ) -> (kind: ConnectionAuthKind, normalizedCredential: String) {
+        if sameAccountTrusted {
+            return (.trustedPeer, "")
+        }
+        let trimmed = rawCredential.trimmingCharacters(in: .whitespacesAndNewlines)
+        let compactPin = trimmed.filter { !$0.isWhitespace && $0 != "-" }
+        if compactPin.count == 6 && compactPin.allSatisfy(\.isNumber) {
+            return (.temporaryPin, compactPin)
+        }
+        if !trimmed.isEmpty {
+            return (.unattendedPassword, trimmed)
+        }
+        return (.temporaryPin, "")
+    }
 }
 
 /// 主控台与局域网发现统一设备卡片视图模型。

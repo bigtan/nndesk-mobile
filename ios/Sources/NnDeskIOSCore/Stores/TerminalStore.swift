@@ -12,6 +12,7 @@ public final class TerminalStore {
     public static let maxFontSizePt: Double = 20.0
     public static let resizeDebounceMs: Int = 120
 
+    public private(set) var activeTargetKey: String?
     public private(set) var isConnected: Bool = false
     public private(set) var isConnecting: Bool = false
     public private(set) var errorMessage: String?
@@ -38,6 +39,10 @@ public final class TerminalStore {
 
     public func bindBackend(_ backend: any MobileBackendProtocol) {
         self.backend = backend
+    }
+
+    public func canReuseConnection(for target: ToolLaunchTarget) -> Bool {
+        isConnected && activeTargetKey == target.reuseIdentityKey
     }
 
     // MARK: - 连接与多会话生命周期
@@ -77,6 +82,7 @@ public final class TerminalStore {
         do {
             let opened = try await backend.openTerminalClient(target: target, callbacks: callbacks)
             self.client = opened
+            self.activeTargetKey = target.reuseIdentityKey
             self.isConnected = true
 
             let initial = opened.listSessions()
@@ -93,6 +99,7 @@ public final class TerminalStore {
             }
         } catch {
             errorMessage = LiveRustTypeMappers.describeError(error)
+            activeTargetKey = nil
             isConnected = false
         }
     }
@@ -107,10 +114,14 @@ public final class TerminalStore {
 
         let oldClient = client
         client = nil
+        activeTargetKey = nil
         isConnected = false
+        isConnecting = false
+        errorMessage = nil
         sessions = []
         activeSessionId = nil
         activeGrid = nil
+        selection = nil
         if let oldClient {
             await oldClient.closeClient()
         }

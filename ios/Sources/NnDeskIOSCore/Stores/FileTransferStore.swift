@@ -11,6 +11,9 @@ import Observation
 @Observable
 @MainActor
 public final class FileTransferStore {
+    public static let uploadStagingMaxAgeSeconds: TimeInterval = 3600
+
+    public private(set) var activeTargetKey: String?
     public private(set) var isConnected: Bool = false
     public private(set) var isLoadingDir: Bool = false
     public private(set) var currentPath: String = ""
@@ -47,7 +50,14 @@ public final class FileTransferStore {
     public func bindBackend(_ backend: any MobileBackendProtocol) {
         self.backend = backend
         let stagingDir = resolveUploadStagingDir(from: backend)
-        fileStreamBridge.sweepExpiredUploadStagingFiles(stagingDir: stagingDir, maxAgeSeconds: 24 * 3600)
+        fileStreamBridge.sweepExpiredUploadStagingFiles(
+            stagingDir: stagingDir,
+            maxAgeSeconds: Self.uploadStagingMaxAgeSeconds
+        )
+    }
+
+    public func canReuseConnection(for target: ToolLaunchTarget) -> Bool {
+        isConnected && activeTargetKey == target.reuseIdentityKey
     }
 
     // MARK: - 连接与远端目录导航
@@ -68,11 +78,13 @@ public final class FileTransferStore {
                 }
             }
             self.client = opened
+            self.activeTargetKey = target.reuseIdentityKey
             self.isConnected = true
             self.transfers = opened.listTransfers()
             await loadRoots()
         } catch {
             isLoadingDir = false
+            activeTargetKey = nil
             isConnected = false
             errorMessage = LiveRustTypeMappers.describeError(error)
         }
@@ -81,8 +93,36 @@ public final class FileTransferStore {
     public func close() async {
         let oldClient = client
         client = nil
+        activeTargetKey = nil
         isConnected = false
+        isLoadingDir = false
+        currentPath = ""
+        parentPath = nil
+        breadcrumbs = []
+        rawEntries = []
+        entries = []
         selectedPaths.removeAll()
+        errorMessage = nil
+
+        // 回收无挂起续传需求（非 `.failed` / `.paused`）的本地上传暂存副本并清扫超期缓存
+        let resumableIds = Set(
+            transfers
+                .filter { $0.state == .failed || $0.state == .paused }
+                .map(\.transferId)
+        )
+        for (tid, stagedPath) in Array(stagedUploadPathsByTransferId) where !resumableIds.contains(tid) {
+            try? FileManager.default.removeItem(atPath: stagedPath)
+            stagedUploadPathsByTransferId.removeValue(forKey: tid)
+        }
+        if resumableIds.isEmpty, let backend {
+            let stagingDir = resolveUploadStagingDir(from: backend)
+            fileStreamBridge.sweepExpiredUploadStagingFiles(
+                stagingDir: stagingDir,
+                maxAgeSeconds: Self.uploadStagingMaxAgeSeconds
+            )
+        }
+        transfers = []
+
         if let oldClient {
             await oldClient.closeClient()
         }

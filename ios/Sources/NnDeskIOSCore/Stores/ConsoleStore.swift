@@ -33,10 +33,17 @@ public final class ConsoleStore {
     public internal(set) var accountError: String?
     public internal(set) var settings: AppPreferences = AppPreferences()
     public internal(set) var localEndpointId: String = ""
-    public let appVersion: String = "0.1.0"
+    public let appVersion: String = {
+        if let raw = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return "0.1.1"
+    }()
 
     var onToast: ((String, ToastStyle) -> Void)?
     var backend: (any MobileBackendProtocol)?
+    var bonjourBrowser: (any BonjourPeerBrowserProtocol)?
     var customQuickAppsStorageURL: URL?
 
     /// 已保存或同账号同步的受控电脑列表（收藏置顶 -> 在线优先）。
@@ -49,8 +56,12 @@ public final class ConsoleStore {
         devices.filter { $0.discoverySource == .lanMdns }
     }
 
-    public init(backend: (any MobileBackendProtocol)?) {
+    public init(
+        backend: (any MobileBackendProtocol)?,
+        bonjourBrowser: (any BonjourPeerBrowserProtocol)? = nil
+    ) {
         self.backend = backend
+        self.bonjourBrowser = bonjourBrowser
         if let backend {
             bindBackend(backend)
         }
@@ -104,9 +115,15 @@ public final class ConsoleStore {
     }
 
     public func setLanDiscoveryEnabled(_ enabled: Bool) {
+        if !enabled {
+            bonjourBrowser?.stopBrowsing()
+        }
         guard lanDiscoveryEnabled != enabled else { return }
         lanDiscoveryEnabled = enabled
         backend?.setLanDiscoveryEnabled(enabled)
+        if enabled {
+            bonjourBrowser?.startBrowsing()
+        }
     }
 
     public func renameDevice(deviceId: String, newName: String) async -> Bool {
@@ -183,16 +200,24 @@ public final class ConsoleStore {
     }
 
     /// 从设备详情「更多」面板向在线受控电脑发送锁屏/重启/关机指令（建立轻量控制会话执行后自动断开）。
-    public func sendDevicePowerAction(device: DeviceItem, action: RemotePowerActionKind) async -> Bool {
+    public func sendDevicePowerAction(
+        device: DeviceItem,
+        action: RemotePowerActionKind,
+        credential: String = ""
+    ) async -> Bool {
         guard let backend else { return false }
+        let resolvedAuth = ConnectionAuthKind.resolve(
+            sameAccountTrusted: device.sameAccountTrusted,
+            rawCredential: credential
+        )
         let req = SessionConnectRequest(
             ticketOrEndpoint: device.endpointId,
             deviceId: device.deviceId,
             deviceName: device.name,
             directAddrs: device.lanAddresses,
             relayUrl: device.relayUrl,
-            authKind: device.sameAccountTrusted ? .trustedPeer : .temporaryPin,
-            credential: "",
+            authKind: resolvedAuth.kind,
+            credential: resolvedAuth.normalizedCredential,
             initialInteractionMode: .viewOnly,
             qualityPreset: .smooth,
             targetFps: 30,
@@ -212,7 +237,11 @@ public final class ConsoleStore {
 
     // MARK: - 1:1 UU「快速启动」已装桌面应用管理
 
-    public func refreshRemoteApps(for device: DeviceItem) async {
+    public func refreshRemoteApps(
+        for device: DeviceItem,
+        credential: String = "",
+        activeSessionHandle: Int64? = nil
+    ) async {
         guard let backend else { return }
         var state = appsState(for: device.deviceId)
         guard !state.loading else { return }
@@ -220,7 +249,11 @@ public final class ConsoleStore {
         state.errorMessage = nil
         deviceAppsMap[device.deviceId] = state
 
-        let target = ToolLaunchTarget.fromDevice(device)
+        let target = ToolLaunchTarget.fromDevice(
+            device,
+            activeSessionHandle: activeSessionHandle,
+            credential: credential
+        )
         do {
             let apps = try await backend.listRemoteApps(target: target)
             var next = appsState(for: device.deviceId)
@@ -255,24 +288,34 @@ public final class ConsoleStore {
         persistCustomQuickApps()
     }
 
-    public func launchQuickApp(_ app: RemoteAppItem, on device: DeviceItem) async -> Bool {
+    public func launchQuickApp(
+        _ app: RemoteAppItem,
+        on device: DeviceItem,
+        credential: String = "",
+        activeSessionHandle: Int64? = nil
+    ) async -> Bool {
         guard let backend else { return false }
-        var state = appsState(for: device.deviceId)
-        state.launchingAppKey = app.stableKey
-        deviceAppsMap[device.deviceId] = state
-        defer {
-            var done = appsState(for: device.deviceId)
-            done.launchingAppKey = nil
-            deviceAppsMap[device.deviceId] = done
-        }
+        setQuickAppLaunching(deviceId: device.deviceId, appKey: app.stableKey)
+        defer { setQuickAppLaunching(deviceId: device.deviceId, appKey: nil) }
 
+        let target = ToolLaunchTarget.fromDevice(
+            device,
+            activeSessionHandle: activeSessionHandle,
+            credential: credential
+        )
         do {
-            try await backend.launchRemoteApp(target: ToolLaunchTarget.fromDevice(device), app: app)
+            try await backend.launchRemoteApp(target: target, app: app)
             return true
         } catch {
             onToast?("启动「\(app.name)」失败：\(LiveRustTypeMappers.describeError(error))", .error)
             return false
         }
+    }
+
+    func setQuickAppLaunching(deviceId: String, appKey: String?) {
+        var state = appsState(for: deviceId)
+        state.launchingAppKey = appKey
+        deviceAppsMap[deviceId] = state
     }
 
     func replaceDeviceInList(_ updated: DeviceItem) {

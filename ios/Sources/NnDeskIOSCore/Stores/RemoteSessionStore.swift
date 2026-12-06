@@ -140,7 +140,15 @@ public final class RemoteSessionStore {
     }
 
     public func reconnect() async {
-        guard let client else { return }
+        guard let client else {
+            if let req = lastConnectRequest {
+                let ok = await connect(req)
+                if !ok {
+                    onToast?("重连失败：\(snapshot.lastError ?? "建立远程连接失败")", .error)
+                }
+            }
+            return
+        }
         releaseAllModifiersAndLocks()
         do {
             let next = try await client.reconnect()
@@ -189,6 +197,23 @@ public final class RemoteSessionStore {
         if needsExplicitIdr {
             Task { try? await client.requestIdr() }
         }
+    }
+
+    /// 最小化远控会话退回主控台：收起软键盘、释放修饰键并解绑视频渲染器，避免后台持续解码。
+    public func suspendVideoForMinimize() {
+        releaseAllModifiersAndLocks()
+        setKeyboardMode(.hidden)
+        activeDrawer = .none
+        client?.detachVideoSink()
+        videoRenderer.suspendForBackground()
+    }
+
+    /// 从主控台重返活跃远控会话：重新绑定 `videoSink` 并主动请求 IDR 关键帧，杜绝重返黑屏。
+    public func resumeVideoAfterMinimize() {
+        guard let client, snapshot.phase.isActiveOrConnecting else { return }
+        _ = videoRenderer.prepareForForegroundResume()
+        client.attachVideoSink()
+        Task { try? await client.requestIdr() }
     }
 
     /// 构造复用当前活跃会话句柄的专业工具连接目标。
@@ -347,9 +372,17 @@ public final class RemoteSessionStore {
 
     func applyIncomingSnapshot(_ next: SessionSnapshot) {
         let sizeChanged = next.videoWidth != snapshot.videoWidth || next.videoHeight != snapshot.videoHeight
-        snapshot = next
-        if sizeChanged && next.videoWidth > 0 && next.videoHeight > 0 {
-            updateVideoDimensions(width: next.videoWidth, height: next.videoHeight)
+        var sanitized = next
+        if !sanitized.grantedFullControl && sanitized.interactionMode != .viewOnly {
+            sanitized.interactionMode = .viewOnly
+        }
+        snapshot = sanitized
+        if !sanitized.grantedFullControl {
+            releaseAllModifiersAndLocks()
+            keyboardMode = .hidden
+        }
+        if sizeChanged && sanitized.videoWidth > 0 && sanitized.videoHeight > 0 {
+            updateVideoDimensions(width: sanitized.videoWidth, height: sanitized.videoHeight)
         }
     }
 

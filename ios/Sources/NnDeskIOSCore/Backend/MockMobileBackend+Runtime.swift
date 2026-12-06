@@ -208,7 +208,17 @@ public final class MockMobileBackend: MobileBackendProtocol, @unchecked Sendable
     public private(set) var lastSessionClient: MockRemoteSessionClient?
     public private(set) var lastTerminalClient: MockTerminalClient?
     public private(set) var lastTransferClient: MockFileTransferClient?
+    public private(set) var lastPortForwardClient: MockPortForwardClient?
+    public private(set) var sessionConnectCallCount: Int = 0
+    public private(set) var lastConnectRequest: SessionConnectRequest?
+    public private(set) var lastLaunchedAppTarget: ToolLaunchTarget?
+    public private(set) var lastLaunchedApp: RemoteAppItem?
+    public private(set) var openTerminalCallCount: Int = 0
+    public private(set) var openFileTransferCallCount: Int = 0
+    public private(set) var openPortForwardCallCount: Int = 0
     public var simulateInitialDownloadFailure: Bool = false
+    public var failNextSessionConnectError: String?
+    public var nextSessionGrantedFullControl: Bool = true
 
     public init(
         endpointId: String = "nndesk-ios-mock-endpoint-0001",
@@ -344,12 +354,21 @@ public final class MockMobileBackend: MobileBackendProtocol, @unchecked Sendable
     public func exportDiagnosticLogs() -> String { "nnDesk iOS Diagnostic Report (Mock)" }
 
     public func connectSession(request: SessionConnectRequest, callbacks: RemoteSessionCallbacks) async throws -> any RemoteSessionClientProtocol {
+        try lock.withLock {
+            sessionConnectCallCount += 1
+            lastConnectRequest = request
+            if let errMsg = failNextSessionConnectError {
+                throw NSError(domain: "MockBackend", code: 500, userInfo: [NSLocalizedDescriptionKey: errMsg])
+            }
+        }
+        let fullCtrl = lock.withLock { nextSessionGrantedFullControl }
         let snap = SessionSnapshot(
             sessionId: "sess-mock-1",
             phase: .streaming,
             targetEndpoint: request.ticketOrEndpoint,
             remoteHostName: request.deviceName,
-            interactionMode: request.initialInteractionMode,
+            grantedFullControl: fullCtrl,
+            interactionMode: fullCtrl ? request.initialInteractionMode : .viewOnly,
             qualityPreset: request.qualityPreset,
             targetFps: request.targetFps,
             displays: [RemoteDisplayItem(id: 0, name: "显示屏 1", width: 1920, height: 1080)],
@@ -363,7 +382,12 @@ public final class MockMobileBackend: MobileBackendProtocol, @unchecked Sendable
 
     public func disconnectAllSessions(reason: String) async {}
     public func listRemoteApps(target: ToolLaunchTarget) async throws -> [RemoteAppItem] { mockRemoteApps }
-    public func launchRemoteApp(target: ToolLaunchTarget, app: RemoteAppItem) async throws {}
+    public func launchRemoteApp(target: ToolLaunchTarget, app: RemoteAppItem) async throws {
+        lock.withLock {
+            lastLaunchedAppTarget = target
+            lastLaunchedApp = app
+        }
+    }
 
     public func checkLocalTcpPort(_ preferredPort: Int) -> LocalPortCheckResult {
         if preferredPort < PortForwardValidator.minUnprivilegedLocalPort {
@@ -375,18 +399,29 @@ public final class MockMobileBackend: MobileBackendProtocol, @unchecked Sendable
 
     public func openTerminalClient(target: ToolLaunchTarget, callbacks: TerminalClientCallbacks) async throws -> any TerminalClientProtocol {
         let c = MockTerminalClient(callbacks: callbacks)
-        lock.withLock { lastTerminalClient = c }
+        lock.withLock {
+            openTerminalCallCount += 1
+            lastTerminalClient = c
+        }
         return c
     }
 
     public func openFileTransferClient(target: ToolLaunchTarget, onUpdated: @escaping @Sendable ([FileTransferTaskItem]) -> Void) async throws -> any FileTransferClientProtocol {
         let c = MockFileTransferClient(onUpdated: onUpdated)
         c.simulateInitialDownloadFailure = simulateInitialDownloadFailure
-        lock.withLock { lastTransferClient = c }
+        lock.withLock {
+            openFileTransferCallCount += 1
+            lastTransferClient = c
+        }
         return c
     }
 
     public func openPortForwardClient(target: ToolLaunchTarget, onUpdated: @escaping @Sendable ([PortForwardTunnelItem]) -> Void) async throws -> any PortForwardClientProtocol {
-        MockPortForwardClient(onUpdated: onUpdated)
+        let c = MockPortForwardClient(onUpdated: onUpdated)
+        lock.withLock {
+            openPortForwardCallCount += 1
+            lastPortForwardClient = c
+        }
+        return c
     }
 }

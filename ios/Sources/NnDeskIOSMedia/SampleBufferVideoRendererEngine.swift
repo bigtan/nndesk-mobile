@@ -6,6 +6,7 @@ import NnDeskIOSCore
 
 #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
 import AVFoundation
+import CoreFoundation
 import CoreMedia
 import VideoToolbox
 #endif
@@ -54,6 +55,8 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
 
     #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
     /// 绑定 UIKit `AVSampleBufferDisplayLayer`，提取其现代 `sampleBufferRenderer` 单路径渲染管线。
+    /// iOS 17/18 SDK 中 `AVSampleBufferDisplayLayer` 隔离于 `@MainActor`，此处显式对齐主线程隔离契约。
+    @MainActor
     public func attachDisplayLayer(_ layer: AVSampleBufferDisplayLayer) {
         layer.videoGravity = .resizeAspect
         let renderer = layer.sampleBufferRenderer
@@ -64,11 +67,12 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         stateLock.unlock()
 
         if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
-            renderer.flush(removingDisplayedImage: false)
+            renderer.flush(removingDisplayedImage: false, completionHandler: nil)
         }
     }
 
     /// 解绑指定或当前挂载的显示图层（视图销毁时安全释放引用）。
+    @MainActor
     public func detachDisplayLayer(_ layer: AVSampleBufferDisplayLayer? = nil) {
         stateLock.lock()
         if let layer, boundLayer !== layer {
@@ -82,7 +86,7 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         awaitingKeyframe = true
         stateLock.unlock()
 
-        oldRenderer?.flush(removingDisplayedImage: false)
+        oldRenderer?.flush(removingDisplayedImage: false, completionHandler: nil)
     }
     #endif
 
@@ -140,7 +144,7 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
         if let renderer = videoRenderer {
             if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
-                renderer.flush(removingDisplayedImage: false)
+                renderer.flush(removingDisplayedImage: false, completionHandler: nil)
                 needsFlush = true
             }
         }
@@ -164,7 +168,7 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         stateLock.unlock()
 
         #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
-        renderer?.flush(removingDisplayedImage: true)
+        renderer?.flush(removingDisplayedImage: true, completionHandler: nil)
         #endif
         decodeQueue.async { [weak self] in
             self?.converter.reset()
@@ -255,7 +259,7 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         }
 
         if renderer.status == .failed {
-            renderer.flush(removingDisplayedImage: false)
+            renderer.flush(removingDisplayedImage: false, completionHandler: nil)
             return false
         }
         guard renderer.isReadyForMoreMediaData else {
@@ -383,12 +387,23 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
             return nil
         }
 
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(validSample, createIfNecessary: true) as? [NSMutableDictionary],
-           let dict = attachments.first
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(validSample, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0,
+           let rawDict = CFArrayGetValueAtIndex(attachments, 0)
         {
-            dict[kCMSampleAttachmentKey_DisplayImmediately] = kCFBooleanTrue
+            let dict = unsafeBitCast(rawDict, to: CFMutableDictionary.self)
+            let cfTrue: CFBoolean = kCFBooleanTrue
+            CFDictionarySetValue(
+                dict,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                Unmanaged.passUnretained(cfTrue).toOpaque()
+            )
             if !isSyncFrame {
-                dict[kCMSampleAttachmentKey_NotSync] = kCFBooleanTrue
+                CFDictionarySetValue(
+                    dict,
+                    Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(),
+                    Unmanaged.passUnretained(cfTrue).toOpaque()
+                )
             }
         }
         return validSample

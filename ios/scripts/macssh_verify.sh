@@ -143,11 +143,11 @@ run_on_macos() {
 
   case "${MODE}" in
     build)
-      xtool dev build -c "${PROFILE}" "${EXTRA_XTOOL_ARGS[@]}"
+      xtool dev build -c "${PROFILE}" ${EXTRA_XTOOL_ARGS[@]+"${EXTRA_XTOOL_ARGS[@]}"}
       ;;
     simulator)
       if xtool dev --help 2>&1 | grep -q -- "--simulator"; then
-        xtool dev --simulator "${EXTRA_XTOOL_ARGS[@]}"
+        xtool dev --simulator ${EXTRA_XTOOL_ARGS[@]+"${EXTRA_XTOOL_ARGS[@]}"}
       else
         local sim_arch
         sim_arch="$(uname -m)"
@@ -155,7 +155,7 @@ run_on_macos() {
           sim_arch="arm64"
         fi
         echo "[macssh_verify] 使用 xtool dev build 编译模拟器包 (${sim_arch}-apple-ios-simulator)..."
-        xtool dev build -c "${PROFILE}" --triple "${sim_arch}-apple-ios-simulator" "${EXTRA_XTOOL_ARGS[@]}"
+        xtool dev build -c "${PROFILE}" --triple "${sim_arch}-apple-ios-simulator" ${EXTRA_XTOOL_ARGS[@]+"${EXTRA_XTOOL_ARGS[@]}"}
         local sim_app
         sim_app="$(find "${IOS_DIR}/xtool" -maxdepth 3 -name 'NnDeskApp.app' -print -quit 2>/dev/null || true)"
         if [[ -n "${sim_app}" ]] && xcrun simctl list devices booted | grep -q "(Booted)"; then
@@ -166,7 +166,7 @@ run_on_macos() {
       fi
       ;;
     device)
-      xtool dev run -c "${PROFILE}" "${EXTRA_XTOOL_ARGS[@]}"
+      xtool dev run -c "${PROFILE}" ${EXTRA_XTOOL_ARGS[@]+"${EXTRA_XTOOL_ARGS[@]}"}
       ;;
     *)
       echo "[macssh_verify] 未知运行模式: ${MODE}" >&2

@@ -145,13 +145,24 @@ public struct ToolLaunchTarget: Equatable, Hashable, Sendable {
         self.credential = credential
     }
 
-    /// 从设备卡片构造工具连接目标（同账号受控电脑默认走 `trustedPeer` 免 PIN 直连）。
+    /// 用于会话内工具抽屉判重复用的稳定目标标识（忽略端点 ID 大小写）。
+    public var reuseIdentityKey: String {
+        let endpointKey = ticketOrEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let handleKey = activeSessionHandle.map(String.init) ?? "standalone"
+        return "\(handleKey)::\(endpointKey)"
+    }
+
+    /// 从设备卡片构造工具连接目标（统一经 `ConnectionAuthKind.resolve` 清洗凭据并识别 PIN/固定密码/受信任节点）。
     public static func fromDevice(
         _ device: DeviceItem,
         activeSessionHandle: Int64? = nil,
         credential: String = ""
     ) -> ToolLaunchTarget {
-        ToolLaunchTarget(
+        let resolvedAuth = ConnectionAuthKind.resolve(
+            sameAccountTrusted: device.sameAccountTrusted,
+            rawCredential: credential
+        )
+        return ToolLaunchTarget(
             activeSessionHandle: activeSessionHandle,
             ticketOrEndpoint: device.endpointId,
             deviceId: device.deviceId,
@@ -159,8 +170,8 @@ public struct ToolLaunchTarget: Equatable, Hashable, Sendable {
             deviceOs: device.os,
             directAddrs: device.lanAddresses,
             relayUrl: device.relayUrl,
-            authKind: device.sameAccountTrusted ? .trustedPeer : .temporaryPin,
-            credential: credential
+            authKind: resolvedAuth.kind,
+            credential: resolvedAuth.normalizedCredential
         )
     }
 }

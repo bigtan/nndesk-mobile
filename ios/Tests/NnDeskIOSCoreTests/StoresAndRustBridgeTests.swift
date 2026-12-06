@@ -171,4 +171,228 @@ final class StoresAndRustBridgeTests: XCTestCase {
         XCTAssertEqual(pulled.popped, 0)
         audioEngine.stopSessionAudio()
     }
+
+    /// 验证首连失败后 `reconnect()` 回退重连闭环，以及最小化收起键盘解绑视频与重返会话 IDR 自愈。
+    @MainActor
+    func testInitialConnectFailureReconnectAndMinimizeIdrRecovery() async throws {
+        let mockBackend = MockMobileBackend()
+        mockBackend.failNextSessionConnectError = "模拟首连握手超时"
+        let container = AppContainer(backend: mockBackend)
+
+        let dev = DeviceItem(
+            deviceId: "dev-win-1",
+            name: "主力工作站",
+            endpointId: "EP-UPPER-001",
+            shortEndpointId: "EP-UPPER",
+            sameAccountTrusted: true
+        )
+        await container.startDeviceSession(dev)
+        XCTAssertEqual(container.sessionStore.snapshot.phase, .failed)
+        XCTAssertEqual(mockBackend.sessionConnectCallCount, 1)
+
+        // 首连失败（client == nil）时点击重连必须回退执行 connect(lastConnectRequest)
+        mockBackend.failNextSessionConnectError = nil
+        await container.sessionStore.reconnect()
+        XCTAssertEqual(mockBackend.sessionConnectCallCount, 2)
+        XCTAssertEqual(container.sessionStore.snapshot.phase, .streaming)
+        let sessionClient = try XCTUnwrap(mockBackend.lastSessionClient)
+        XCTAssertTrue(sessionClient.videoSinkAttached)
+
+        // 打开系统输入法后最小化退回主控台：必须自动收起软键盘并解绑视频流
+        container.sessionStore.setKeyboardMode(.systemIme)
+        container.minimizeSessionToConsole()
+        XCTAssertEqual(container.activeRoute, .console)
+        XCTAssertEqual(container.sessionStore.keyboardMode, .hidden)
+        XCTAssertFalse(sessionClient.videoSinkAttached)
+
+        // 重返活跃会话：重新挂载 videoSink 并主动请求 IDR 关键帧
+        let idrBefore = sessionClient.requestIdrCallCount
+        container.returnToActiveSession()
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(container.activeRoute, .remoteSession)
+        XCTAssertTrue(sessionClient.videoSinkAttached)
+        XCTAssertGreaterThan(sessionClient.requestIdrCallCount, idrBefore)
+    }
+
+    /// 验证会话内三大工具抽屉目标未变时零重连复用、退出会话统一回收以及 `FileTransferStore.close()` 卫生重置。
+    @MainActor
+    func testSessionDrawerReuseAndExitClosesAllToolStores() async throws {
+        let mockBackend = MockMobileBackend()
+        let container = AppContainer(backend: mockBackend)
+        XCTAssertEqual(FileTransferStore.uploadStagingMaxAgeSeconds, 3600)
+
+        let dev = DeviceItem(
+            deviceId: "dev-reuse-1",
+            name: "开发机",
+            endpointId: "ep-reuse-001",
+            shortEndpointId: "ep-reuse",
+            status: .online,
+            sameAccountTrusted: true
+        )
+        await container.startDeviceSession(dev)
+        XCTAssertTrue(container.hasActiveSession)
+
+        // 首次滑出端口映射抽屉并添加规则，关闭后再滑出不得重调 open() 杀断已有隧道
+        await container.openSessionDrawerTool(.portForward)
+        XCTAssertEqual(mockBackend.openPortForwardCallCount, 1)
+        container.portForwardStore.setRemotePortDraft("5173")
+        let added = await container.portForwardStore.submitNewTunnel()
+        XCTAssertTrue(added)
+        XCTAssertEqual(container.portForwardStore.tunnels.count, 1)
+
+        container.closeSessionDrawer()
+        await container.openSessionDrawerTool(.portForward)
+        XCTAssertEqual(mockBackend.openPortForwardCallCount, 1)
+        XCTAssertEqual(container.portForwardStore.tunnels.count, 1)
+
+        // 文件传输与终端抽屉同样在同会话内复用连接
+        await container.openSessionDrawerTool(.fileTransfer)
+        await container.openSessionDrawerTool(.fileTransfer)
+        XCTAssertEqual(mockBackend.openFileTransferCallCount, 1)
+
+        await container.openSessionDrawerTool(.terminal)
+        await container.openSessionDrawerTool(.terminal)
+        XCTAssertEqual(mockBackend.openTerminalCallCount, 1)
+
+        // 退出远控会话必须一并关闭全部三大工具 Store，清理目录/队列/隧道状态
+        await container.exitActiveSession()
+        XCTAssertFalse(container.fileTransferStore.isConnected)
+        XCTAssertTrue(container.fileTransferStore.entries.isEmpty)
+        XCTAssertTrue(container.fileTransferStore.transfers.isEmpty)
+        XCTAssertNil(container.fileTransferStore.activeTargetKey)
+        XCTAssertFalse(container.portForwardStore.isConnected)
+        XCTAssertTrue(container.portForwardStore.tunnels.isEmpty)
+        XCTAssertFalse(container.terminalStore.isConnected)
+        XCTAssertTrue(container.terminalStore.sessions.isEmpty)
+    }
+
+    /// 验证带空格/连字符 PIN 清洗与快速启动单连接闭环（失败留当前页，成功复用会话句柄并弹成功 Toast）。
+    @MainActor
+    func testCredentialNormalizationAndQuickLaunchSingleSessionClosedLoop() async throws {
+        XCTAssertEqual(
+            ConnectionAuthKind.resolve(sameAccountTrusted: true, rawCredential: "847 291").kind,
+            .trustedPeer
+        )
+        let pinSpaced = ConnectionAuthKind.resolve(sameAccountTrusted: false, rawCredential: " 847 291 ")
+        XCTAssertEqual(pinSpaced.kind, .temporaryPin)
+        XCTAssertEqual(pinSpaced.normalizedCredential, "847291")
+
+        let pinHyphen = ConnectionAuthKind.resolve(sameAccountTrusted: false, rawCredential: "847-291")
+        XCTAssertEqual(pinHyphen.kind, .temporaryPin)
+        XCTAssertEqual(pinHyphen.normalizedCredential, "847291")
+
+        let fixedPwd = ConnectionAuthKind.resolve(sameAccountTrusted: false, rawCredential: " My-Fixed#2026 ")
+        XCTAssertEqual(fixedPwd.kind, .unattendedPassword)
+        XCTAssertEqual(fixedPwd.normalizedCredential, "My-Fixed#2026")
+
+        let untrustedDev = DeviceItem(
+            deviceId: "dev-guest-1",
+            name: "设计工作站",
+            endpointId: "ep-guest-99",
+            shortEndpointId: "ep-guest",
+            status: .online,
+            sameAccountTrusted: false
+        )
+        let mockBackend = MockMobileBackend(devices: [untrustedDev])
+        let container = AppContainer(backend: mockBackend)
+
+        // 验证远程协助口令请求也将格式化显示的 "847 291" 还原为紧凑 6 位 PIN
+        container.consoleStore.updateAssistTicketDraft("ep-guest-99")
+        container.consoleStore.updateAssistCredentialDraft("847 291")
+        let assistReq = try XCTUnwrap(container.consoleStore.buildAssistConnectRequest(maxScreenFps: 60))
+        XCTAssertEqual(assistReq.authKind, .temporaryPin)
+        XCTAssertEqual(assistReq.credential, "847291")
+
+        // 快速启动：建连失败时必须留在详情页且不发起 launchRemoteApp
+        container.openDeviceDetail(deviceId: untrustedDev.deviceId)
+        mockBackend.failNextSessionConnectError = "验证码错误"
+        let app = RemoteAppItem(name: "Blender", executablePath: "C:\\Blender\\blender.exe")
+        await container.launchQuickAppAndEnterSession(app, on: untrustedDev, credential: "847 291")
+        XCTAssertEqual(container.activeRoute, .deviceDetail(deviceId: untrustedDev.deviceId))
+        XCTAssertNil(mockBackend.lastLaunchedApp)
+
+        // 快速启动：建连成功时复用同一会话 activeSessionHandle 单连接启动并弹出成功 Toast
+        mockBackend.failNextSessionConnectError = nil
+        await container.launchQuickAppAndEnterSession(app, on: untrustedDev, credential: "847 291")
+        XCTAssertEqual(container.activeRoute, .remoteSession)
+        XCTAssertEqual(mockBackend.lastConnectRequest?.authKind, .temporaryPin)
+        XCTAssertEqual(mockBackend.lastConnectRequest?.credential, "847291")
+        XCTAssertEqual(mockBackend.lastLaunchedAppTarget?.activeSessionHandle, 1001)
+        XCTAssertEqual(mockBackend.lastLaunchedApp?.name, "Blender")
+        XCTAssertEqual(container.toast?.text, "已为您在远端启动「Blender」")
+    }
+
+    /// 验证观看模式双向锁、大小写无关 `endpointId` 恢复操控、空剪贴板提示、Bonjour 联动与多分块流式文件拷贝。
+    @MainActor
+    func testViewOnlyTwoWayLockCaseInsensitiveEndpointAndPlatformBridges() async throws {
+        final class CountingBonjourBrowser: BonjourPeerBrowserProtocol, @unchecked Sendable {
+            private let lock = NSLock()
+            private(set) var startCount = 0
+            private(set) var stopCount = 0
+            func startBrowsing() { lock.withLock { startCount += 1 } }
+            func stopBrowsing() { lock.withLock { stopCount += 1 } }
+        }
+
+        let bonjour = CountingBonjourBrowser()
+        let mockBackend = MockMobileBackend()
+        let container = AppContainer(backend: mockBackend, bonjourBrowser: bonjour)
+        XCTAssertEqual(container.consoleStore.appVersion, "0.1.1")
+
+        // 开启 LAN 发现同步拉起 Bonjour，退后台同步停止
+        container.consoleStore.setLanDiscoveryEnabled(true)
+        XCTAssertEqual(bonjour.startCount, 1)
+        container.handleScenePhaseChanged(isActive: false)
+        XCTAssertFalse(container.consoleStore.lanDiscoveryEnabled)
+        XCTAssertGreaterThanOrEqual(bonjour.stopCount, 1)
+
+        // 空剪贴板轻提示
+        container.sessionStore.notifyClipboardEmpty()
+        XCTAssertNotNil(container.toast?.text)
+
+        // 被控端仅授予观看权限时，禁止切为鼠标操控模式
+        mockBackend.nextSessionGrantedFullControl = false
+        let restrictedDev = DeviceItem(
+            deviceId: "dev-ro",
+            name: "只读演示机",
+            endpointId: "AbCdEf-0099",
+            shortEndpointId: "AbCdEf",
+            status: .online,
+            sameAccountTrusted: true
+        )
+        await container.startDeviceSession(restrictedDev, viewOnly: false)
+        XCTAssertEqual(container.sessionStore.snapshot.interactionMode, .viewOnly)
+        container.sessionStore.setInteractionMode(.mousePointer)
+        XCTAssertEqual(container.sessionStore.snapshot.interactionMode, .viewOnly)
+        XCTAssertEqual(container.toast?.style, .warning)
+        await container.exitActiveSession()
+
+        // 拥有完整控制权的会话先以观看模式打开，随后用全小写 endpointId + viewOnly: false 重进应复用会话并恢复默认操控模式
+        mockBackend.nextSessionGrantedFullControl = true
+        await container.startDeviceSession(restrictedDev, viewOnly: true)
+        XCTAssertEqual(container.sessionStore.snapshot.interactionMode, .viewOnly)
+        let connectsBefore = mockBackend.sessionConnectCallCount
+
+        let lowerCasePeer = DeviceItem(
+            deviceId: "dev-ro",
+            name: "只读演示机",
+            endpointId: "abcdef-0099",
+            shortEndpointId: "abcdef",
+            status: .online,
+            sameAccountTrusted: true
+        )
+        await container.startDeviceSession(lowerCasePeer, viewOnly: false)
+        XCTAssertEqual(mockBackend.sessionConnectCallCount, connectsBefore)
+        XCTAssertEqual(container.sessionStore.snapshot.interactionMode, container.consoleStore.settings.defaultInteractionMode)
+
+        // 验证 SecurityScopedFileStreamer 多 64KiB 分块无损拷贝
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("nndesk-chunk-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let srcURL = tempDir.appendingPathComponent("source_200kb.bin")
+        let dstURL = tempDir.appendingPathComponent("dest_200kb.bin")
+        let rawPayload = Data((0..<(200 * 1024)).map { UInt8(($0 * 13 + 7) & 0xFF) })
+        try rawPayload.write(to: srcURL)
+        try SecurityScopedFileStreamer.copyInFixedChunks(from: srcURL, to: dstURL)
+        XCTAssertEqual(try Data(contentsOf: dstURL), rawPayload)
+    }
 }

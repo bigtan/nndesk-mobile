@@ -43,6 +43,14 @@ public protocol NetworkPathObserverProtocol: Sendable {
     func stopObserving()
 }
 
+/// 局域网 Bonjour 服务发现与 iOS 本地网络权限触发协议（iOS 由 `BonjourPeerBrowser` 实现）。
+public protocol BonjourPeerBrowserProtocol: Sendable {
+    func startBrowsing()
+    func stopBrowsing()
+}
+
+public typealias LanBonjourBrowserProtocol = BonjourPeerBrowserProtocol
+
 /// 安全作用域文件导入暂存与下载目录协调协议（iOS 由 `SecurityScopedFileStreamer` 实现）。
 public protocol FileImportExportBridgeProtocol: Sendable {
     /// 将用户从系统 `UIDocumentPicker` 选择的安全作用域 URL 以 `64KiB` 分块拷贝至应用传输暂存区，返回本地可读路径与原始文件名。

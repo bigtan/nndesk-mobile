@@ -99,10 +99,25 @@ public final class SecurityScopedFileStreamer: FileImportExportBridgeProtocol, S
         let writer = try FileHandle(forWritingTo: destinationURL)
         defer { try? writer.close() }
 
-        while true {
+        var keepReading = true
+        while keepReading {
+            #if canImport(ObjectiveC)
+            try autoreleasepool {
+                let chunk = try reader.read(upToCount: streamChunkSizeBytes) ?? Data()
+                if chunk.isEmpty {
+                    keepReading = false
+                } else {
+                    try writer.write(contentsOf: chunk)
+                }
+            }
+            #else
             let chunk = try reader.read(upToCount: streamChunkSizeBytes) ?? Data()
-            if chunk.isEmpty { break }
-            try writer.write(contentsOf: chunk)
+            if chunk.isEmpty {
+                keepReading = false
+            } else {
+                try writer.write(contentsOf: chunk)
+            }
+            #endif
         }
     }
 }

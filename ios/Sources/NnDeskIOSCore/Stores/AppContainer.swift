@@ -21,10 +21,25 @@ public struct DefaultLocalFileStreamBridge: FileImportExportBridgeProtocol {
         let writer = try FileHandle(forWritingTo: destURL)
         defer { try? writer.close() }
 
-        while true {
+        var keepReading = true
+        while keepReading {
+            #if canImport(ObjectiveC)
+            try autoreleasepool {
+                let chunk = try reader.read(upToCount: Self.chunkBytes) ?? Data()
+                if chunk.isEmpty {
+                    keepReading = false
+                } else {
+                    try writer.write(contentsOf: chunk)
+                }
+            }
+            #else
             let chunk = try reader.read(upToCount: Self.chunkBytes) ?? Data()
-            if chunk.isEmpty { break }
-            try writer.write(contentsOf: chunk)
+            if chunk.isEmpty {
+                keepReading = false
+            } else {
+                try writer.write(contentsOf: chunk)
+            }
+            #endif
         }
         return (destURL.path, originalName)
     }
@@ -87,14 +102,15 @@ public final class AppContainer {
         videoRenderer: any VideoRendererEngineProtocol = NoopVideoRendererEngine(),
         audioEngine: any AudioSessionEngineProtocol = NoopAudioSessionEngine(),
         fileStreamBridge: any FileImportExportBridgeProtocol = DefaultLocalFileStreamBridge(),
-        networkObserver: (any NetworkPathObserverProtocol)? = nil
+        networkObserver: (any NetworkPathObserverProtocol)? = nil,
+        bonjourBrowser: (any BonjourPeerBrowserProtocol)? = nil
     ) {
         self.backend = backend
         self.backendFactory = nil
         self.networkObserver = networkObserver
         self.bootstrapState = .ready(localEndpointId: backend.localEndpointId())
 
-        self.consoleStore = ConsoleStore(backend: backend)
+        self.consoleStore = ConsoleStore(backend: backend, bonjourBrowser: bonjourBrowser)
         self.sessionStore = RemoteSessionStore(backend: backend, videoRenderer: videoRenderer, audioEngine: audioEngine)
         self.terminalStore = TerminalStore(backend: backend)
         self.fileTransferStore = FileTransferStore(backend: backend, fileStreamBridge: fileStreamBridge)
@@ -109,14 +125,15 @@ public final class AppContainer {
         videoRenderer: any VideoRendererEngineProtocol,
         audioEngine: any AudioSessionEngineProtocol,
         fileStreamBridge: any FileImportExportBridgeProtocol,
-        networkObserver: (any NetworkPathObserverProtocol)?
+        networkObserver: (any NetworkPathObserverProtocol)?,
+        bonjourBrowser: (any BonjourPeerBrowserProtocol)?
     ) {
         self.backend = nil
         self.backendFactory = backendFactory
         self.networkObserver = networkObserver
         self.bootstrapState = .initializing
 
-        self.consoleStore = ConsoleStore(backend: nil)
+        self.consoleStore = ConsoleStore(backend: nil, bonjourBrowser: bonjourBrowser)
         self.sessionStore = RemoteSessionStore(backend: nil, videoRenderer: videoRenderer, audioEngine: audioEngine)
         self.terminalStore = TerminalStore(backend: nil)
         self.fileTransferStore = FileTransferStore(backend: nil, fileStreamBridge: fileStreamBridge)
@@ -132,24 +149,16 @@ public final class AppContainer {
         audioEngine: any AudioSessionEngineProtocol,
         fileStreamBridge: (any FileImportExportBridgeProtocol)? = nil,
         networkObserver: (any NetworkPathObserverProtocol)? = nil,
+        bonjourBrowser: (any BonjourPeerBrowserProtocol)? = nil,
         deviceName: String = "nnDesk iOS"
     ) -> AppContainer {
         let resolvedBridge = fileStreamBridge ?? DefaultLocalFileStreamBridge()
         let factory: @Sendable () throws -> any MobileBackendProtocol = {
             let fm = FileManager.default
-            let appSupportBase = try fm.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            ).appendingPathComponent("nnDesk", isDirectory: true)
-            let cachesBase = try fm.url(
-                for: .cachesDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            ).appendingPathComponent("nnDesk", isDirectory: true)
-
+            let appSupportBase = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                .appendingPathComponent("nnDesk", isDirectory: true)
+            let cachesBase = try fm.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                .appendingPathComponent("nnDesk", isDirectory: true)
             return try LiveRustMobileBackend(
                 filesDir: appSupportBase.path,
                 cacheDir: cachesBase.path,
@@ -162,7 +171,8 @@ public final class AppContainer {
             videoRenderer: videoRenderer,
             audioEngine: audioEngine,
             fileStreamBridge: resolvedBridge,
-            networkObserver: networkObserver
+            networkObserver: networkObserver,
+            bonjourBrowser: bonjourBrowser
         )
     }
 
@@ -215,10 +225,7 @@ public final class AppContainer {
         let msgId = msg.id
         toastDismissTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(2_800))
-            guard !Task.isCancelled else { return }
-            if self?.toast?.id == msgId {
-                self?.toast = nil
-            }
+            if !Task.isCancelled, self?.toast?.id == msgId { self?.toast = nil }
         }
     }
 
@@ -227,47 +234,97 @@ public final class AppContainer {
         toast = nil
     }
 
+    public func navigateBackToConsole() { activeRoute = .console }
+
     public func openDeviceDetail(deviceId: String) {
         activeRoute = .deviceDetail(deviceId: deviceId)
-        if let dev = consoleStore.device(byId: deviceId), dev.status.isOnline {
-            Task { await consoleStore.refreshRemoteApps(for: dev) }
+        if let dev = consoleStore.device(byId: deviceId),
+           dev.status.isOnline,
+           (dev.sameAccountTrusted || hasReusableActiveSession(for: dev))
+        {
+            let handle = reusableSessionHandle(for: dev)
+            Task { await consoleStore.refreshRemoteApps(for: dev, activeSessionHandle: handle) }
         }
     }
 
-    public func navigateBackToConsole() {
-        activeRoute = .console
+    /// 判断指定设备是否已持有大小写无关匹配的活跃远控会话。
+    public func hasReusableActiveSession(for device: DeviceItem) -> Bool {
+        isMatchingActiveEndpoint(device.endpointId)
     }
 
-    /// 从设备列表或详情页发起远程桌面会话（同账号受信任电脑自动走 `trustedPeer` 免 PIN 直连）。
+    /// 从设备列表或详情页发起远程桌面会话（大小写无关复用活跃会话，并在以操控模式重进时恢复默认操控模式）。
     public func startDeviceSession(_ device: DeviceItem, viewOnly: Bool = false, credential: String = "") async {
-        if hasActiveSession && sessionStore.snapshot.targetEndpoint == device.endpointId {
-            if viewOnly { sessionStore.setInteractionMode(.viewOnly) }
+        if hasReusableActiveSession(for: device) {
+            if viewOnly {
+                sessionStore.setInteractionMode(.viewOnly)
+            } else if sessionStore.snapshot.interactionMode == .viewOnly && sessionStore.snapshot.grantedFullControl {
+                sessionStore.setInteractionMode(consoleStore.settings.defaultInteractionMode)
+            }
             activeRoute = .remoteSession
+            sessionStore.resumeVideoAfterMinimize()
             return
         }
-        let prefs = consoleStore.settings
-        let auth: ConnectionAuthKind = device.sameAccountTrusted
-            ? .trustedPeer
-            : (credential.count == 6 && credential.allSatisfy(\.isNumber) ? .temporaryPin : .unattendedPassword)
-        let req = SessionConnectRequest(
-            ticketOrEndpoint: device.endpointId,
-            deviceId: device.deviceId,
-            deviceName: device.name,
-            directAddrs: device.lanAddresses,
-            relayUrl: device.relayUrl,
-            authKind: auth,
-            credential: credential,
-            initialInteractionMode: viewOnly ? .viewOnly : prefs.defaultInteractionMode,
-            qualityPreset: prefs.defaultQualityPreset,
-            targetFps: Int32(prefs.defaultTargetFps),
-            audioEnabled: prefs.audioEnabled,
-            maxScreenFps: sessionStore.maxScreenFps
-        )
+        if hasActiveSession {
+            await closeAllToolStores()
+        }
+        let req = makeDeviceConnectRequest(for: device, viewOnly: viewOnly, credential: credential)
         activeRoute = .remoteSession
         let ok = await sessionStore.connect(req)
         if !ok {
             showToast(sessionStore.snapshot.lastError ?? "建立远程连接失败", style: .error)
         }
+    }
+
+    /// 统一快速启动闭环：先确保建立或复用同一设备的远控会话（拿到 `activeSessionHandle`），再单连接启动远端应用并弹成功提示。
+    public func launchQuickAppAndEnterSession(
+        _ app: RemoteAppItem,
+        on device: DeviceItem,
+        credential: String = ""
+    ) async {
+        if hasReusableActiveSession(for: device) {
+            if sessionStore.snapshot.interactionMode == .viewOnly && sessionStore.snapshot.grantedFullControl {
+                sessionStore.setInteractionMode(consoleStore.settings.defaultInteractionMode)
+            }
+            activeRoute = .remoteSession
+            sessionStore.resumeVideoAfterMinimize()
+        } else {
+            if hasActiveSession {
+                await closeAllToolStores()
+            }
+            consoleStore.setQuickAppLaunching(deviceId: device.deviceId, appKey: app.stableKey)
+            let req = makeDeviceConnectRequest(for: device, viewOnly: false, credential: credential)
+            let ok = await sessionStore.connect(req)
+            if !ok {
+                consoleStore.setQuickAppLaunching(deviceId: device.deviceId, appKey: nil)
+                showToast(sessionStore.snapshot.lastError ?? "建立远程连接失败", style: .error)
+                return
+            }
+            activeRoute = .remoteSession
+        }
+
+        let handle = sessionStore.activeSessionHandle
+        let launched = await consoleStore.launchQuickApp(
+            app,
+            on: device,
+            credential: credential,
+            activeSessionHandle: handle
+        )
+        if launched {
+            showToast("已为您在远端启动「\(app.name)」", style: .success)
+        }
+    }
+
+    /// 向目标设备发送锁屏/重启/关机指令（若已有该设备活跃会话则复用当前控制流，否则走带凭据的轻量连接）。
+    public func sendDevicePowerAction(
+        device: DeviceItem,
+        action: RemotePowerActionKind,
+        credential: String = ""
+    ) async -> Bool {
+        if hasReusableActiveSession(for: device) {
+            await sessionStore.sendPowerAction(action)
+            return true
+        }
+        return await consoleStore.sendDevicePowerAction(device: device, action: action, credential: credential)
     }
 
     /// 从「远程协助」页按当前拆填票据与验证码发起会话。
@@ -296,25 +353,24 @@ public final class AppContainer {
     public func returnToActiveSession() {
         guard hasActiveSession else { return }
         activeRoute = .remoteSession
+        sessionStore.resumeVideoAfterMinimize()
     }
 
     public func minimizeSessionToConsole() {
-        sessionStore.releaseAllModifiersAndLocks()
-        sessionStore.activeDrawer = .none
+        sessionStore.suspendVideoForMinimize()
         activeRoute = .console
     }
 
     public func exitActiveSession() async {
         sessionStore.activeDrawer = .none
+        await closeAllToolStores()
         await sessionStore.disconnect(reason: "user_exit")
         activeRoute = .console
     }
 
     /// 从设备详情页免视频秒开独立全屏工具（若该设备已有活跃远控会话则自动复用连接句柄）。
     public func openStandaloneTool(_ kind: StandaloneToolKind, for device: DeviceItem, credential: String = "") async {
-        let reuseHandle: Int64? = (hasActiveSession && sessionStore.snapshot.targetEndpoint == device.endpointId)
-            ? sessionStore.activeSessionHandle
-            : nil
+        let reuseHandle = reusableSessionHandle(for: device)
         let target = ToolLaunchTarget.fromDevice(device, activeSessionHandle: reuseHandle, credential: credential)
         activeRoute = .standaloneTool(kind: kind, target: target)
         switch kind {
@@ -327,7 +383,7 @@ public final class AppContainer {
         }
     }
 
-    /// 在活跃远控会话内滑出右侧 `380pt` 文件/端口映射抽屉或全屏终端覆盖层。
+    /// 在活跃远控会话内滑出右侧 `380pt` 文件/端口映射抽屉或全屏终端覆盖层（目标会话未变且已连接时直接复用，绝不杀断在途传输或隧道）。
     public func openSessionDrawerTool(_ drawer: SessionToolDrawer) async {
         sessionStore.releaseAllModifiersAndLocks()
         sessionStore.activeDrawer = drawer
@@ -336,10 +392,13 @@ public final class AppContainer {
         case .none, .controlCenter:
             break
         case .fileTransfer:
+            guard !fileTransferStore.canReuseConnection(for: target) else { return }
             await fileTransferStore.open(target: target)
         case .portForward:
+            guard !portForwardStore.canReuseConnection(for: target) else { return }
             await portForwardStore.open(target: target)
         case .terminal:
+            guard !terminalStore.canReuseConnection(for: target) else { return }
             await terminalStore.open(target: target)
         }
     }
@@ -374,5 +433,48 @@ public final class AppContainer {
                 self?.sessionStore.releaseAllModifiersAndLocks()
             }
         }
+    }
+
+    private func isMatchingActiveEndpoint(_ endpointId: String) -> Bool {
+        guard hasActiveSession else { return false }
+        let lhs = sessionStore.snapshot.targetEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rhs = endpointId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !lhs.isEmpty && lhs.caseInsensitiveCompare(rhs) == .orderedSame
+    }
+
+    private func reusableSessionHandle(for device: DeviceItem) -> Int64? {
+        hasReusableActiveSession(for: device) ? sessionStore.activeSessionHandle : nil
+    }
+
+    private func makeDeviceConnectRequest(
+        for device: DeviceItem,
+        viewOnly: Bool,
+        credential: String
+    ) -> SessionConnectRequest {
+        let prefs = consoleStore.settings
+        let resolvedAuth = ConnectionAuthKind.resolve(
+            sameAccountTrusted: device.sameAccountTrusted,
+            rawCredential: credential
+        )
+        return SessionConnectRequest(
+            ticketOrEndpoint: device.endpointId,
+            deviceId: device.deviceId,
+            deviceName: device.name,
+            directAddrs: device.lanAddresses,
+            relayUrl: device.relayUrl,
+            authKind: resolvedAuth.kind,
+            credential: resolvedAuth.normalizedCredential,
+            initialInteractionMode: viewOnly ? .viewOnly : prefs.defaultInteractionMode,
+            qualityPreset: prefs.defaultQualityPreset,
+            targetFps: Int32(prefs.defaultTargetFps),
+            audioEnabled: prefs.audioEnabled,
+            maxScreenFps: sessionStore.maxScreenFps
+        )
+    }
+
+    private func closeAllToolStores() async {
+        await fileTransferStore.close()
+        await portForwardStore.close()
+        await terminalStore.close()
     }
 }

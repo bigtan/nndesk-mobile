@@ -8,6 +8,7 @@ import Observation
 @Observable
 @MainActor
 public final class PortForwardStore {
+    public private(set) var activeTargetKey: String?
     public private(set) var isConnected: Bool = false
     public private(set) var isBusy: Bool = false
     public private(set) var tunnels: [PortForwardTunnelItem] = []
@@ -33,6 +34,10 @@ public final class PortForwardStore {
         revalidateDrafts()
     }
 
+    public func canReuseConnection(for target: ToolLaunchTarget) -> Bool {
+        isConnected && activeTargetKey == target.reuseIdentityKey
+    }
+
     // MARK: - 连接与生命周期
 
     public func open(target: ToolLaunchTarget) async {
@@ -53,11 +58,13 @@ public final class PortForwardStore {
                 }
             }
             self.client = opened
+            self.activeTargetKey = target.reuseIdentityKey
             self.isConnected = true
             self.tunnels = opened.listTunnels()
             revalidateDrafts()
         } catch {
             errorMessage = LiveRustTypeMappers.describeError(error)
+            activeTargetKey = nil
             isConnected = false
         }
     }
@@ -65,11 +72,15 @@ public final class PortForwardStore {
     public func close() async {
         let oldClient = client
         client = nil
+        activeTargetKey = nil
         isConnected = false
+        isBusy = false
         tunnels = []
+        errorMessage = nil
         if let oldClient {
             await oldClient.closeClient()
         }
+        revalidateDrafts()
     }
 
     // MARK: - 预设一键填充、草稿实时校验与冲突顺延

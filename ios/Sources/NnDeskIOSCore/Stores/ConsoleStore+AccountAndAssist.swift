@@ -81,22 +81,22 @@ extension ConsoleStore {
             assistError = "请输入伙伴电脑的 nnd1: 票据或节点 ID"
             return nil
         }
-        let compactCred = assistCredentialDraft.filter { !$0.isWhitespace && $0 != "-" }
-        guard !compactCred.isEmpty else {
+        let resolvedAuth = ConnectionAuthKind.resolve(
+            sameAccountTrusted: false,
+            rawCredential: assistCredentialDraft
+        )
+        guard !resolvedAuth.normalizedCredential.isEmpty else {
             assistError = "请输入 6 位临时验证码或无人值守密码"
             return nil
         }
         let parsed = backend?.parseAssistInput(ticket) ?? AssistTicketParser.parse(ticket)
-        let authKind: ConnectionAuthKind = (compactCred.count == 6 && compactCred.allSatisfy(\.isNumber))
-            ? .temporaryPin
-            : .unattendedPassword
         return SessionConnectRequest(
             ticketOrEndpoint: parsed.normalizedTicket ?? ticket,
             deviceName: parsed.deviceName ?? "伙伴电脑",
             directAddrs: parsed.directAddrs,
             relayUrl: parsed.relayUrl,
-            authKind: authKind,
-            credential: assistCredentialDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+            authKind: resolvedAuth.kind,
+            credential: resolvedAuth.normalizedCredential,
             initialInteractionMode: settings.defaultInteractionMode,
             qualityPreset: settings.defaultQualityPreset,
             targetFps: Int32(settings.defaultTargetFps),
