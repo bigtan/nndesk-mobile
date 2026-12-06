@@ -4,7 +4,7 @@
 
 ## 0. 定位、北极星与单一定义源
 
-本文件是 **NNDesk Mobile**（Android Jetpack Compose + Rust 共享内核，兼顾后续 iOS 对齐）的唯一公开视觉、触控交互与体验基线，与桌面端 [`../../nndesk/design.md`](../../nndesk/design.md) 保持 **1:1 品牌与语义令牌同源**，并针对手机竖屏单手操作与横屏沉浸式远控进行原生触控重塑。
+本文件是 **NNDesk Mobile**（Android Jetpack Compose 与 iOS / iPadOS 原生 SwiftUI + `xtool` 双平台客户端，共享 `nndesk-mobile-core` Rust 内核）的唯一公开视觉、触控交互与体验基线，与桌面端 [`../../nndesk/design.md`](../../nndesk/design.md) 保持 **1:1 品牌与语义令牌同源**，并针对手机/平板竖屏操控与横屏沉浸式远控进行原生触控重塑。
 
 **设计北极星：让远端电脑桌面画面成为掌上屏幕的绝对主角；以网易 UU 远程手机端的极简清爽交互与原生级触控调校，在小屏上交付零延迟、指哪打哪、绝不卡键的键鼠掌控感。**
 
@@ -23,6 +23,18 @@
 | 竖屏底部三栏主控台与 UU 式设备详情 | `ui/console/*` | 「设备」列表 + 独立设备详情页（Windows 11 流光预览卡 + 四/五格动作条 + `快速启动` 应用网格）、「远程协助」页、「我的」设置页 |
 | 横屏沉浸式远控会话视窗 | `ui/session/*` | `SurfaceView` 零拷贝画布、三态手势引擎、0ms 本地光标、2B 图形悬浮球、控制中心抽屉、内置紧凑 PC 全键盘与视口自动避让 |
 | 原生远程终端、文件传输与端口映射 | `ui/tools/*` | Compose `Canvas` 终端网格 + 内置极客全键盘、远端目录浏览器 + `64KiB` 真流式传输队列抽屉、`端口映射` 本地 TCP 隧道页 |
+
+### 样式与工程模块落位契约（iOS / iPadOS 端）
+
+| 职责 | 唯一定义源（`ios/Sources/*`） | 强约束 |
+| --- | --- | --- |
+| 纯数据色彩/度量令牌与跨平台核心状态机 | `NnDeskIOSCore/Tokens/*`、`NnDeskIOSCore/*` | 零 UIKit/SwiftUI 依赖，支持 WSL2 Swift 6 原生编译测试与 iOS 真机复用 |
+| 唯一 SwiftUI/UIKit 色板映射与窗口明暗同步 | `NnDeskApp/Theme/NnDeskPalette.swift`、`NnDeskThemeScope.swift` | 全 iOS 仓唯一允许从 `NnDeskRgba` 构造 `SwiftUI.Color` / `UIColor` 的文件，同步 `UIWindowScene` 根治弹窗与状态栏串色 |
+| 1:1 矢量品牌徽标与公共高质感组件 | `NnDeskApp/Components/*` | `128×128` 坐标系 `NnDesk2BLogoCanvas`、原创几何 `DeviceOsBadge`、Win11 丝带 `HeroBloomCanvas`、实心防重影 `StableToastBanner` |
+| 顶层入口、路由宿主与横竖屏几何协调 | `NnDeskApp/App/*` | 串联主控台、沉浸远控（含会话内 `380pt` 工具抽屉）与独立工具页，按偏好执行 `UIWindowScene.requestGeometryUpdate` |
+| 三栏主控台与 1:1 UU 自适应设备详情页 | `NnDeskApp/Console/*` | 对照 `uu_kv_ios.png`：iPhone 紧凑视口 4 格动作条 + 4 列快速启动网格，iPad 宽视口 5 格动作条 + 6 列快速启动网格 |
+| 横屏沉浸远控视窗与零双发输入桥 | `NnDeskApp/Session/*`、`NnDeskIOSMedia/*` | `sampleBufferRenderer` 零拷贝硬解、`nndesk_audio_pull_f32_planar` 零锁平面音频、自定义 `UITextInput` 响应器与紧凑 PC 虚拟全键盘 |
+| 原生远程终端、断点续传文件与端口映射 | `NnDeskApp/Tools/*`、`NnDeskIOSPlatform/*` | SwiftUI `Canvas` 多标签终端 + 6×10 极客键盘、`NSFileCoordinator` `64KiB` 流式传输与 `.nndpart` 断点续传、`SFSafariViewController` 预览 |
 
 ---
 
@@ -334,6 +346,8 @@
   - **队列任务项与完整性背书**：
     - 每条任务清晰展示：`↑ 上传 / ↓ 下载` 方向徽标、文件名、平滑进度条（`accent` 色）、实时速率 `MB/s` 与 `已传 / 总计`；
     - 传输校验通过后右侧展示醒目绿色 **`✓ BLAKE3 已校验`** 徽标（下载完成项附 `[打开/分享]` 快捷入口）；
+    - 网络中断或传输异常失败时保留同目录 `<filename>.nndpart` 已落盘分片与原 `TransferId`，点击「重试」自动从已落盘字节偏移发起真断点续传；仅当用户二次确认取消任务或点击「清空已完成/已取消」时立即清理 `.nndpart` 暂存文件。
+
 ### 5.3 本地 TCP 端口映射（`PortForwardScreen`）
 
 - 支持从设备详情页 `更多(⊞) → 端口映射` 全屏直入，或在远控会话内以 `380.dp` 右侧抽屉呼出。
@@ -374,3 +388,47 @@
 1. **零硬编码审计**：扫描 `ui/console/**`、`ui/session/**`、`ui/tools/**` 确认零 `Color(0x...)` 散落，浅色模式与深色模式切换时顶栏、卡片、四格动作条、连接框、控制中心抽屉、终端画布与文件传输列表对比度全部清晰达标。
 2. **三栏主控台闭环**：`设备` 页不含手机自身节点、卡片展开/收起流畅且四格动作真实可用；`远程协助` 页支持 `nnd1:` 整段口令智能拆填且**无“手机被控”假卡片**；`我的` 页可真实连通自建 `nndesk-server` 登录/同步/吊销退出。
 3. **横屏远控与系统韧性**：`SurfaceView` 硬解画面无黑屏、本地光标零双影、鼠标指针/触屏直点/观看模式三态切换准确、悬浮球可拖动贴边半隐、底部粘滞组合键好点不挡视线，且按 Home 键退后台再返回前台画面秒恢复、远端零卡键。
+
+---
+
+## 9. iOS / iPadOS 原生客户端（`xtool` 方案 B）架构与 Apple HIG 专项规范
+
+iOS / iPadOS 客户端位于 [`../ios/`](../ios/)，与 Android 客户端共享同一套 `nndesk-mobile-core` Rust 核心库及 §2 语义设计令牌，采用 **`xtool`（声明式 SwiftPM 打包）+ WSL2 Swift 6 全栈测试先行 + `macssh` 真机/模拟器签名终验** 的现代无 Xcode 锁死工程体系。
+
+### 9.1 `xtool` 双模工程架构与合规系统权限
+
+1. **五层模块化拆分（单文件严格 `<= 500` 行）**：
+   - `NnDeskMobileCoreFFI` & `NnDeskMobileCore`：UniFFI 生成的 Swift 绑定与实时音视频 C-ABI 伞头（`c_media_bridge.h`）；`Package.swift` 在存在 `Frameworks/NnDeskMobileCoreFFI.xcframework` 时自动走零 `unsafeFlags` 的 `.binaryTarget` 供 `xtool` 签名打包，在 WSL2 Linux 设置 `NNDESK_SWIFT_HOST_FFI=1` 时自动切换链接本地 `libnndesk_mobile_core.a` 执行真机级跨语言 E2E 联调；
+   - `NnDeskIOSCore`：零 UIKit/SwiftUI 依赖的纯 Swift 6 核心层，承载色彩/度量令牌真值表、`AnnexBNalConverter`（H.264/HEVC `Annex-B -> AVCC/HVCC` 解析）、`SessionViewportMath`、7 态 `PointerGestureMachine`、`StickyModifierMachine`、`ImeInputArbiter` 与五大 `@MainActor` 状态容器（`ConsoleStore` / `RemoteSessionStore` / `TerminalStore` / `FileTransferStore` / `PortForwardStore`）；
+   - `NnDeskIOSMedia` & `NnDeskIOSPlatform`：封装 `VideoToolbox` / `AVSampleBufferVideoRenderer` 硬解、`AVAudioEngine` 硬实时音频、Keychain 主密钥、Bonjour / `NWPathMonitor` 网络监测与安全作用域文件流；
+   - `NnDeskApp`：原生 SwiftUI 界面层（`App/`、`Theme/`、`Components/`、`Console/`、`Session/`、`Tools/`），统一以 `#if canImport(SwiftUI) && canImport(UIKit)` 条件编译隔离，并在 `NnDeskIOSApp.swift` 保留精简 Linux 可执行编译桩确保 `swift build` 全量零错误通过。
+2. **免费个人证书签名兼容与安全存储自愈**：
+   - `Resources/NnDeskApp.entitlements` 保持纯净空字典，绝不声明免费 Apple Developer 个人账号禁止签名的受限私有项（如 `com.apple.developer.networking.multicast` 或未授权 `keychain-access-groups`）；局域网发现统一通过 `Info.plist` 的 `NSLocalNetworkUsageDescription` + `NSBonjourServices`（`_nndesk._tcp`、`_iroh._udp`）驱动 `NWBrowser`；
+   - `KeychainMasterKeyProvider` 采用 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` 硬件级保护，并结合应用沙盒首次安装标记文件识别“卸载重装后沙盒 Vault 已清空但旧 Keychain 条目残留”的生命周期场景，平滑轮换新主密钥，根绝重装后解密死锁。
+
+### 9.2 Apple HIG 视觉映射与 iPhone / iPad 自适应布局（1:1 对照 `uu_kv_ios.png`）
+
+1. **唯一色板真值与 `UIWindowScene` 明暗同步（`Theme/`）**：
+   - `NnDeskPalette.swift` 是全 iOS 仓**唯一**将 `NnDeskRgba` 转换为 `SwiftUI.Color` 与 `UIColor` 的文件，业务视图零 `Color(red:...)` / `UIColor(...)` / `#colorLiteral`；
+   - `NnDeskThemeScope` 同时注入 SwiftUI `.preferredColorScheme` 并在主线程同步当前活跃 `UIWindowScene.windows` 的 `overrideUserInterfaceStyle`（`.unspecified` / `.light` / `.dark`），确保弹出原生 `.sheet`、`confirmationDialog`、`UIDocumentPicker` 或 `SFSafariViewController` 时状态栏图标与弹窗底色零串色隐身；同时联合读取 `@Environment(\.accessibilityReduceMotion)` 与应用内「减少动态效果」偏好控制 `140ms` 动画门禁。
+2. **1:1 UU 设备详情页视口自适应（`Console/DeviceDetailView.swift` & `QuickLaunchGridSection.swift`）**：
+   - **详情顶栏**：`<` 返回 + `[● 在线]` 高对比深底绿点胶囊 + 粗体主机名 + 收藏星标 + `⋯` 菜单（刷新状态与应用、重命名、收藏置顶、配置/发送 WoL、二次确认删除）；
+   - **一体化大卡片自适应动作条**：上半为 Win11 蓝色丝带流光画布 `HeroBloomCanvas` 居中悬浮毛玻璃 `进入桌面 ›`（离线支持一键 WoL 或配置 MAC）；下半一体动作条在 **iPhone 紧凑视口（`horizontalSizeClass == .compact && width < 560pt`）显示 4 格 `文件传输 | 观看模式 | 终端 | 更多`**，在 **iPad 或横屏宽视口（`horizontalSizeClass == .regular || width >= 560pt`）自动升格为 5 格 `文件传输 | 观看模式 | 终端 | 端口映射 | 更多`**；
+   - **快速启动应用网格**：标题行左侧 `快速启动` + 右侧 `[⊞ 刷新应用]` 胶囊；网格列数按视口自适应为 **iPhone 4 列 / iPad 宽屏 6 列**（严格对齐 `uu_kv_ios.png` 实机比例），内置 10 类精致渐变圆角图标、末尾 `+ 添加应用` 自定义启动路径弹窗及长按移除自定义项。
+3. **横屏沉浸视口、推屏避让与零双发中文输入（`Session/`）**：
+   - 进入远控默认启用 `.persistentSystemOverlays(.hidden)` 自动隐去底部 Home Indicator、避让灵动岛安全区，并按偏好调用 `UIWindowScene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))` 平滑切入横屏，退出会话恢复竖屏；
+   - 上层独立 `.clipped()` 视口容器共置硬解视频层、0ms 本地矢量/RGBA 位图光标与触控手势层；呼出内置紧凑 PC 虚拟全键盘或系统输入法时，视口跟随当前光标热点自动推屏上移避让，且光标严格裁剪在视口内绝不穿透覆盖下方键盘；
+   - 自定义 `UIControl: UIKeyInput, UITextInput` 输入桥：`hasText` 恒返回 `true` 确保空缓冲下退格键永不失效，`setMarkedText` 仅刷新拼音组词预览胶囊绝不提前发包，`insertText` 单次精确提交上屏文本，外接物理键盘通过 `pressesBegan` 按 `UIKeyboardHIDUsage` 直发 USB HID 键码。
+
+### 9.3 零拷贝硬解视频、零锁平面音频与安全作用域断点续传
+
+1. **锁外投递 + `sampleBufferRenderer` 零拷贝硬解**：
+   - Rust `SessionMediaEngine` 在锁内补齐 `VPS/SPS/PPS` 后先显式 `drop(guard)` 释放互斥锁，再在锁外通过 `MobileVideoFrameSink` 回调 Swift 高优串行队列，根绝跨 FFI 回调重入死锁与 QUIC 接收泵反压；
+   - Swift `AnnexBNalConverter` 解析参数集构建 `CMVideoFormatDescription` 并将 NAL 封装为 4 字节大端 AVCC/HVCC `CMSampleBuffer`（完整保留 `00 00 03` 防竞争字节），统一送入 iOS 17+ 非废弃 **`AVSampleBufferDisplayLayer.sampleBufferRenderer`**（附加 `kCMSampleAttachmentKey_DisplayImmediately = kCFBooleanTrue`，全仓零废弃 `layer.enqueue` 调用）；
+   - 监听 `willResignActive` / `didEnterBackground` 同步 `detachVideoSink()` 停喂；`didBecomeActive` 若检测 `status == .failed || requiresFlushToResumeDecoding`，先 `flush(removingDisplayedImage: false)` 再 `attachVideoSink()` 触发 Rust 免节流 `IdrReason::DecoderReset`，彻底消除切后台返回黑屏（`kVTInvalidSessionErr -12903`）。
+2. **CoreAudio 硬实时零锁平面浮点音频**：
+   - 播放链路：`AVAudioSourceNode` 固定 `48kHz / 2ch / Float32 non-interleaved` 渲染回调直接调用零 `Mutex`、零堆分配 C-ABI `nndesk_audio_pull_f32_planar` 填充左右声道平面指针；销毁会话时严格先停 `AVAudioEngine` 并移除节点，再调用 `nndesk_audio_release_handle` 杜绝并发悬垂指针；
+   - 对讲链路：`inputNode.installTap(format: nil)` 动态适配蓝牙耳机（AirPods `16kHz/24kHz`）原生硬件输入格式，经 `AVAudioConverter` 实时重采样为 `48kHz` 单声道 `Int16` 后推入 `nndesk_audio_push_mic_pcm16`。
+3. **安全作用域 `64KiB` 流式读写与原 `TransferId` 断点续传**：
+   - 通过 `startAccessingSecurityScopedResource` 与 `NSFileCoordinator` 兼容“文件”App 本地目录及 iCloud Drive 按需下载，全程以 `64KiB` 分块流式传输；
+   - 下载写入 `<filename>.nndpart` 临时文件，异常中断时保留已落盘数据与原 `TransferId` 供一键断点续传，整文件 `BLAKE3` 校验一致后原子转正，确保大文件弱网传输既不爆内存也不重头再来。
