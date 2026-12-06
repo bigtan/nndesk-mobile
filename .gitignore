@@ -30,3 +30,16 @@ captures/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# iOS / SwiftPM / xtool 构建与生成框架产物
+ios/.build/
+ios/.swiftpm/
+ios/xtool/
+ios/.xtool/
+ios/Frameworks/*.xcframework
+ios/Frameworks/*.xcframework/
+*.ipa
+*.xcarchive/
+*.dSYM/
+DerivedData/
+xcuserdata/
