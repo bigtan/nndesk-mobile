@@ -34,6 +34,24 @@ pub(crate) static SESSION_MEDIA_REGISTRY: LazyLock<
     RwLock<BTreeMap<i64, Weak<SessionMediaEngine>>>,
 > = LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
+/// 在全局弱引用注册表中登记会话媒体引擎并返回单调递增正整数句柄。
+pub fn register_session_media_engine(engine: &Arc<SessionMediaEngine>) -> i64 {
+    let handle = NEXT_SESSION_HANDLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    SESSION_MEDIA_REGISTRY
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(handle, Arc::downgrade(engine));
+    handle
+}
+
+/// 从全局弱引用注册表移除指定会话媒体句柄。
+pub fn unregister_session_media_engine(handle: i64) {
+    SESSION_MEDIA_REGISTRY
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&handle);
+}
+
 /// 根据整数句柄从全局弱引用表安全查找会话媒体引擎（绝不裸指针强转，免疫悬垂指针 UAF）。
 pub fn lookup_session_media_engine(handle: i64) -> Option<Arc<SessionMediaEngine>> {
     SESSION_MEDIA_REGISTRY
@@ -41,6 +59,24 @@ pub fn lookup_session_media_engine(handle: i64) -> Option<Arc<SessionMediaEngine
         .unwrap_or_else(|p| p.into_inner())
         .get(&handle)
         .and_then(Weak::upgrade)
+}
+
+impl Drop for MobileRemoteSession {
+    fn drop(&mut self) {
+        self.media_engine.detach_surface();
+        self.session_closed_cancel.cancel();
+        self.rpc_hub.fail_all("远控会话对象已释放");
+        if let Some(cancel) = self
+            .mirror
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pump_cancel
+            .take()
+        {
+            cancel.cancel();
+        }
+        unregister_session_media_engine(self.handle_id);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -392,10 +428,7 @@ impl MobileRemoteSession {
         // 视频会话关闭会扰动底层 Magicsock 对同一节点的路径表，必须同步驱逐轻量池缓存迫使下次工具连接全新握手
         self.runtime.lightweight_pool.evict(&target_ep).await;
         self.runtime.unregister_live_session(self.handle_id);
-        SESSION_MEDIA_REGISTRY
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&self.handle_id);
+        unregister_session_media_engine(self.handle_id);
         self.emit_snapshot_changed();
         Ok(())
     }

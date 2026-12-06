@@ -15,8 +15,10 @@ use nndesk_protocol::{ControlMessage, IdrReason, KeyState, NormalizedCoord, Reli
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-pub use lifecycle::lookup_session_media_engine;
-use lifecycle::{NonBlockingInputCmd, SESSION_MEDIA_REGISTRY, SessionUiMirrorState};
+use lifecycle::{NonBlockingInputCmd, SessionUiMirrorState};
+pub use lifecycle::{
+    lookup_session_media_engine, register_session_media_engine, unregister_session_media_engine,
+};
 
 use crate::{
     error::MobileError,
@@ -25,7 +27,7 @@ use crate::{
     session::controls::{build_hid_key_event, expand_key_combo_events},
     types::{
         MobileInteractionMode, MobileMouseButton, MobilePowerAction, MobileQualityPreset,
-        MobileRemoteAppItem, MobileSessionListener, MobileSessionSnapshot,
+        MobileRemoteAppItem, MobileSessionListener, MobileSessionSnapshot, MobileVideoFrameSink,
     },
 };
 
@@ -48,27 +50,6 @@ pub struct MobileRemoteSession {
     pub(crate) latest_bitrate_kbps: AtomicU32,
 }
 
-impl Drop for MobileRemoteSession {
-    fn drop(&mut self) {
-        self.media_engine.detach_surface();
-        self.session_closed_cancel.cancel();
-        self.rpc_hub.fail_all("远控会话对象已释放");
-        if let Some(cancel) = self
-            .mirror
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .pump_cancel
-            .take()
-        {
-            cancel.cancel();
-        }
-        SESSION_MEDIA_REGISTRY
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&self.handle_id);
-    }
-}
-
 #[uniffi::export]
 impl MobileRemoteSession {
     /// 返回与 JNI `NnDeskNativeBridge` 绑定的安全整数句柄。
@@ -76,7 +57,22 @@ impl MobileRemoteSession {
         self.handle_id
     }
 
-    /// 同步立即解绑并释放 `AMediaCodec` 与 `ANativeWindow`。
+    /// 返回无符号 64 位会话媒体句柄，供 Swift/C 实时音频桥接 `nndesk_session_retain_audio_handle` 获取无锁引擎指针。
+    pub fn session_media_handle(&self) -> u64 {
+        self.handle_id.max(0) as u64
+    }
+
+    /// 绑定宿主侧硬件视频帧接收器（如 iOS `VideoToolbox` / `AVSampleBufferVideoRenderer`），立即触发免节流 IDR 恢复。
+    pub fn attach_video_sink(&self, sink: Arc<dyn MobileVideoFrameSink>) {
+        self.media_engine.attach_host_video_sink(sink);
+    }
+
+    /// 解绑宿主侧硬件视频帧接收器（退后台或视图销毁时同步调用，幂等且锁外安全释放）。
+    pub fn detach_video_sink(&self) {
+        self.media_engine.detach_host_video_sink();
+    }
+
+    /// 同步立即解绑并释放 `AMediaCodec` / `ANativeWindow` 与宿主视频接收器。
     pub fn detach_surface(&self) {
         self.media_engine.detach_surface();
     }

@@ -1,9 +1,8 @@
 //! 移动端超低延迟纯 Rust Opus 双向音频管线（`MobileAudioEngine`）：
-//! - 下行播放：复用 `nndesk_media::audio::{OpusAudioDecoder, AdaptiveJitterBuffer, LockFreeAudioRingBuffer}`，
+//! - 下行播放：复用 `nndesk_media::audio::{OpusAudioDecoder, AdaptiveJitterBuffer}` 与零分配 `LockFreeStereoRingBuffer`，
 //!   在收到 QUIC Datagram `OpusAudio` 时执行乱序重排、In-band FEC / PLC 补偿与 5ms Declick 防爆音，
-//!   向 JNI `nativePullPlaybackPcm16` 提供零堆分配 48kHz 双声道交错 `i16` 批量拉取；
-//! - 上行麦克风：接收 JNI `nativePushMicPcm16` 推入的 48kHz 单声道 PCM16 样本，满 10ms（480 样本）即时编码为
-//!   `RestrictedLowDelay` Opus 帧并推入有界发送队列，由会话 Datagram 泵异步发出。
+//!   同时向 Android JNI 提供双声道交错 `i16` 拉取、向 iOS CoreAudio 提供零锁零分配平面 `f32` 拉取；
+//! - 上行麦克风：接收 48kHz 单声道 PCM16 样本，满 10ms（480 样本）即时编码为 `RestrictedLowDelay` Opus 帧并推入有界队列。
 //!
 //! @author kongweiguang
 
@@ -17,16 +16,20 @@ use std::{
 };
 
 use nndesk_media::audio::{
-    AdaptiveJitterBuffer, LockFreeAudioRingBuffer, OPUS_AUDIO_FRAME_MS,
-    OPUS_FRAME_SAMPLES_PER_CHANNEL, OpusAudioDecoder, OpusAudioEncoder, STREAM_AUDIO_SAMPLE_RATE,
+    AdaptiveJitterBuffer, OPUS_AUDIO_FRAME_MS, OPUS_FRAME_SAMPLES_PER_CHANNEL, OpusAudioDecoder,
+    OpusAudioEncoder, STREAM_AUDIO_SAMPLE_RATE,
 };
 use nndesk_protocol::DatagramPacket;
 use tokio::sync::Notify;
+
+use crate::media::audio_ring::LockFreeStereoRingBuffer;
 
 /// 播放环形缓冲最小容量（48kHz 双声道约 160ms = 15,360 样本，向上取 2 次幂为 16,384）。
 const PLAYBACK_RING_MIN_SAMPLES: usize = 16_384;
 /// 单次从抖动缓冲泵入无锁环形缓冲的标准帧长（10ms 双声道 = 960 样本）。
 const STEREO_10MS_SAMPLES: usize = OPUS_FRAME_SAMPLES_PER_CHANNEL * 2;
+/// 实时音频拉取循环栈上分块样本数（256 立体声帧 = 512 个 `f32`，仅占 2KiB 栈空间）。
+const REALTIME_PULL_STACK_SAMPLES: usize = 512;
 /// 麦克风上行待发包最大积压上限（16 包 = 160ms），避免断网期间积压旧语音延迟。
 const MAX_OUTBOUND_MIC_PACKETS: usize = 16;
 
@@ -47,11 +50,10 @@ struct MicEncoderPipeline {
     seq: u32,
 }
 
-/// 移动端会话级双向音频引擎（线程安全，支持高频无锁/微锁 JNI 音频线程调用）。
+/// 移动端会话级双向音频引擎（线程安全，支持硬实时无锁 CoreAudio 与 JNI 音频线程调用）。
 pub struct MobileAudioEngine {
     playback: Mutex<Option<PlaybackJitterPipeline>>,
-    playback_ring: LockFreeAudioRingBuffer,
-    pull_f32_scratch: Mutex<Vec<f32>>,
+    playback_ring: LockFreeStereoRingBuffer,
     local_muted: AtomicBool,
     mic_enabled: AtomicBool,
     mic: Mutex<Option<MicEncoderPipeline>>,
@@ -91,8 +93,7 @@ impl MobileAudioEngine {
 
         Self {
             playback: Mutex::new(playback),
-            playback_ring: LockFreeAudioRingBuffer::with_min_capacity(PLAYBACK_RING_MIN_SAMPLES),
-            pull_f32_scratch: Mutex::new(Vec::with_capacity(4_096)),
+            playback_ring: LockFreeStereoRingBuffer::with_min_capacity(PLAYBACK_RING_MIN_SAMPLES),
             local_muted: AtomicBool::new(false),
             mic_enabled: AtomicBool::new(false),
             mic: Mutex::new(mic),
@@ -101,7 +102,7 @@ impl MobileAudioEngine {
         }
     }
 
-    /// 设置手机本地播放静音状态（静音时仍正常推进抖动缓冲消费，防止解除静音瞬间播放旧积压音频）。
+    /// 设置手机本地播放静音状态（静音时仍正常推进环形缓冲消费，防止解除静音瞬间播放旧积压音频）。
     pub fn set_local_muted(&self, muted: bool) {
         self.local_muted.store(muted, Ordering::Relaxed);
     }
@@ -183,7 +184,56 @@ impl MobileAudioEngine {
         }
     }
 
-    /// 供 Android 低延迟 `AudioTrack` 线程批量拉取 48kHz 双声道交错 `i16` 样本（全程复用缓冲零堆分配）。
+    /// 供 iOS CoreAudio `AVAudioSourceNode` 硬实时回调拉取 48kHz 双声道非交错平面 `f32` 样本。
+    ///
+    /// 硬实时约束保证：
+    /// - **零 `Mutex::lock()` / `try_lock()`**、**零堆内存分配**、**零实时线程 Opus PLC 解码**；
+    /// - 直接在 `[f32; 512]` 栈数组上循环从 `playback_ring` 无锁弹出交错样本并拆分至 `out_left` / `out_right`；
+    /// - 不足帧与本地静音态均自动填 `0.0` 确保输出缓冲区 100% 初始化，返回实际从无锁环弹出的有效帧数（`0..=target_frames`）。
+    pub fn pull_playback_f32_planar(&self, out_left: &mut [f32], out_right: &mut [f32]) -> usize {
+        let target_frames = out_left.len().min(out_right.len());
+        if target_frames == 0 {
+            return 0;
+        }
+        let muted = self.is_local_muted();
+        let mut stack_interleaved = [0.0_f32; REALTIME_PULL_STACK_SAMPLES];
+        let max_batch_frames = REALTIME_PULL_STACK_SAMPLES / 2;
+        let mut popped_frames_total = 0usize;
+
+        while popped_frames_total < target_frames {
+            let batch_frames = (target_frames - popped_frames_total).min(max_batch_frames);
+            let got_samples = self
+                .playback_ring
+                .pop_slice(&mut stack_interleaved[..batch_frames * 2]);
+            let got_frames = got_samples / 2;
+            if got_frames == 0 {
+                break;
+            }
+            if !muted {
+                for i in 0..got_frames {
+                    let raw_l = stack_interleaved[i * 2];
+                    let raw_r = stack_interleaved[i * 2 + 1];
+                    out_left[popped_frames_total + i] = sanitize_unit_f32(raw_l);
+                    out_right[popped_frames_total + i] = sanitize_unit_f32(raw_r);
+                }
+            }
+            popped_frames_total += got_frames;
+            if got_frames < batch_frames {
+                break;
+            }
+        }
+
+        if muted {
+            out_left[..target_frames].fill(0.0);
+            out_right[..target_frames].fill(0.0);
+        } else if popped_frames_total < target_frames {
+            out_left[popped_frames_total..target_frames].fill(0.0);
+            out_right[popped_frames_total..target_frames].fill(0.0);
+        }
+        popped_frames_total
+    }
+
+    /// 供 Android 低延迟 `AudioTrack` 线程批量拉取 48kHz 双声道交错 `i16` 样本（栈分块零堆分配）。
     /// 返回实际填充的每声道帧数（始终等于请求的 `frames_per_channel`，不足部分以平滑静音或 PLC 补齐）。
     pub fn pull_playback_pcm16(&self, out_interleaved: &mut [i16]) -> usize {
         let frames = out_interleaved.len() / 2;
@@ -193,7 +243,7 @@ impl MobileAudioEngine {
         let needed_samples = frames * 2;
         let muted = self.is_local_muted();
 
-        // 若无锁环余量不足一帧，尝试推进抖动缓冲做一次 PLC/尾帧补充。
+        // 若无锁环余量不足一帧，尝试非阻塞推进抖动缓冲做一次尾帧/PLC 补充。
         if self.playback_ring.available_read() < needed_samples
             && let Ok(mut guard) = self.playback.try_lock()
             && let Some(pipe) = guard.as_mut()
@@ -211,28 +261,32 @@ impl MobileAudioEngine {
             }
         }
 
-        let mut f32_buf = self
-            .pull_f32_scratch
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        f32_buf.clear();
-        let read_count = self.playback_ring.pop_into(&mut f32_buf, needed_samples);
+        let mut stack_f32 = [0.0_f32; REALTIME_PULL_STACK_SAMPLES];
+        let mut written_samples = 0usize;
+        while written_samples < needed_samples {
+            let chunk = (needed_samples - written_samples).min(REALTIME_PULL_STACK_SAMPLES);
+            let got = self.playback_ring.pop_slice(&mut stack_f32[..chunk]);
+            if got == 0 {
+                break;
+            }
+            if !muted {
+                for (dst, &sample) in out_interleaved[written_samples..written_samples + got]
+                    .iter_mut()
+                    .zip(stack_f32[..got].iter())
+                {
+                    *dst = (sanitize_unit_f32(sample) * 32_767.0).round() as i16;
+                }
+            }
+            written_samples += got;
+            if got < chunk {
+                break;
+            }
+        }
 
         if muted {
             out_interleaved[..needed_samples].fill(0);
-            return frames;
-        }
-
-        for (dst, &sample) in out_interleaved[..read_count].iter_mut().zip(f32_buf.iter()) {
-            let clamped = if sample.is_finite() {
-                sample.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            };
-            *dst = (clamped * 32_767.0).round() as i16;
-        }
-        if read_count < needed_samples {
-            out_interleaved[read_count..needed_samples].fill(0);
+        } else if written_samples < needed_samples {
+            out_interleaved[written_samples..needed_samples].fill(0);
         }
         frames
     }
@@ -301,6 +355,14 @@ impl MobileAudioEngine {
     /// 返回麦克风上行队列唤醒通知器。
     pub fn mic_outbound_notify(&self) -> &Notify {
         &self.outbound_mic_notify
+    }
+}
+
+fn sanitize_unit_f32(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
     }
 }
 

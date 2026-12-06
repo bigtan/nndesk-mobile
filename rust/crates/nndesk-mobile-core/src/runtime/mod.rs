@@ -43,6 +43,7 @@ pub struct MobileCoreRuntime {
     pub(crate) tokio_rt: Arc<tokio::runtime::Runtime>,
     pub(crate) layout: DataDirLayout,
     pub(crate) cache_dir: PathBuf,
+    pub(crate) client_os: String,
     pub(crate) settings_store: Arc<TomlSettingsStore>,
     pub(crate) cached_settings: Mutex<AppSettings>,
     pub(crate) extra_prefs: Mutex<MobileExtraPrefs>,
@@ -76,9 +77,14 @@ impl MobileCoreRuntime {
             .to_owned()
     }
 
-    /// 返回宿主注入的临时缓存目录路径（供文件下载分享与 SAF 上传暂存使用）。
+    /// 返回宿主注入的临时缓存目录路径（供文件下载分享与上传暂存使用）。
     pub fn cache_dir_path(&self) -> String {
         self.cache_dir.to_string_lossy().into_owned()
+    }
+
+    /// 返回当前运行时生效的移动端操作系统标识（`"ios"` 或 `"android"`）。
+    pub fn client_os(&self) -> String {
+        self.client_os.clone()
     }
 
     /// 供 Android `ConnectivityManager` 在 Wi-Fi ↔ 5G 切网时主动调用，重绑端点并触发会话平滑重连。

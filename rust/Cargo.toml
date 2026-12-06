@@ -35,7 +35,6 @@ iroh = "=1.5.0"
 opus1 = "=0.3.0"
 postcard = { version = "1.2", features = ["alloc"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
-rusqlite = { version = "=0.43.0", features = ["backup", "bundled"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
 serde = { version = "1", features = ["derive"] }
@@ -49,7 +48,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
 uniffi = "=0.33.0"
 uuid = { version = "=1.29.3", features = ["v4", "serde"] }
-vte = "=0.15.0"
 webpki-roots = "=1.0.12"
 zeroize = { version = "1", features = ["derive"] }
 

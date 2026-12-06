@@ -20,9 +20,7 @@ use crate::{
     runtime::{MobileCoreRuntime, control_rpc::ControlRpcHub, helpers::parse_device_uuid},
     session::{
         MobileRemoteSession,
-        lifecycle::{
-            NEXT_SESSION_HANDLE, SESSION_MEDIA_REGISTRY, SessionUiMirrorState, spawn_input_pump,
-        },
+        lifecycle::{SessionUiMirrorState, register_session_media_engine, spawn_input_pump},
         pumps::spawn_session_pumps,
     },
     types::{
@@ -251,15 +249,11 @@ impl MobileRemoteSession {
         let snap = orchestrator.connect(viewer_req.clone(), deadline).await?;
         // 远控视频会话建立后立即驱逐同 endpoint 的旧轻量连接，防止后续退出桌面时复用陈旧路径
         runtime.lightweight_pool.evict(&target.endpoint_id).await;
-        let handle_id = NEXT_SESSION_HANDLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let media_engine = Arc::new(SessionMediaEngine::new());
         if let Some(neg) = &snap.negotiated {
             media_engine.update_stream_params(neg.selected_codec, neg.width, neg.height);
         }
-        SESSION_MEDIA_REGISTRY
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(handle_id, Arc::downgrade(&media_engine));
+        let handle_id = register_session_media_engine(&media_engine);
 
         let (input_tx, input_rx) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();

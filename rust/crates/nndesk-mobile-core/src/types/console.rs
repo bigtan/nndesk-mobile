@@ -11,13 +11,13 @@ use nndesk_domain::{
     DeviceStatus, QualityPreset, StreamProfile, VideoCodecKind,
 };
 
-/// Android Keystore 硬件主密钥封装桥接接口（由 Kotlin 侧实现并注入 Rust `EncryptedSecretVault`）。
+/// 移动端硬件安全密钥库主密钥封装桥接接口（由 Android Keystore 或 iOS Keychain 实现并注入 Rust `EncryptedSecretVault`）。
 #[uniffi::export(with_foreign)]
 pub trait MobileMasterKeyProvider: Send + Sync {
-    /// 读取经 Android Keystore AES-GCM 解封后的 32 字节 Vault 主密钥；首次启动未初始化时返回 `None`。
+    /// 读取经宿主安全密钥库解封后的 32 字节 Vault 主密钥；首次启动未初始化时返回 `None`。
     fn load_master_key(&self) -> Option<Vec<u8>>;
 
-    /// 使用 Android Keystore 硬件密钥加密持久化 32 字节 Vault 主密钥。
+    /// 使用宿主安全密钥库加密持久化 32 字节 Vault 主密钥。
     fn store_master_key(&self, key: Vec<u8>);
 
     /// 清除已持久化的封装主密钥。
@@ -27,12 +27,44 @@ pub trait MobileMasterKeyProvider: Send + Sync {
 /// 初始化 `MobileCoreRuntime` 所需的宿主目录与本机标识配置。
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct MobileRuntimeConfig {
-    /// 应用私有持久化根目录（Android `context.filesDir.absolutePath`）。
+    /// 应用私有持久化根目录（Android `filesDir` / iOS Application Support 目录）。
     pub files_dir: String,
-    /// 应用私有临时缓存目录（Android `context.cacheDir.absolutePath`）。
+    /// 应用私有临时缓存目录（Android `cacheDir` / iOS Caches 目录）。
     pub cache_dir: String,
-    /// 本机可读展示名称（例如 `"Pixel 8"`），留空时自动回退为 `"nnDesk Android"`。
+    /// 本机可读展示名称（例如 `"iPhone 16 Pro"` / `"Pixel 8"`），留空时自动回退为 `"nnDesk iOS"` 或 `"nnDesk Android"`。
     pub device_name: String,
+    /// 可选主控操作系统标识（`"ios"` 或 `"android"`）；为 `None` 时按编译目标推导（宿主机默认 `"ios"`）。
+    #[uniffi(default = None)]
+    pub client_os: Option<String>,
+}
+
+/// 解析规范化后的移动端主控平台标识（仅返回服务端接受的 `"ios"` 或 `"android"`）：
+/// 显式指定优先；为 `None` 时按 `cfg!(target_os = "ios") -> "ios"`、`cfg!(target_os = "android") -> "android"`，其余回退 `"ios"`。
+pub fn resolve_mobile_client_os(client_os: Option<&str>) -> &'static str {
+    if let Some(raw) = client_os.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw.eq_ignore_ascii_case("android") {
+            return "android";
+        }
+        if raw.eq_ignore_ascii_case("ios") || raw.eq_ignore_ascii_case("ipados") {
+            return "ios";
+        }
+    }
+    if cfg!(target_os = "ios") {
+        "ios"
+    } else if cfg!(target_os = "android") {
+        "android"
+    } else {
+        "ios"
+    }
+}
+
+/// 返回指定移动端主控平台的默认可读设备名称（`"ios"` 对应 `"nnDesk iOS"`，`"android"` 对应 `"nnDesk Android"`）。
+pub fn default_mobile_device_name(client_os: &str) -> &'static str {
+    if client_os.eq_ignore_ascii_case("android") {
+        "nnDesk Android"
+    } else {
+        "nnDesk iOS"
+    }
 }
 
 /// 远端受控主机操作系统枚举（供 UI 绘制原创几何 OS 图标与适配修饰键映射）。
@@ -301,11 +333,11 @@ pub struct MobileSettings {
 }
 
 impl MobileSettings {
-    /// 合并到共享基础设施层 `AppSettings`，强制关闭移动端被控入站开关（`allow_incoming = false`）。
-    pub fn apply_to_app_settings(&self, base: &mut AppSettings) {
+    /// 合并到共享基础设施层 `AppSettings`，按平台回退默认设备名并强制关闭移动端被控入站开关（`allow_incoming = false`）。
+    pub fn apply_to_app_settings(&self, base: &mut AppSettings, client_os: &str) {
         let clean_name = self.device_name.trim();
         base.device_name = if clean_name.is_empty() {
-            "nnDesk Android".to_owned()
+            default_mobile_device_name(client_os).to_owned()
         } else {
             clean_name.chars().take(64).collect()
         };

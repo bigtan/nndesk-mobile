@@ -32,7 +32,7 @@ use crate::{
     server_client::ensure_rustls_ring_provider,
     types::{
         MobileMasterKeyProvider, MobileRelayMode, MobileRuntimeConfig, MobileSettings,
-        MobileThemeMode,
+        MobileThemeMode, default_mobile_device_name, resolve_mobile_client_os,
     },
 };
 
@@ -85,11 +85,17 @@ impl MobileCoreRuntime {
         let diagnostics = Arc::new(DiagnosticLogBuffer::new());
         let extra_prefs = MobileExtraPrefs::load(layout.root());
 
+        let client_os = resolve_mobile_client_os(config.client_os.as_deref()).to_owned();
         let (app_settings, transport_hub, account) = tokio_rt.block_on(async {
             let seed = identity_store.load_or_create_seed().await?;
             let mut settings = settings_store.load().await.unwrap_or_default();
-            if !config.device_name.trim().is_empty() && settings.revision == 0 {
-                settings.device_name = config.device_name.trim().chars().take(64).collect();
+            if settings.revision == 0 {
+                let trimmed = config.device_name.trim();
+                settings.device_name = if trimmed.is_empty() {
+                    default_mobile_device_name(&client_os).to_owned()
+                } else {
+                    trimmed.chars().take(64).collect()
+                };
             }
             settings.access_policy.allow_incoming = false;
             settings.access_policy.allow_unattended = false;
@@ -105,6 +111,7 @@ impl MobileCoreRuntime {
                 device_repo.clone(),
                 diagnostics.clone(),
                 hub.local_peer_address().endpoint_id,
+                client_os.clone(),
             )?);
             Ok::<_, MobileError>((settings, hub, acct))
         })?;
@@ -121,6 +128,7 @@ impl MobileCoreRuntime {
             tokio_rt: Arc::clone(&tokio_rt),
             layout,
             cache_dir,
+            client_os,
             settings_store,
             cached_settings: Mutex::new(app_settings.clone()),
             extra_prefs: Mutex::new(extra_prefs),

@@ -1,4 +1,4 @@
-//! Android Keystore 跨语言主密钥提供器适配层、移动端补充偏好存储与脱敏诊断日志缓冲。
+//! 移动端跨语言安全密钥库（Android Keystore / iOS Keychain）主密钥提供器适配层、移动端补充偏好存储与脱敏诊断日志缓冲。
 //!
 //! @author kongweiguang
 
@@ -24,7 +24,7 @@ const MASTER_KEY_LEN: usize = 32;
 /// 内存脱敏诊断日志环形缓冲最大保留行数。
 const MAX_DIAGNOSTIC_LINES: usize = 400;
 
-/// 将 UniFFI 注入的 `MobileMasterKeyProvider`（底层由 Android Keystore AES-GCM 硬件密钥封装）
+/// 将 UniFFI 注入的 `MobileMasterKeyProvider`（底层由 Android Keystore 或 iOS Keychain 安全封装）
 /// 适配为 `nndesk-infrastructure::MasterKeyProvider`。
 pub struct ForeignKeystoreMasterKeyAdapter {
     foreign: Arc<dyn MobileMasterKeyProvider>,
@@ -38,7 +38,7 @@ impl ForeignKeystoreMasterKeyAdapter {
 }
 
 impl MasterKeyProvider for ForeignKeystoreMasterKeyAdapter {
-    /// 从 Android Keystore 读取解封后的 32 字节主密钥并立即装入 `Zeroizing` 擦除容器。
+    /// 从宿主安全密钥库读取解封后的 32 字节主密钥并立即装入 `Zeroizing` 擦除容器。
     fn load_master_key(&self) -> Result<Option<Zeroizing<[u8; MASTER_KEY_LEN]>>, InfraError> {
         let Some(raw) = self.foreign.load_master_key() else {
             return Ok(None);
@@ -47,7 +47,7 @@ impl MasterKeyProvider for ForeignKeystoreMasterKeyAdapter {
         if raw.len() != MASTER_KEY_LEN {
             return Err(InfraError::VaultCorrupt {
                 reason: format!(
-                    "Android Keystore 返回的主密钥长度异常：期望 {MASTER_KEY_LEN} 字节，实际 {} 字节",
+                    "宿主安全密钥库返回的主密钥长度异常：期望 {MASTER_KEY_LEN} 字节，实际 {} 字节",
                     raw.len()
                 ),
             });
@@ -57,7 +57,7 @@ impl MasterKeyProvider for ForeignKeystoreMasterKeyAdapter {
         Ok(Some(key))
     }
 
-    /// 将 32 字节主密钥交给 Android Keystore 加密封装落盘，并在写入后回读校验确保硬件密钥库未静默丢写。
+    /// 将 32 字节主密钥交给宿主安全密钥库加密封装落盘，并在写入后回读校验确保未静默丢写。
     fn store_master_key(&self, key: &[u8; MASTER_KEY_LEN]) -> Result<(), InfraError> {
         self.foreign.store_master_key(key.to_vec());
         match self.foreign.load_master_key() {
@@ -67,24 +67,24 @@ impl MasterKeyProvider for ForeignKeystoreMasterKeyAdapter {
                     Ok(())
                 } else {
                     Err(InfraError::Keyring {
-                        reason: "Android Keystore 主密钥回读校验不一致".to_owned(),
+                        reason: "宿主安全密钥库主密钥回读校验不一致".to_owned(),
                     })
                 }
             }
             None => Err(InfraError::Keyring {
-                reason: "Android Keystore 未能持久化主密钥".to_owned(),
+                reason: "宿主安全密钥库未能持久化主密钥".to_owned(),
             }),
         }
     }
 
-    /// 删除 Android Keystore 中保存的主密钥记录。
+    /// 删除宿主安全密钥库中保存的主密钥记录。
     fn delete_master_key(&self) -> Result<(), InfraError> {
         self.foreign.delete_master_key();
         Ok(())
     }
 
     fn provider_name(&self) -> &'static str {
-        "android-keystore-foreign"
+        "mobile-keystore-foreign"
     }
 }
 

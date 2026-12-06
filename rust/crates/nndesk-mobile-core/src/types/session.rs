@@ -362,6 +362,55 @@ pub struct MobileAsciiHidCombo {
     pub with_shift: bool,
 }
 
+/// 移动端跨语言视频编码格式枚举（供 iOS `VideoToolbox` 等宿主硬件解码器识别）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, uniffi::Enum)]
+pub enum MobileVideoCodec {
+    #[default]
+    H264,
+    Hevc,
+    Av1,
+}
+
+impl From<VideoCodecKind> for MobileVideoCodec {
+    /// 从领域层 `VideoCodecKind` 映射为移动端跨语言编码枚举。
+    fn from(value: VideoCodecKind) -> Self {
+        match value {
+            VideoCodecKind::H264 => Self::H264,
+            VideoCodecKind::Hevc => Self::Hevc,
+            VideoCodecKind::Av1 => Self::Av1,
+        }
+    }
+}
+
+impl From<MobileVideoCodec> for VideoCodecKind {
+    /// 将移动端跨语言编码枚举还原为领域层 `VideoCodecKind`。
+    fn from(value: MobileVideoCodec) -> Self {
+        match value {
+            MobileVideoCodec::H264 => Self::H264,
+            MobileVideoCodec::Hevc => Self::Hevc,
+            MobileVideoCodec::Av1 => Self::Av1,
+        }
+    }
+}
+
+/// 经 Rust `ParameterSetCache` 补齐 `VPS/SPS/PPS` 后的完整 Annex-B 视频帧载荷。
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct MobileEncodedVideoFrame {
+    pub codec: MobileVideoCodec,
+    pub width: u32,
+    pub height: u32,
+    pub is_keyframe: bool,
+    pub timestamp_us: u64,
+    pub annex_b_data: Vec<u8>,
+}
+
+/// 宿主硬件视频解码帧接收回调接口（由 Swift 渲染引擎实现，Rust 严格在释放互斥锁后调用以根除重入死锁）。
+#[uniffi::export(with_foreign)]
+pub trait MobileVideoFrameSink: Send + Sync {
+    /// 投递一帧已通过首帧关键帧门控且关键帧前置完整 `VPS/SPS/PPS` 的 Annex-B 视频数据。
+    fn on_video_frame(&self, frame: MobileEncodedVideoFrame);
+}
+
 /// 将视频编码器枚举格式化为紧凑 HUD 标签。
 pub(crate) fn format_codec_label(codec: Option<VideoCodecKind>) -> String {
     match codec {

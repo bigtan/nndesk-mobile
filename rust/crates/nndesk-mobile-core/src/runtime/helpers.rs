@@ -286,7 +286,7 @@ impl MobileCoreRuntime {
                     .clone()
             });
             let expected_rev = current.revision;
-            settings.apply_to_app_settings(&mut current);
+            settings.apply_to_app_settings(&mut current, &rt.client_os);
             let saved = rt
                 .settings_store
                 .save_if_revision_matches(&current, expected_rev)

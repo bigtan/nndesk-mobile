@@ -65,6 +65,7 @@ fn runtime_persists_ed25519_identity_and_settings_with_keystore_provider() {
         files_dir: dir.path().join("files").to_string_lossy().into_owned(),
         cache_dir: dir.path().join("cache").to_string_lossy().into_owned(),
         device_name: "Pixel 8 Pro".to_owned(),
+        client_os: Some("android".to_owned()),
     };
 
     let rt1 = MobileCoreRuntime::create(cfg.clone(), keystore.clone()).expect("create rt1");
@@ -113,6 +114,7 @@ fn account_sync_registers_android_controller_filters_hosts_and_revokes_on_logout
             files_dir: dir.path().join("files").to_string_lossy().into_owned(),
             cache_dir: dir.path().join("cache").to_string_lossy().into_owned(),
             device_name: "Pixel 8".to_owned(),
+            client_os: Some("android".to_owned()),
         },
         keystore,
     )

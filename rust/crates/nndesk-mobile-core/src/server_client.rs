@@ -1,7 +1,7 @@
 //! 移动端自建 `nndesk-server` 异步 HTTP/JSON 客户端：
 //! - 统一采用 `rustls`（`ring` 加密引擎 + `webpki-roots` Mozilla 根证书库 + 可选服务器自签 PEM 固定）构造 `tls_backend_preconfigured`，
 //!   彻底根治 Android 无 `rustls-platform-verifier` Java 类导致的 HTTPS 握手崩溃；
-//! - 原生对接 `@server-auth` 的 `os = "android", role = "controller"` 绑定与 `DELETE /api/v1/devices/{endpoint_id}` 退出吊销，
+//! - 原生对接 `@server-auth` 的 `os = "ios" | "android", role = "controller"` 绑定与 `DELETE /api/v1/devices/{endpoint_id}` 退出吊销，
 //!   同时对未升级旧版 `nndesk-server` 返回的 HTTP 400 实现自动优雅降级（仅拉取主机列表不阻断登录）。
 //!
 //! @author kongweiguang
@@ -123,7 +123,7 @@ pub struct ServerDevicesEnvelope {
     pub controller_endpoint_ids: Vec<String>,
 }
 
-/// 移动端 `POST /api/v1/devices/register` 请求体（上报 `os = "android", role = "controller"`）。
+/// 移动端 `POST /api/v1/devices/register` 请求体（上报 `os = "ios" | "android", role = "controller"`）。
 #[derive(Clone, Debug, Serialize)]
 pub struct RegisterControllerRequest {
     pub endpoint_id: String,
@@ -265,7 +265,7 @@ impl MobileServerClient {
         .await
     }
 
-    /// 将本移动设备以 `os = "android", role = "controller"` 幂等注册至自建服以注入同账号免 PIN 信任；
+    /// 将本移动设备以 `os = "ios" | "android", role = "controller"` 幂等注册至自建服以注入同账号免 PIN 信任；
     /// 若服务端为尚未升级 v2 的旧版本并返回 `400 Bad Request`，自动优雅降级返回 `LegacyServerFallback`。
     pub async fn register_controller_device(
         &self,

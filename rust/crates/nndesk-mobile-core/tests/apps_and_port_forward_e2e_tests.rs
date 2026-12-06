@@ -69,6 +69,7 @@ fn local_port_check_rejects_privileged_and_occupied_ports_with_valid_suggestions
             files_dir: dir.path().join("files").to_string_lossy().into_owned(),
             cache_dir: dir.path().join("cache").to_string_lossy().into_owned(),
             device_name: "Pixel 8".to_owned(),
+            client_os: None,
         },
         Arc::new(DummyKeyProvider::default()),
     )
@@ -97,6 +98,7 @@ fn quick_launch_apps_and_port_forward_tunnel_work_end_to_end_over_quic() {
             files_dir: dir.path().join("files").to_string_lossy().into_owned(),
             cache_dir: dir.path().join("cache").to_string_lossy().into_owned(),
             device_name: "Pixel 8".to_owned(),
+            client_os: None,
         },
         Arc::new(DummyKeyProvider::default()),
     )

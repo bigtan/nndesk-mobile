@@ -745,6 +745,9 @@ internal interface UniffiCallbackInterfaceMobileSessionListenerMethod4 : com.sun
 internal interface UniffiCallbackInterfaceMobileSessionListenerMethod5 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`message`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceMobileVideoFrameSinkMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`frame`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceMobileTerminalListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`sessions`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -835,6 +838,25 @@ internal open class UniffiVTableCallbackInterfaceMobileSessionListener(
     }
 
 }
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "onVideoFrame")
+internal open class UniffiVTableCallbackInterfaceMobileVideoFrameSink(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `onVideoFrame`: UniffiCallbackInterfaceMobileVideoFrameSinkMethod0? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `onVideoFrame`: UniffiCallbackInterfaceMobileVideoFrameSinkMethod0? = null,
+    ): UniffiVTableCallbackInterfaceMobileVideoFrameSink(`uniffiFree`,`uniffiClone`,`onVideoFrame`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceMobileVideoFrameSink) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `onVideoFrame` = other.`onVideoFrame`
+    }
+
+}
 @Structure.FieldOrder("uniffiFree", "uniffiClone", "onSessionsUpdated", "onGridUpdated", "onSessionExited")
 internal open class UniffiVTableCallbackInterfaceMobileTerminalListener(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
@@ -918,6 +940,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_clear_recent_peers(
     ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_client_os(
+    ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_configure_device_wol(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_connect_session(
@@ -974,9 +998,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_wake_device(
     ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_attach_video_sink(
+    ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_create_virtual_display(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_detach_surface(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_detach_video_sink(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_disconnect(
     ): Int
@@ -1013,6 +1041,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_send_power_action(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_send_text(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_session_media_handle(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_adaptive_mobile_display(
     ): Int
@@ -1118,6 +1148,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilesessionlistener_on_session_error(
     ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobilevideoframesink_on_video_frame(
+    ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileterminallistener_on_sessions_updated(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileterminallistener_on_grid_updated(
@@ -1150,6 +1182,7 @@ internal object UniffiLib {
         uniffiCallbackInterfaceMobileSessionListener.register(this)
         uniffiCallbackInterfaceMobileTerminalListener.register(this)
         uniffiCallbackInterfaceMobileTransferListener.register(this)
+        uniffiCallbackInterfaceMobileVideoFrameSink.register(this)
         
     }
 
@@ -1168,6 +1201,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_clear_recent_peers(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_client_os(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_configure_device_wol(`ptr`: Long,`deviceId`: RustBuffer.ByValue,`macAddress`: RustBuffer.ByValue,`broadcastAddr`: RustBuffer.ByValue,`port`: RustBuffer.ByValue,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_connect_session(`ptr`: Long,`req`: RustBuffer.ByValue,`listener`: Long,
@@ -1228,9 +1263,13 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_free_mobileremotesession(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_attach_video_sink(`ptr`: Long,`sink`: Long,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_create_virtual_display(`ptr`: Long,`width`: Int,`height`: Int,`refreshHz`: Int,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_detach_surface(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_detach_video_sink(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_disconnect(`ptr`: Long,`reason`: RustBuffer.ByValue,
     ): Long
@@ -1268,6 +1307,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_send_text(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_session_media_handle(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_set_adaptive_mobile_display(`ptr`: Long,`enabled`: Byte,`phoneWidthPx`: Int,`phoneHeightPx`: Int,`refreshHz`: Int,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_set_auto_lock_on_disconnect(`ptr`: Long,`enabled`: Byte,
@@ -1401,6 +1442,14 @@ internal object UniffiLib {
     external fun uniffi_nndesk_mobile_core_fn_method_mobilesessionlistener_on_system_control_ack(`ptr`: Long,`action`: RustBuffer.ByValue,`accepted`: Byte,`detail`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nndesk_mobile_core_fn_method_mobilesessionlistener_on_session_error(`ptr`: Long,`message`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_clone_mobilevideoframesink(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_free_mobilevideoframesink(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_init_callback_vtable_mobilevideoframesink(`vtable`: UniffiVTableCallbackInterfaceMobileVideoFrameSink,
+    ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_method_mobilevideoframesink_on_video_frame(`ptr`: Long,`frame`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nndesk_mobile_core_fn_clone_mobileterminallistener(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
@@ -1559,13 +1608,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_account_snapshot() and 0xFFFF) != 41823) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_cache_dir_path() and 0xFFFF) != 14113) {
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_cache_dir_path() and 0xFFFF) != 44294) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_check_local_tcp_port() and 0xFFFF) != 23168) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_clear_recent_peers() and 0xFFFF) != 59633) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_client_os() and 0xFFFF) != 4581) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_configure_device_wol() and 0xFFFF) != 18972) {
@@ -1652,10 +1704,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_wake_device() and 0xFFFF) != 20512) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_attach_video_sink() and 0xFFFF) != 19991) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_create_virtual_display() and 0xFFFF) != 27300) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_detach_surface() and 0xFFFF) != 21790) {
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_detach_surface() and 0xFFFF) != 37721) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_detach_video_sink() and 0xFFFF) != 4124) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_disconnect() and 0xFFFF) != 53144) {
@@ -1710,6 +1768,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_send_text() and 0xFFFF) != 12368) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_session_media_handle() and 0xFFFF) != 13808) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_adaptive_mobile_display() and 0xFFFF) != 19089) {
@@ -1841,10 +1902,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileportforwardlistener_on_tunnels_updated() and 0xFFFF) != 35673) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilemasterkeyprovider_load_master_key() and 0xFFFF) != 2108) {
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilemasterkeyprovider_load_master_key() and 0xFFFF) != 44979) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilemasterkeyprovider_store_master_key() and 0xFFFF) != 36715) {
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilemasterkeyprovider_store_master_key() and 0xFFFF) != 21191) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilemasterkeyprovider_delete_master_key() and 0xFFFF) != 51757) {
@@ -1866,6 +1927,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilesessionlistener_on_session_error() and 0xFFFF) != 33595) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilevideoframesink_on_video_frame() and 0xFFFF) != 34767) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileterminallistener_on_sessions_updated() and 0xFFFF) != 54701) {
@@ -2118,6 +2182,29 @@ private class JavaLangRefCleanable(
 /**
  * @suppress
  */
+public object FfiConverterUInt: FfiConverter<UInt, Int> {
+    override fun lift(value: Int): UInt {
+        return value.toUInt()
+    }
+
+    override fun read(buf: ByteBuffer): UInt {
+        return lift(buf.getInt())
+    }
+
+    override fun lower(value: UInt): Int {
+        return value.toInt()
+    }
+
+    override fun allocationSize(value: UInt) = 4UL
+
+    override fun write(value: UInt, buf: ByteBuffer) {
+        buf.putInt(value.toInt())
+    }
+}
+
+/**
+ * @suppress
+ */
 public object FfiConverterInt: FfiConverter<Int, Int> {
     override fun lift(value: Int): Int {
         return value
@@ -2135,6 +2222,29 @@ public object FfiConverterInt: FfiConverter<Int, Int> {
 
     override fun write(value: Int, buf: ByteBuffer) {
         buf.putInt(value)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterULong: FfiConverter<ULong, Long> {
+    override fun lift(value: Long): ULong {
+        return value.toULong()
+    }
+
+    override fun read(buf: ByteBuffer): ULong {
+        return lift(buf.getLong())
+    }
+
+    override fun lower(value: ULong): Long {
+        return value.toLong()
+    }
+
+    override fun allocationSize(value: ULong) = 8UL
+
+    override fun write(value: ULong, buf: ByteBuffer) {
+        buf.putLong(value.toLong())
     }
 }
 
@@ -2390,7 +2500,7 @@ public interface MobileCoreRuntimeInterface {
     fun `accountSnapshot`(): MobileAccountSnapshot
     
     /**
-     * 返回宿主注入的临时缓存目录路径（供文件下载分享与 SAF 上传暂存使用）。
+     * 返回宿主注入的临时缓存目录路径（供文件下载分享与上传暂存使用）。
      */
     fun `cacheDirPath`(): kotlin.String
     
@@ -2403,6 +2513,11 @@ public interface MobileCoreRuntimeInterface {
      * 清空全部最近连接记录。
      */
     fun `clearRecentPeers`()
+    
+    /**
+     * 返回当前运行时生效的移动端操作系统标识（`"ios"` 或 `"android"`）。
+     */
+    fun `clientOs`(): kotlin.String
     
     /**
      * 配置或清除设备的局域网唤醒（Wake-on-LAN）MAC 与广播参数。
@@ -2674,7 +2789,7 @@ open class MobileCoreRuntime: Disposable, AutoCloseable, MobileCoreRuntimeInterf
 
     
     /**
-     * 返回宿主注入的临时缓存目录路径（供文件下载分享与 SAF 上传暂存使用）。
+     * 返回宿主注入的临时缓存目录路径（供文件下载分享与上传暂存使用）。
      */override fun `cacheDirPath`(): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -2719,6 +2834,22 @@ open class MobileCoreRuntime: Disposable, AutoCloseable, MobileCoreRuntimeInterf
 }
     }
     
+    
+
+    
+    /**
+     * 返回当前运行时生效的移动端操作系统标识（`"ios"` 或 `"android"`）。
+     */override fun `clientOs`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_client_os(
+        it,
+        _status)
+}
+    }
+    )
+    }
     
 
     
@@ -4024,17 +4155,17 @@ public object FfiConverterTypeMobileFileTransferClient: FfiConverter<MobileFileT
 
 
 /**
- * Android Keystore 硬件主密钥封装桥接接口（由 Kotlin 侧实现并注入 Rust `EncryptedSecretVault`）。
+ * 移动端硬件安全密钥库主密钥封装桥接接口（由 Android Keystore 或 iOS Keychain 实现并注入 Rust `EncryptedSecretVault`）。
  */
 public interface MobileMasterKeyProvider {
     
     /**
-     * 读取经 Android Keystore AES-GCM 解封后的 32 字节 Vault 主密钥；首次启动未初始化时返回 `None`。
+     * 读取经宿主安全密钥库解封后的 32 字节 Vault 主密钥；首次启动未初始化时返回 `None`。
      */
     fun `loadMasterKey`(): kotlin.ByteArray?
     
     /**
-     * 使用 Android Keystore 硬件密钥加密持久化 32 字节 Vault 主密钥。
+     * 使用宿主安全密钥库加密持久化 32 字节 Vault 主密钥。
      */
     fun `storeMasterKey`(`key`: kotlin.ByteArray)
     
@@ -4047,7 +4178,7 @@ public interface MobileMasterKeyProvider {
 }
 
 /**
- * Android Keystore 硬件主密钥封装桥接接口（由 Kotlin 侧实现并注入 Rust `EncryptedSecretVault`）。
+ * 移动端硬件安全密钥库主密钥封装桥接接口（由 Android Keystore 或 iOS Keychain 实现并注入 Rust `EncryptedSecretVault`）。
  */
 open class MobileMasterKeyProviderImpl: Disposable, AutoCloseable, MobileMasterKeyProvider
 {
@@ -4157,7 +4288,7 @@ open class MobileMasterKeyProviderImpl: Disposable, AutoCloseable, MobileMasterK
 
     
     /**
-     * 读取经 Android Keystore AES-GCM 解封后的 32 字节 Vault 主密钥；首次启动未初始化时返回 `None`。
+     * 读取经宿主安全密钥库解封后的 32 字节 Vault 主密钥；首次启动未初始化时返回 `None`。
      */override fun `loadMasterKey`(): kotlin.ByteArray? {
             return FfiConverterOptionalByteArray.lift(
     callWithHandle {
@@ -4173,7 +4304,7 @@ open class MobileMasterKeyProviderImpl: Disposable, AutoCloseable, MobileMasterK
 
     
     /**
-     * 使用 Android Keystore 硬件密钥加密持久化 32 字节 Vault 主密钥。
+     * 使用宿主安全密钥库加密持久化 32 字节 Vault 主密钥。
      */override fun `storeMasterKey`(`key`: kotlin.ByteArray)
         = 
     callWithHandle {
@@ -5189,14 +5320,24 @@ public object FfiConverterTypeMobilePortForwardListener: FfiConverter<MobilePort
 public interface MobileRemoteSessionInterface {
     
     /**
+     * 绑定宿主侧硬件视频帧接收器（如 iOS `VideoToolbox` / `AVSampleBufferVideoRenderer`），立即触发免节流 IDR 恢复。
+     */
+    fun `attachVideoSink`(`sink`: MobileVideoFrameSink)
+    
+    /**
      * 手动新增一块扩展虚拟显示器。
      */
     suspend fun `createVirtualDisplay`(`width`: kotlin.Int, `height`: kotlin.Int, `refreshHz`: kotlin.Int)
     
     /**
-     * 同步立即解绑并释放 `AMediaCodec` 与 `ANativeWindow`。
+     * 同步立即解绑并释放 `AMediaCodec` / `ANativeWindow` 与宿主视频接收器。
      */
     fun `detachSurface`()
+    
+    /**
+     * 解绑宿主侧硬件视频帧接收器（退后台或视图销毁时同步调用，幂等且锁外安全释放）。
+     */
+    fun `detachVideoSink`()
     
     /**
      * 优雅退出远控会话：停硬解、释放修饰键、拔除自适应虚拟屏、按需锁屏并关闭 QUIC 连接。
@@ -5287,6 +5428,11 @@ public interface MobileRemoteSessionInterface {
      * 0ms 非阻塞发送中文输入法整句或任意 Unicode 文本。
      */
     fun `sendText`(`text`: kotlin.String)
+    
+    /**
+     * 返回无符号 64 位会话媒体句柄，供 Swift/C 实时音频桥接 `nndesk_session_retain_audio_handle` 获取无锁引擎指针。
+     */
+    fun `sessionMediaHandle`(): kotlin.ULong
     
     /**
      * 一键开关「自适应手机屏幕比例虚拟屏」（退出会话时自动拔除清理）。
@@ -5462,6 +5608,22 @@ open class MobileRemoteSession: Disposable, AutoCloseable, MobileRemoteSessionIn
 
     
     /**
+     * 绑定宿主侧硬件视频帧接收器（如 iOS `VideoToolbox` / `AVSampleBufferVideoRenderer`），立即触发免节流 IDR 恢复。
+     */override fun `attachVideoSink`(`sink`: MobileVideoFrameSink)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_attach_video_sink(
+        it,
+        
+        FfiConverterTypeMobileVideoFrameSink.lower(`sink`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * 手动新增一块扩展虚拟显示器。
      */
     @Throws(MobileException::class)
@@ -5490,12 +5652,27 @@ open class MobileRemoteSession: Disposable, AutoCloseable, MobileRemoteSessionIn
 
     
     /**
-     * 同步立即解绑并释放 `AMediaCodec` 与 `ANativeWindow`。
+     * 同步立即解绑并释放 `AMediaCodec` / `ANativeWindow` 与宿主视频接收器。
      */override fun `detachSurface`()
         = 
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_detach_surface(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * 解绑宿主侧硬件视频帧接收器（退后台或视图销毁时同步调用，幂等且锁外安全释放）。
+     */override fun `detachVideoSink`()
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_detach_video_sink(
         it,
         _status)
 }
@@ -5876,6 +6053,22 @@ open class MobileRemoteSession: Disposable, AutoCloseable, MobileRemoteSessionIn
 }
     }
     
+    
+
+    
+    /**
+     * 返回无符号 64 位会话媒体句柄，供 Swift/C 实时音频桥接 `nndesk_session_retain_audio_handle` 获取无锁引擎指针。
+     */override fun `sessionMediaHandle`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_session_media_handle(
+        it,
+        _status)
+}
+    }
+    )
+    }
     
 
     
@@ -8036,6 +8229,334 @@ public object FfiConverterTypeMobileTransferListener: FfiConverter<MobileTransfe
 }
 
 
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * 宿主硬件视频解码帧接收回调接口（由 Swift 渲染引擎实现，Rust 严格在释放互斥锁后调用以根除重入死锁）。
+ */
+public interface MobileVideoFrameSink {
+    
+    /**
+     * 投递一帧已通过首帧关键帧门控且关键帧前置完整 `VPS/SPS/PPS` 的 Annex-B 视频数据。
+     */
+    fun `onVideoFrame`(`frame`: MobileEncodedVideoFrame)
+    
+    companion object
+}
+
+/**
+ * 宿主硬件视频解码帧接收回调接口（由 Swift 渲染引擎实现，Rust 严格在释放互斥锁后调用以根除重入死锁）。
+ */
+open class MobileVideoFrameSinkImpl: Disposable, AutoCloseable, MobileVideoFrameSink
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_nndesk_mobile_core_fn_free_mobilevideoframesink(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_clone_mobilevideoframesink(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
+        }
+    }
+
+    
+    /**
+     * 投递一帧已通过首帧关键帧门控且关键帧前置完整 `VPS/SPS/PPS` 的 Annex-B 视频数据。
+     */override fun `onVideoFrame`(`frame`: MobileEncodedVideoFrame)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobilevideoframesink_on_video_frame(
+        it,
+        
+        FfiConverterTypeMobileEncodedVideoFrame.lower(`frame`),_status)
+}
+    }
+    
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceMobileVideoFrameSink {
+    internal object `onVideoFrame`: UniffiCallbackInterfaceMobileVideoFrameSinkMethod0 {
+        override fun callback(`uniffiHandle`: Long,`frame`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeMobileVideoFrameSink.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onVideoFrame`(
+                    FfiConverterTypeMobileEncodedVideoFrame.lift(`frame`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeMobileVideoFrameSink.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeMobileVideoFrameSink.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceMobileVideoFrameSink.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `onVideoFrame`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_nndesk_mobile_core_fn_init_callback_vtable_mobilevideoframesink(vtable)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileVideoFrameSink: FfiConverter<MobileVideoFrameSink, Long> {
+    internal val handleMap = UniffiHandleMap<MobileVideoFrameSink>()
+
+    override fun lower(value: MobileVideoFrameSink): Long {
+        if (value is MobileVideoFrameSinkImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
+    }
+
+    override fun lift(value: Long): MobileVideoFrameSink {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return MobileVideoFrameSinkImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
+    }
+
+    override fun read(buf: ByteBuffer): MobileVideoFrameSink {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: MobileVideoFrameSink) = 8UL
+
+    override fun write(value: MobileVideoFrameSink, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
 
 /**
  * 当前自建服务器账号登录与设备同步状态快照。
@@ -8516,6 +9037,67 @@ public object FfiConverterTypeMobileDisplayItem: FfiConverterRustBuffer<MobileDi
             FfiConverterBoolean.write(value.`isPrimary`, buf)
             FfiConverterBoolean.write(value.`isVirtual`, buf)
             FfiConverterInt.write(value.`dpiScalePercent`, buf)
+    }
+}
+
+
+
+/**
+ * 经 Rust `ParameterSetCache` 补齐 `VPS/SPS/PPS` 后的完整 Annex-B 视频帧载荷。
+ */
+data class MobileEncodedVideoFrame (
+    var `codec`: MobileVideoCodec
+    , 
+    var `width`: kotlin.UInt
+    , 
+    var `height`: kotlin.UInt
+    , 
+    var `isKeyframe`: kotlin.Boolean
+    , 
+    var `timestampUs`: kotlin.ULong
+    , 
+    var `annexBData`: kotlin.ByteArray
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileEncodedVideoFrame: FfiConverterRustBuffer<MobileEncodedVideoFrame> {
+    override fun read(buf: ByteBuffer): MobileEncodedVideoFrame {
+        return MobileEncodedVideoFrame(
+            FfiConverterTypeMobileVideoCodec.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileEncodedVideoFrame) = (
+            FfiConverterTypeMobileVideoCodec.allocationSize(value.`codec`) +
+            FfiConverterUInt.allocationSize(value.`width`) +
+            FfiConverterUInt.allocationSize(value.`height`) +
+            FfiConverterBoolean.allocationSize(value.`isKeyframe`) +
+            FfiConverterULong.allocationSize(value.`timestampUs`) +
+            FfiConverterByteArray.allocationSize(value.`annexBData`)
+    )
+
+    override fun write(value: MobileEncodedVideoFrame, buf: ByteBuffer) {
+            FfiConverterTypeMobileVideoCodec.write(value.`codec`, buf)
+            FfiConverterUInt.write(value.`width`, buf)
+            FfiConverterUInt.write(value.`height`, buf)
+            FfiConverterBoolean.write(value.`isKeyframe`, buf)
+            FfiConverterULong.write(value.`timestampUs`, buf)
+            FfiConverterByteArray.write(value.`annexBData`, buf)
     }
 }
 
@@ -9120,19 +9702,24 @@ public object FfiConverterTypeMobileRemoteAppItem: FfiConverterRustBuffer<Mobile
  */
 data class MobileRuntimeConfig (
     /**
-     * 应用私有持久化根目录（Android `context.filesDir.absolutePath`）。
+     * 应用私有持久化根目录（Android `filesDir` / iOS Application Support 目录）。
      */
     var `filesDir`: kotlin.String
     , 
     /**
-     * 应用私有临时缓存目录（Android `context.cacheDir.absolutePath`）。
+     * 应用私有临时缓存目录（Android `cacheDir` / iOS Caches 目录）。
      */
     var `cacheDir`: kotlin.String
     , 
     /**
-     * 本机可读展示名称（例如 `"Pixel 8"`），留空时自动回退为 `"nnDesk Android"`。
+     * 本机可读展示名称（例如 `"iPhone 16 Pro"` / `"Pixel 8"`），留空时自动回退为 `"nnDesk iOS"` 或 `"nnDesk Android"`。
      */
     var `deviceName`: kotlin.String
+    , 
+    /**
+     * 可选主控操作系统标识（`"ios"` 或 `"android"`）；为 `None` 时按编译目标推导（宿主机默认 `"ios"`）。
+     */
+    var `clientOs`: kotlin.String? = null 
     
 ){
     
@@ -9152,19 +9739,22 @@ public object FfiConverterTypeMobileRuntimeConfig: FfiConverterRustBuffer<Mobile
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
     override fun allocationSize(value: MobileRuntimeConfig) = (
             FfiConverterString.allocationSize(value.`filesDir`) +
             FfiConverterString.allocationSize(value.`cacheDir`) +
-            FfiConverterString.allocationSize(value.`deviceName`)
+            FfiConverterString.allocationSize(value.`deviceName`) +
+            FfiConverterOptionalString.allocationSize(value.`clientOs`)
     )
 
     override fun write(value: MobileRuntimeConfig, buf: ByteBuffer) {
             FfiConverterString.write(value.`filesDir`, buf)
             FfiConverterString.write(value.`cacheDir`, buf)
             FfiConverterString.write(value.`deviceName`, buf)
+            FfiConverterOptionalString.write(value.`clientOs`, buf)
     }
 }
 
@@ -10966,6 +11556,44 @@ public object FfiConverterTypeMobileTransportPath: FfiConverterRustBuffer<Mobile
     override fun allocationSize(value: MobileTransportPath) = 4UL
 
     override fun write(value: MobileTransportPath, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * 移动端跨语言视频编码格式枚举（供 iOS `VideoToolbox` 等宿主硬件解码器识别）。
+ */
+
+enum class MobileVideoCodec {
+    
+    H264,
+    HEVC,
+    AV1;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileVideoCodec: FfiConverterRustBuffer<MobileVideoCodec> {
+    override fun read(buf: ByteBuffer) = try {
+        MobileVideoCodec.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: MobileVideoCodec) = 4UL
+
+    override fun write(value: MobileVideoCodec, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }

@@ -1,6 +1,6 @@
 //! 移动端自建服务器账号会话管理与受控主机同步协调器（`MobileAccountManager`）：
 //! - 通过 `EncryptedSecretVault` 加密保存与恢复 Bearer Token 及 QAD 证书固定信息；
-//! - 登录/同步时自动上报 `os = "android", role = "controller"`（遇旧版服务端 400 平滑降级）；
+//! - 登录/同步时自动上报 `os = "ios" | "android", role = "controller"`（遇旧版服务端 400 平滑降级）；
 //! - 拉取 `GET /api/v1/devices` 时严格剔除任何主控端节点与本机自身 `EndpointIdentity`，保障电脑列表纯净；
 //! - 退出登录时先调用 `DELETE /api/v1/devices/{local_endpoint}` 立即撤销免密控制白名单，再吊销令牌并清空本地保险库。
 //!
@@ -31,7 +31,7 @@ use crate::{
         ControllerRegisterOutcome, MobileServerClient, RegisterControllerRequest, ServerAuthDto,
         ServerDeviceDto, ServerHealthDto, parse_pem_certs_to_der,
     },
-    types::{MobileAccountSnapshot, MobileServerProbe},
+    types::{MobileAccountSnapshot, MobileServerProbe, default_mobile_device_name},
 };
 
 const MOBILE_ACCOUNT_VAULT_KEY: &str = "nndesk/mobile/account/session/v1";
@@ -68,16 +68,18 @@ pub struct MobileAccountManager {
     device_repo: Arc<SqliteDeviceRepository>,
     diagnostics: Arc<DiagnosticLogBuffer>,
     local_endpoint: EndpointIdentity,
+    client_os: String,
     state: Mutex<AccountMemoryState>,
 }
 
 impl MobileAccountManager {
-    /// 创建账号管理器实例。
+    /// 创建绑定指定主控操作系统标签（`"ios"` 或 `"android"`）的账号管理器实例。
     pub fn new(
         vault: Arc<EncryptedSecretVault>,
         device_repo: Arc<SqliteDeviceRepository>,
         diagnostics: Arc<DiagnosticLogBuffer>,
         local_endpoint: EndpointIdentity,
+        client_os: String,
     ) -> Result<Self, MobileError> {
         Ok(Self {
             api: MobileServerClient::new(&[])?,
@@ -85,6 +87,7 @@ impl MobileAccountManager {
             device_repo,
             diagnostics,
             local_endpoint,
+            client_os,
             state: Mutex::new(AccountMemoryState::default()),
         })
     }
@@ -269,11 +272,11 @@ impl MobileAccountManager {
                 &RegisterControllerRequest {
                     endpoint_id: self.local_endpoint.as_str().to_owned(),
                     name: if device_name.trim().is_empty() {
-                        "nnDesk Android".to_owned()
+                        default_mobile_device_name(&self.client_os).to_owned()
                     } else {
                         device_name.trim().to_owned()
                     },
-                    os: "android".to_owned(),
+                    os: self.client_os.clone(),
                     role: "controller".to_owned(),
                     relay_url: local_addr
                         .relay_url

@@ -1,6 +1,6 @@
 //! NNDesk 移动端共享内核（`nndesk-mobile-core`）：
-//! 聚合 UniFFI 控制面契约、纯主控 Iroh QUIC 传输枢纽、Android Keystore 加密保险库、
-//! 自建服账号同账号免密同步、NDK `AMediaCodec` 零拷贝超低延迟硬解与纯 Rust Opus 音频管线。
+//! 聚合 UniFFI 控制面契约、纯主控 Iroh QUIC 传输枢纽、跨平台硬件密钥库保险库、
+//! 自建服账号同账号免密同步、Android `AMediaCodec` / iOS `VideoToolbox` 硬解桥接与纯 Rust Opus 实时音频管线。
 //!
 //! @author kongweiguang
 
@@ -8,6 +8,7 @@ uniffi::setup_scaffolding!();
 
 pub mod account_manager;
 pub mod assist_parser;
+pub mod c_media_bridge;
 pub mod error;
 pub mod jni_bridge;
 pub mod media;
