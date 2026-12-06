@@ -41,6 +41,7 @@ pub struct MobileRemoteSession {
     pub(crate) listener: Arc<dyn MobileSessionListener>,
     pub(crate) rpc_hub: Arc<ControlRpcHub>,
     pub(crate) session_closed_cancel: CancellationToken,
+    pub(crate) reconnect_mutex: tokio::sync::Mutex<()>,
     pub(crate) mirror: Mutex<SessionUiMirrorState>,
     pub(crate) input_tx: mpsc::UnboundedSender<NonBlockingInputCmd>,
     pub(crate) latest_rtt_ms: AtomicU32,

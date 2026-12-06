@@ -255,15 +255,21 @@ async fn run_video_pump(
         let next_frame = tokio::select! {
             _ = cancel.cancelled() => break,
             _ = session.media_engine.idr_notify().notified() => {
-                if let Some(urgent_reason) = session.media_engine.peek_pending_idr()
-                    && try_acquire_idr_dispatch(urgent_reason, &mut last_idr_req_at, Instant::now())
-                {
-                    let _ = session.media_engine.take_pending_idr();
-                    let active_id = session.orchestrator.snapshot().active_display_id.unwrap_or(0);
-                    let _ = session
-                        .orchestrator
-                        .request_idr_for_display(active_id, urgent_reason)
-                        .await;
+                if let Some(urgent_reason) = session.media_engine.take_pending_idr() {
+                    if try_acquire_idr_dispatch(urgent_reason, &mut last_idr_req_at, Instant::now())
+                    {
+                        let active_id = session.orchestrator.snapshot().active_display_id.unwrap_or(0);
+                        if session
+                            .orchestrator
+                            .request_idr_for_display(active_id, urgent_reason)
+                            .await
+                            .is_err()
+                        {
+                            session.media_engine.restore_pending_idr(urgent_reason);
+                        }
+                    } else {
+                        session.media_engine.restore_pending_idr(urgent_reason);
+                    }
                 }
                 continue;
             }
@@ -297,14 +303,17 @@ async fn run_video_pump(
 
         let candidate_idr = outcome
             .need_idr
-            .or_else(|| session.media_engine.peek_pending_idr());
+            .or_else(|| session.media_engine.take_pending_idr());
         if let Some(reason) = candidate_idr {
             if try_acquire_idr_dispatch(reason, &mut last_idr_req_at, Instant::now()) {
-                let _ = session.media_engine.take_pending_idr();
-                let _ = session
+                if session
                     .orchestrator
                     .request_idr_for_display(header.display_id, reason)
-                    .await;
+                    .await
+                    .is_err()
+                {
+                    session.media_engine.restore_pending_idr(reason);
+                }
             } else {
                 session.media_engine.restore_pending_idr(reason);
             }

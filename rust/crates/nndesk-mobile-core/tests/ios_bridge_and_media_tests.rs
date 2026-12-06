@@ -8,6 +8,8 @@
 //!
 //! @author kongweiguang
 
+mod common;
+
 use std::{
     f32::consts::PI,
     ptr,
@@ -22,7 +24,8 @@ use nndesk_domain::VideoCodecKind;
 use nndesk_infrastructure::MasterKeyProvider;
 use nndesk_media::audio::{OPUS_FRAME_SAMPLES_PER_CHANNEL, OpusAudioDecoder, OpusAudioEncoder};
 use nndesk_mobile_core::{
-    MobileCoreRuntime, MobileEncodedVideoFrame, MobileMasterKeyProvider, MobileRuntimeConfig,
+    MobileAuthKind, MobileConnectRequest, MobileCoreRuntime, MobileEncodedVideoFrame,
+    MobileInteractionMode, MobileQualityPreset, MobileRuntimeConfig, MobileSessionPhase,
     MobileVideoCodec, MobileVideoFrameSink,
     c_media_bridge::{
         nndesk_audio_pull_f32_planar, nndesk_audio_push_mic_pcm16, nndesk_audio_release_handle,
@@ -34,41 +37,8 @@ use nndesk_mobile_core::{
 };
 use nndesk_protocol::{DatagramPacket, FrameFlags, IdrReason, VideoFrameHeader, WireVideoCodec};
 use tempfile::tempdir;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-};
 
-#[derive(Default)]
-struct InMemoryKeychainMock {
-    key: Mutex<Option<Vec<u8>>>,
-}
-
-impl MobileMasterKeyProvider for InMemoryKeychainMock {
-    fn load_master_key(&self) -> Option<Vec<u8>> {
-        self.key.lock().unwrap().clone()
-    }
-
-    fn store_master_key(&self, key: Vec<u8>) {
-        *self.key.lock().unwrap() = Some(key);
-    }
-
-    fn delete_master_key(&self) {
-        *self.key.lock().unwrap() = None;
-    }
-}
-
-struct CorruptShortKeychainMock;
-
-impl MobileMasterKeyProvider for CorruptShortKeychainMock {
-    fn load_master_key(&self) -> Option<Vec<u8>> {
-        Some(vec![0xAA; 12])
-    }
-
-    fn store_master_key(&self, _key: Vec<u8>) {}
-
-    fn delete_master_key(&self) {}
-}
+use common::{CorruptShortKeychainMock, InMemoryKeychainMock, spawn_mock_ios_account_server};
 
 #[test]
 fn ios_runtime_defaults_to_ios_controller_identity_and_neutral_keystore_messages() {
@@ -104,57 +74,8 @@ fn ios_runtime_defaults_to_ios_controller_identity_and_neutral_keystore_messages
     let ios_ep = rt.local_endpoint_id();
     let mac_host_ep = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff";
     let android_peer_ep = "ffeeddccbbaa00998877665544332211ffeeddccbbaa00998877665544332211";
-    let ios_ep_srv = ios_ep.clone();
-
-    let captured_register_body: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
-    let body_ref = Arc::clone(&captured_register_body);
-
-    let (addr_tx, addr_rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let sys = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        sys.block_on(async move {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            addr_tx.send(listener.local_addr().unwrap()).unwrap();
-            while let Ok(Ok((mut sock, _))) =
-                tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
-            {
-                let mut buf = vec![0u8; 8192];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let req_str = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let first_line = req_str.lines().next().unwrap_or("");
-
-                let body = if first_line.starts_with("POST /api/v1/auth/login") {
-                    r#"{"token":"tok_ios_1","expires_at":"2030-01-01T00:00:00Z","user":{"id":"u_ios","username":"qa_ios_user"}}"#
-                        .to_owned()
-                } else if first_line.starts_with("GET /api/v1/health") {
-                    r#"{"status":"ok","version":"0.2.0","relay_url":null,"embedded_relay_enabled":false,"registration_mode":"open"}"#
-                        .to_owned()
-                } else if first_line.starts_with("POST /api/v1/devices/register") {
-                    *body_ref.lock().unwrap() = req_str.clone();
-                    format!(
-                        r#"{{"endpoint_id":"{ios_ep_srv}","name":"nnDesk iOS","os":"ios","role":"controller","favorite":false,"wol_mac":null,"wol_broadcast":null,"relay_url":null,"direct_addrs":[],"last_seen_at":"2026-12-06T00:00:00Z","online":true}}"#
-                    )
-                } else if first_line.starts_with("GET /api/v1/devices") {
-                    format!(
-                        r#"{{"devices":[{{"endpoint_id":"{mac_host_ep}","name":"Mac-Studio","os":"macos","role":"host","favorite":true,"wol_mac":null,"wol_broadcast":null,"relay_url":null,"direct_addrs":["192.168.1.88:9999"],"last_seen_at":"2026-12-06T00:00:00Z","online":true}},{{"endpoint_id":"{ios_ep_srv}","name":"nnDesk iOS","os":"ios","role":"controller","favorite":false,"wol_mac":null,"wol_broadcast":null,"relay_url":null,"direct_addrs":[],"last_seen_at":"2026-12-06T00:00:00Z","online":true}},{{"endpoint_id":"{android_peer_ep}","name":"Pixel","os":"android","role":"controller","favorite":false,"wol_mac":null,"wol_broadcast":null,"relay_url":null,"direct_addrs":[],"last_seen_at":"2026-12-06T00:00:00Z","online":true}}],"controller_endpoint_ids":["{ios_ep_srv}","{android_peer_ep}"]}}"#
-                    )
-                } else {
-                    r#"{"ok":true}"#.to_owned()
-                };
-
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-            }
-        });
-    });
-
-    let srv_addr = addr_rx.recv().unwrap();
+    let (srv_addr, captured_register_body) =
+        spawn_mock_ios_account_server(ios_ep, mac_host_ep, android_peer_ep);
     let snap = block_on_current_thread(Arc::clone(&rt).login_account(
         format!("http://{srv_addr}"),
         "qa_ios_user".to_owned(),
@@ -421,6 +342,147 @@ fn c_abi_planar_f32_audio_deinterleaves_batches_zeros_underrun_and_survives_sess
     };
     assert!(tail_l.iter().all(|&v| v.is_finite()));
     unsafe { nndesk_audio_release_handle(audio_ptr) };
+}
+
+#[test]
+fn detached_background_p_frames_skip_idr_storm_and_reattach_triggers_single_decoder_reset() {
+    let engine = SessionMediaEngine::new();
+    engine.update_stream_params(VideoCodecKind::Hevc, 1920, 1080);
+    assert_eq!(engine.sink_generation(), 0);
+    assert_eq!(engine.peek_pending_idr(), None);
+
+    // 1. 后台无输出挂载时收到带 VPS/SPS/PPS 的非关键帧与连续 P 帧：仅缓存参数集，绝不返回 InitialSync 风暴
+    let bg_params_and_p = [
+        0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0C, 0x01, // VPS
+        0x00, 0x00, 0x00, 0x01, 0x42, 0x01, 0x01, 0x60, // SPS
+        0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0xC1, 0x73, // PPS
+        0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0xAA, 0xBB, // TRAIL_R (P)
+    ];
+    for seq in 1..=8u64 {
+        let hdr = VideoFrameHeader::new(
+            seq,
+            seq * 16_666,
+            0,
+            WireVideoCodec::Hevc,
+            FrameFlags::empty(),
+            bg_params_and_p.len() as u32,
+        );
+        let out = engine.push_video_frame(&hdr, &bg_params_and_p);
+        assert!(!out.decoded_or_accepted);
+        assert_eq!(
+            out.need_idr, None,
+            "background P frame must not request IDR"
+        );
+        assert_eq!(engine.peek_pending_idr(), None);
+    }
+
+    // 2. 挂载 Sink -> 退后台解绑 -> 后台再收 P 帧 -> 重回前台重新 attach：立即单次触发 DecoderReset
+    let sink = Arc::new(common::FrameCollectingSink::default());
+    engine.attach_host_video_sink(sink.clone());
+    assert_eq!(engine.sink_generation(), 1);
+    assert_eq!(engine.take_pending_idr(), Some(IdrReason::DecoderReset));
+
+    engine.detach_host_video_sink();
+    assert_eq!(engine.sink_generation(), 2);
+    let p_hdr = VideoFrameHeader::new(9, 150_000, 0, WireVideoCodec::Hevc, FrameFlags::empty(), 8);
+    let p_out = engine.push_video_frame(&p_hdr, &[0, 0, 0, 1, 0x02, 0x01, 0x11, 0x22]);
+    assert_eq!(p_out.need_idr, None);
+
+    engine.attach_host_video_sink(sink.clone());
+    assert_eq!(engine.sink_generation(), 3);
+    assert_eq!(engine.peek_pending_idr(), Some(IdrReason::DecoderReset));
+
+    // 3. 紧接消费裸 IDR 关键帧时清空 pending_idr 且不再返回冗余 need_idr，同时前置补齐后台缓存的 VPS/SPS/PPS
+    let bare_idr = [0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xEE, 0xFF];
+    let idr_hdr = VideoFrameHeader::new(
+        10,
+        166_666,
+        0,
+        WireVideoCodec::Hevc,
+        FrameFlags::empty().with(FrameFlags::KEY_FRAME),
+        8,
+    );
+    let idr_out = engine.push_video_frame(&idr_hdr, &bare_idr);
+    assert!(idr_out.decoded_or_accepted);
+    assert_eq!(
+        idr_out.need_idr, None,
+        "consumed keyframe must clear pending IDR"
+    );
+    assert_eq!(engine.peek_pending_idr(), None);
+    assert!(
+        sink.frames.lock().unwrap()[0]
+            .annex_b_data
+            .starts_with(&[0, 0, 0, 1, 0x40, 0x01])
+    );
+}
+
+#[test]
+fn trigger_network_reconnect_cancels_previous_pump_token_under_concurrent_reentry() {
+    let dir = tempdir().expect("tempdir");
+    let rt = MobileCoreRuntime::create(
+        MobileRuntimeConfig {
+            files_dir: dir.path().join("files").to_string_lossy().into_owned(),
+            cache_dir: dir.path().join("cache").to_string_lossy().into_owned(),
+            device_name: "iPhone 16 Pro".to_owned(),
+            client_os: Some("ios".to_owned()),
+        },
+        Arc::new(InMemoryKeychainMock::default()),
+    )
+    .expect("create runtime");
+
+    let (ticket, accepted_count) = common::spawn_loopback_session_host(3);
+    let listener = Arc::new(common::NoopSessionListener);
+    let req = MobileConnectRequest {
+        ticket_or_endpoint: ticket,
+        device_id: None,
+        direct_addrs: Vec::new(),
+        relay_url: None,
+        auth_kind: MobileAuthKind::TrustedPeer,
+        credential: String::new(),
+        initial_interaction_mode: MobileInteractionMode::DirectTouch,
+        quality_preset: MobileQualityPreset::Ultra,
+        target_fps: 60,
+        audio_enabled: true,
+        max_screen_fps: 60,
+    };
+
+    block_on_current_thread(async {
+        let session = Arc::clone(&rt)
+            .connect_session(req, listener)
+            .await
+            .unwrap();
+        let gen1_token = session.active_pump_cancel_token().expect("gen1 pump token");
+        assert!(!gen1_token.is_cancelled());
+
+        let (r1, r2) = tokio::join!(
+            Arc::clone(&session).reconnect(),
+            Arc::clone(&session).reconnect()
+        );
+        assert_eq!(
+            r1.expect("reconnect 1").phase,
+            MobileSessionPhase::Streaming
+        );
+        assert_eq!(
+            r2.expect("reconnect 2").phase,
+            MobileSessionPhase::Streaming
+        );
+        assert!(
+            gen1_token.is_cancelled(),
+            "gen1 pump cancel token must be cancelled"
+        );
+
+        let latest_token = session
+            .active_pump_cancel_token()
+            .expect("latest pump token");
+        assert!(!latest_token.is_cancelled());
+        assert_eq!(accepted_count.load(Ordering::SeqCst), 3);
+
+        Arc::clone(&session)
+            .disconnect("test teardown".to_owned())
+            .await
+            .unwrap();
+        assert!(latest_token.is_cancelled());
+    });
 }
 
 fn block_on_current_thread<F: std::future::Future>(fut: F) -> F::Output {

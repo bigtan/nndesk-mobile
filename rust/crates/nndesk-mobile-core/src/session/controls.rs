@@ -268,6 +268,7 @@ impl MobileRemoteSession {
             listener,
             rpc_hub,
             session_closed_cancel: session_closed_cancel.clone(),
+            reconnect_mutex: tokio::sync::Mutex::new(()),
             mirror: std::sync::Mutex::new(SessionUiMirrorState {
                 interaction_mode: req.initial_interaction_mode,
                 quality_preset: req.quality_preset,

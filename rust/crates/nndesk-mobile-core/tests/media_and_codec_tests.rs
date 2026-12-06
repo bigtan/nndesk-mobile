@@ -218,3 +218,38 @@ fn idr_dispatch_bypasses_throttle_on_decoder_reset_and_preserves_pending_non_urg
     assert_eq!(engine.take_pending_idr(), Some(IdrReason::DecoderReset));
     assert_eq!(engine.peek_pending_idr(), None);
 }
+
+#[test]
+fn mono_opus_playback_pulls_tail_and_plc_via_pcm16_upmix() {
+    let audio = MobileAudioEngine::new();
+    let mut mono_enc = OpusAudioEncoder::new_microphone_mono().expect("mono enc");
+    let mut opus_pkt = Vec::new();
+
+    // 推入 2 帧（20ms）440Hz 单声道 Opus：刚满抖动缓冲预缓冲水位，拉空环形缓冲后再拉取将触发 jitter_mono 尾帧/PLC 上混补偿
+    for seq in 1..=2u32 {
+        let pcm: Vec<f32> = (0..OPUS_FRAME_SAMPLES_PER_CHANNEL)
+            .map(|i| {
+                let phase = 2.0 * PI * 440.0 * ((seq as usize * 480 + i) as f32) / 48_000.0;
+                phase.sin() * 0.65
+            })
+            .collect();
+        mono_enc
+            .encode_10ms_frame(&pcm, &mut opus_pkt)
+            .expect("encode mono");
+        audio.push_opus_packet(seq, 1, 10, &opus_pkt);
+    }
+
+    // 一次性请求 3 帧（30ms = 1440 帧 = 2880 个双声道交错 i16 样本）：前 2 帧来自环形缓冲，第 3 帧触发单声道 PLC 补偿且左右声道对称
+    let mut out_i16 = vec![0i16; 2_880];
+    let pulled = audio.pull_playback_pcm16(&mut out_i16);
+    assert_eq!(pulled, 1_440);
+    let plc_tail = &out_i16[1_920..2_880];
+    let plc_peak = plc_tail.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+    assert!(
+        plc_peak > 200,
+        "mono PLC tail must produce smooth non-zero concealment samples, peak={plc_peak}"
+    );
+    for &[left, right] in plc_tail.as_chunks::<2>().0 {
+        assert_eq!(left, right, "mono PLC upmix must keep L/R symmetric");
+    }
+}

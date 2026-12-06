@@ -243,20 +243,37 @@ impl MobileAudioEngine {
         let needed_samples = frames * 2;
         let muted = self.is_local_muted();
 
-        // 若无锁环余量不足一帧，尝试非阻塞推进抖动缓冲做一次尾帧/PLC 补充。
+        // 若无锁环余量不足一帧，尝试非阻塞推进双声道或单声道抖动缓冲做一次尾帧/PLC 补充。
         if self.playback_ring.available_read() < needed_samples
             && let Ok(mut guard) = self.playback.try_lock()
             && let Some(pipe) = guard.as_mut()
         {
-            let deficit_frames = (needed_samples - self.playback_ring.available_read()) / 2;
-            if pipe.active_channels == 2 {
-                pipe.pop_scratch.resize(deficit_frames * 2, 0.0);
-                if pipe
-                    .jitter_stereo
-                    .pop_samples(&mut pipe.pop_scratch, &mut pipe.decoder_stereo)
-                    .is_ok()
-                {
-                    self.playback_ring.push_slice(&pipe.pop_scratch);
+            let deficit_frames = (needed_samples - self.playback_ring.available_read()).div_ceil(2);
+            if deficit_frames > 0 {
+                if pipe.active_channels == 1 {
+                    pipe.pop_scratch.resize(deficit_frames, 0.0);
+                    if pipe
+                        .jitter_mono
+                        .pop_samples(&mut pipe.pop_scratch, &mut pipe.decoder_mono)
+                        .is_ok()
+                    {
+                        pipe.upmix_scratch.clear();
+                        pipe.upmix_scratch.reserve(deficit_frames * 2);
+                        for &mono in &pipe.pop_scratch {
+                            pipe.upmix_scratch.push(mono);
+                            pipe.upmix_scratch.push(mono);
+                        }
+                        self.playback_ring.push_slice(&pipe.upmix_scratch);
+                    }
+                } else if pipe.active_channels == 2 {
+                    pipe.pop_scratch.resize(deficit_frames * 2, 0.0);
+                    if pipe
+                        .jitter_stereo
+                        .pop_samples(&mut pipe.pop_scratch, &mut pipe.decoder_stereo)
+                        .is_ok()
+                    {
+                        self.playback_ring.push_slice(&pipe.pop_scratch);
+                    }
                 }
             }
         }

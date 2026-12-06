@@ -11,14 +11,16 @@ pub mod audio_engine;
 pub mod audio_ring;
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
 use nndesk_domain::VideoCodecKind;
 use nndesk_media::codec::annex_b::ParameterSetCache;
 use nndesk_protocol::{IdrReason, VideoFrameHeader};
-
 use tokio::sync::Notify;
 
 use crate::{
@@ -43,6 +45,7 @@ struct VideoPipelineState {
     awaiting_idr: bool,
     rendered_any_frame: bool,
     surface_attached: bool,
+    sink_generation: u64,
     pending_idr: Option<IdrReason>,
     frames_scratch: Vec<u8>,
     video_sink: Option<Arc<dyn MobileVideoFrameSink>>,
@@ -50,9 +53,63 @@ struct VideoPipelineState {
     android_slot: android_codec::imp::AndroidCodecSlot,
 }
 
+impl VideoPipelineState {
+    /// 判断当前是否存在活跃的视频渲染输出（Android 原生 `Surface` 或宿主 `video_sink`）。
+    fn has_active_output(&self) -> bool {
+        #[cfg(target_os = "android")]
+        {
+            self.android_slot.has_surface() || self.video_sink.is_some()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            self.surface_attached || self.video_sink.is_some()
+        }
+    }
+
+    /// 每次绑定或解绑渲染目标时递增代数并同步至原子镜像，拦截锁外回调窗口内的晚到旧帧。
+    fn bump_sink_generation(&mut self, mirror: &AtomicU64) {
+        self.sink_generation = self.sink_generation.wrapping_add(1);
+        mirror.store(self.sink_generation, Ordering::Release);
+    }
+
+    /// 标记渲染输出刚刚绑定就绪：递增代数并置位 `DecoderReset` 待发关键帧请求。
+    fn mark_output_attached(&mut self, mirror: &AtomicU64) {
+        self.bump_sink_generation(mirror);
+        self.surface_attached = true;
+        self.awaiting_idr = true;
+        self.rendered_any_frame = false;
+        self.pending_idr = Some(IdrReason::DecoderReset);
+    }
+
+    /// 标记全部渲染输出已解绑：置回未挂载态并清空待发 IDR 请求。
+    fn mark_all_outputs_detached(&mut self) {
+        self.surface_attached = false;
+        self.awaiting_idr = true;
+        self.rendered_any_frame = false;
+        self.pending_idr = None;
+    }
+
+    /// 重置流参数集缓存与解码状态；若当前已挂载活跃输出则置位 `DisplaySwitch` 待发请求。
+    fn reset_for_stream_switch(&mut self) -> bool {
+        self.param_cache.clear();
+        self.awaiting_idr = true;
+        self.rendered_any_frame = false;
+        #[cfg(target_os = "android")]
+        self.android_slot.reset_decoder();
+        if self.has_active_output() {
+            self.pending_idr = Some(IdrReason::DisplaySwitch);
+            true
+        } else {
+            self.pending_idr = None;
+            false
+        }
+    }
+}
+
 /// 单个远控会话持有的音视频媒体核心引擎。
 pub struct SessionMediaEngine {
     video: Mutex<VideoPipelineState>,
+    sink_generation: AtomicU64,
     idr_notify: Notify,
     audio: Arc<MobileAudioEngine>,
 }
@@ -64,7 +121,7 @@ impl Default for SessionMediaEngine {
 }
 
 impl SessionMediaEngine {
-    /// 创建初始待命态的会话媒体引擎。
+    /// 创建初始待命态的会话媒体引擎（尚未挂载渲染输出前不预置 IDR 请求，防止后台空转请求）。
     pub fn new() -> Self {
         Self {
             video: Mutex::new(VideoPipelineState {
@@ -75,12 +132,14 @@ impl SessionMediaEngine {
                 awaiting_idr: true,
                 rendered_any_frame: false,
                 surface_attached: false,
-                pending_idr: Some(IdrReason::InitialSync),
+                sink_generation: 0,
+                pending_idr: None,
                 frames_scratch: Vec::with_capacity(256 * 1024),
                 video_sink: None,
                 #[cfg(target_os = "android")]
                 android_slot: android_codec::imp::AndroidCodecSlot::default(),
             }),
+            sink_generation: AtomicU64::new(0),
             idr_notify: Notify::new(),
             audio: Arc::new(MobileAudioEngine::new()),
         }
@@ -101,61 +160,50 @@ impl SessionMediaEngine {
         &self.idr_notify
     }
 
-    /// 更新协商确认的编码格式与流分辨率；发生切换时自动重置参数缓存并标记等待关键帧。
+    /// 更新协商确认的编码格式与流分辨率；发生切换且存在活跃输出时自动请求新流关键帧。
     pub fn update_stream_params(&self, codec: VideoCodecKind, width: u32, height: u32) {
-        let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
-        let changed = guard.codec != Some(codec) || guard.width != width || guard.height != height;
-        guard.codec = Some(codec);
-        guard.width = width.max(64);
-        guard.height = height.max(64);
-        if changed {
-            guard.param_cache.clear();
-            guard.awaiting_idr = true;
-            guard.rendered_any_frame = false;
-            guard.pending_idr = Some(IdrReason::DisplaySwitch);
-            #[cfg(target_os = "android")]
-            guard.android_slot.reset_decoder();
-            drop(guard);
+        let should_notify = {
+            let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
+            let changed =
+                guard.codec != Some(codec) || guard.width != width || guard.height != height;
+            guard.codec = Some(codec);
+            guard.width = width.max(64);
+            guard.height = height.max(64);
+            changed && guard.reset_for_stream_switch()
+        };
+        if should_notify {
             self.idr_notify.notify_one();
         }
     }
 
-    /// 切换显示器前预先标记解码器等待新流 IDR。
+    /// 切换显示器前预先标记解码器等待新流 IDR（仅在活跃输出已挂载时立即唤醒请求）。
     pub fn notify_display_switching(&self) {
-        {
-            let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
-            guard.param_cache.clear();
-            guard.awaiting_idr = true;
-            guard.rendered_any_frame = false;
-            guard.pending_idr = Some(IdrReason::DisplaySwitch);
-            #[cfg(target_os = "android")]
-            guard.android_slot.reset_decoder();
+        let should_notify = self
+            .video
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .reset_for_stream_switch();
+        if should_notify {
+            self.idr_notify.notify_one();
         }
-        self.idr_notify.notify_one();
     }
 
-    /// Android JNI 入口：绑定或更新 `SurfaceView` 的 `NativeWindow`，立即触发 `DecoderReset` IDR 请求实现重回前台秒亮屏。
+    /// Android JNI 入口：绑定或更新 `SurfaceView` 的 `NativeWindow`，递增代数并立即触发 `DecoderReset` IDR。
     #[cfg(target_os = "android")]
     pub fn attach_android_window(&self, window: ndk::native_window::NativeWindow, w: u32, h: u32) {
         {
             let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
             guard.android_slot.attach_window(window, w, h);
-            guard.surface_attached = true;
-            guard.awaiting_idr = true;
-            guard.rendered_any_frame = false;
-            guard.pending_idr = Some(IdrReason::DecoderReset);
+            guard.mark_output_attached(&self.sink_generation);
         }
         self.idr_notify.notify_one();
     }
 
-    /// 绑定宿主侧视频帧接收器（如 iOS `AVSampleBufferVideoRenderer`），置位就绪并立即触发免 350ms 节流的 `DecoderReset` IDR。
+    /// 绑定宿主侧视频帧接收器（如 iOS `AVSampleBufferVideoRenderer`），递增代数并立即触发免节流 `DecoderReset` IDR。
     pub fn attach_host_video_sink(&self, sink: Arc<dyn MobileVideoFrameSink>) {
         let old_sink = {
             let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
-            guard.surface_attached = true;
-            guard.awaiting_idr = true;
-            guard.rendered_any_frame = false;
-            guard.pending_idr = Some(IdrReason::DecoderReset);
+            guard.mark_output_attached(&self.sink_generation);
             guard.video_sink.replace(sink)
         };
         // 在互斥锁外释放旧外层回调引用，严防宿主 deinit 反调 Rust 引发死锁。
@@ -163,64 +211,59 @@ impl SessionMediaEngine {
         self.idr_notify.notify_one();
     }
 
-    /// 解绑宿主侧视频帧接收器（iOS 退后台 `willResignActive` 同步调用），无原生 Surface 时将 `surface_attached` 置回 `false`。
+    /// 解绑宿主侧视频帧接收器（退后台或最小化同步调用），递增代数阻断在途旧帧，无原生 Surface 时清空待发 IDR。
     pub fn detach_host_video_sink(&self) {
         let old_sink = {
             let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
+            guard.bump_sink_generation(&self.sink_generation);
             let removed = guard.video_sink.take();
             #[cfg(target_os = "android")]
             let has_native_surface = guard.android_slot.has_surface();
             #[cfg(not(target_os = "android"))]
             let has_native_surface = false;
             if !has_native_surface {
-                guard.surface_attached = false;
-                guard.awaiting_idr = true;
-                guard.rendered_any_frame = false;
+                guard.mark_all_outputs_detached();
             }
             removed
         };
         drop(old_sink);
     }
 
-    /// 主机测试模拟绑定 Surface 状态（用于在不依赖 Android 硬件的集成测试中验证前后台切换自愈状态机）。
+    /// 主机测试模拟绑定 Surface 状态（递增代数并触发 `DecoderReset` 前后台自愈状态机）。
     #[cfg(not(target_os = "android"))]
     pub fn simulate_attach_surface_for_host(&self) {
-        {
-            let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
-            guard.surface_attached = true;
-            guard.awaiting_idr = true;
-            guard.rendered_any_frame = false;
-            guard.pending_idr = Some(IdrReason::DecoderReset);
-        }
+        self.video
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .mark_output_attached(&self.sink_generation);
         self.idr_notify.notify_one();
     }
 
-    /// 同步立即解绑并停止硬解（`surfaceDestroyed` / 退后台 / 会话关闭时调用，锁外释放回调幂等无死锁）。
+    /// 同步立即解绑并停止硬解（`surfaceDestroyed` / 退后台 / 会话关闭时调用，递增代数并锁外释放回调）。
     pub fn detach_surface(&self) {
         let old_sink = {
             let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
+            guard.bump_sink_generation(&self.sink_generation);
             #[cfg(target_os = "android")]
             guard.android_slot.detach_window();
             let removed = guard.video_sink.take();
-            guard.surface_attached = false;
-            guard.awaiting_idr = true;
-            guard.rendered_any_frame = false;
+            guard.mark_all_outputs_detached();
             removed
         };
         drop(old_sink);
     }
 
+    /// 返回当前渲染目标绑定代数（每次 `attach` / `detach` 单调递增）。
+    pub fn sink_generation(&self) -> u64 {
+        self.sink_generation.load(Ordering::Acquire)
+    }
+
     /// 返回当前是否有已绑定的渲染 Surface 或宿主 `video_sink`。
     pub fn is_surface_attached(&self) -> bool {
-        let guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
-        #[cfg(target_os = "android")]
-        {
-            guard.android_slot.has_surface() || guard.video_sink.is_some()
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            guard.surface_attached || guard.video_sink.is_some()
-        }
+        self.video
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .has_active_output()
     }
 
     /// 仅窥视待发送的一次性 `IdrReason` 而不提前消费，防止被节流窗口误吞丢弃。
@@ -240,11 +283,18 @@ impl SessionMediaEngine {
             .take()
     }
 
-    /// 当普通 `IdrReason` 命中节流窗口未能立即发出时回填保留，确保下一允许时刻必达。
+    /// 当 `IdrReason` 命中节流窗口或底层发送失败时安全回填；若已有更高优先级的紧急原因则不降级覆盖。
     pub fn restore_pending_idr(&self, reason: IdrReason) {
         let mut guard = self.video.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.pending_idr.is_none() {
-            guard.pending_idr = Some(reason);
+        match guard.pending_idr {
+            None => guard.pending_idr = Some(reason),
+            Some(existing)
+                if !crate::session::pumps::should_bypass_idr_throttle(existing)
+                    && crate::session::pumps::should_bypass_idr_throttle(reason) =>
+            {
+                guard.pending_idr = Some(reason);
+            }
+            Some(_) => {}
         }
     }
 
@@ -287,6 +337,17 @@ impl SessionMediaEngine {
             .param_cache
             .inspect_and_track_changes(frame_codec, payload);
 
+        if !guard.has_active_output() {
+            // 无活跃输出挂载期间仅缓存 VPS/SPS/PPS，绝不返回 InitialSync 触发每 350ms 后台 IDR 风暴。
+            guard.mark_all_outputs_detached();
+            return VideoPushOutcome {
+                decode_time_us: started.elapsed().as_micros() as u32,
+                need_idr: None,
+                format_changed_size: None,
+                decoded_or_accepted: false,
+            };
+        }
+
         if param_changed && guard.rendered_any_frame {
             guard.awaiting_idr = true;
             guard.rendered_any_frame = false;
@@ -316,6 +377,7 @@ impl SessionMediaEngine {
         }
         temp_buf.extend_from_slice(payload);
 
+        let captured_gen = guard.sink_generation;
         let sink_dispatch = guard.video_sink.as_ref().map(|sink| {
             (
                 Arc::clone(sink),
@@ -331,14 +393,15 @@ impl SessionMediaEngine {
         });
 
         #[cfg(target_os = "android")]
-        let mut format_changed_size = None;
+        let (mut format_changed_size, mut need_idr, mut accepted, mut accepted_by_native_surface) =
+            (None, if is_key { None } else { pending }, false, false);
         #[cfg(not(target_os = "android"))]
-        let format_changed_size = None;
-        #[cfg(target_os = "android")]
-        let mut need_idr = pending;
-        #[cfg(not(target_os = "android"))]
-        let need_idr = pending;
-        let mut accepted = false;
+        let (format_changed_size, need_idr, mut accepted, accepted_by_native_surface) = (
+            None,
+            if is_key { None } else { pending },
+            true,
+            guard.surface_attached && sink_dispatch.is_none(),
+        );
 
         #[cfg(target_os = "android")]
         {
@@ -366,10 +429,14 @@ impl SessionMediaEngine {
                         need_idr = Some(IdrReason::DecoderReset);
                     } else {
                         guard.awaiting_idr = false;
+                        if is_key {
+                            guard.pending_idr = None;
+                        }
                         if step.rendered_frames > 0 {
                             guard.rendered_any_frame = true;
                         }
                         accepted = true;
+                        accepted_by_native_surface = true;
                         if let Some((nw, nh)) = step.output_size {
                             guard.width = nw;
                             guard.height = nh;
@@ -383,21 +450,19 @@ impl SessionMediaEngine {
             } else if sink_dispatch.is_some() {
                 guard.awaiting_idr = false;
                 guard.rendered_any_frame = true;
+                if is_key {
+                    guard.pending_idr = None;
+                }
                 accepted = true;
-            } else {
-                // Surface 与宿主 Sink 均未挂载期间仅维护 ParameterSetCache，不推进渲染门控。
-                guard.awaiting_idr = true;
             }
         }
 
         #[cfg(not(target_os = "android"))]
         {
-            if guard.surface_attached || sink_dispatch.is_some() {
-                guard.awaiting_idr = false;
-                guard.rendered_any_frame = true;
-                accepted = true;
-            } else {
-                guard.awaiting_idr = true;
+            guard.awaiting_idr = false;
+            guard.rendered_any_frame = true;
+            if is_key {
+                guard.pending_idr = None;
             }
         }
 
@@ -407,7 +472,11 @@ impl SessionMediaEngine {
         drop(guard);
 
         if let Some((sink, encoded_frame)) = sink_dispatch {
-            sink.on_video_frame(encoded_frame);
+            if self.sink_generation.load(Ordering::Acquire) == captured_gen {
+                sink.on_video_frame(encoded_frame);
+            } else if !accepted_by_native_surface {
+                accepted = false;
+            }
         }
 
         VideoPushOutcome {

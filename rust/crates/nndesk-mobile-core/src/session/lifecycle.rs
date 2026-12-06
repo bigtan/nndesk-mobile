@@ -310,6 +310,7 @@ impl MobileRemoteSession {
     }
 
     /// 底层控制流意外中断时按代次触发自动平滑重连。
+    /// 若排队等待单飞锁期间已由 `notify_network_changed` 推进至新代次，锁内二次校验会自动跳过重复重连。
     pub(crate) async fn on_transport_dropped(
         self: &Arc<Self>,
         dropped_gen: SessionGeneration,
@@ -321,12 +322,31 @@ impl MobileRemoteSession {
         }
         self.rpc_hub.fail_all(reason);
         self.listener.on_session_error(reason.to_owned());
-        let _ = self.trigger_network_reconnect().await;
+        let _ = self
+            .trigger_network_reconnect_inner(Some(dropped_gen))
+            .await;
     }
 
-    /// 执行 Wi-Fi ↔ 5G 切网或闪断后的代次平滑重连，并重新拉起三平面数据泵。
+    /// 执行 Wi-Fi ↔ 5G 切网或手动触发的单飞代次平滑重连，并重新拉起三平面数据泵。
     pub(crate) async fn trigger_network_reconnect(self: &Arc<Self>) -> Result<(), MobileError> {
-        if self.orchestrator.snapshot().phase.is_terminal() {
+        self.trigger_network_reconnect_inner(None).await
+    }
+
+    /// 单飞串行化切网、断流与手动重连：
+    /// - 持有 `reconnect_mutex` 防止并发重入覆盖 `pump_cancel` 泄漏旧后台泵；
+    /// - 每次清空与替换 `pump_cancel` 均先对旧令牌调用 `cancel()`，并在重连后复核会话未关闭才启动新泵。
+    async fn trigger_network_reconnect_inner(
+        self: &Arc<Self>,
+        expected_gen: Option<SessionGeneration>,
+    ) -> Result<(), MobileError> {
+        let _reconnect_guard = self.reconnect_mutex.lock().await;
+        let current = self.orchestrator.snapshot();
+        if self.session_closed_cancel.is_cancelled() || current.phase.is_terminal() {
+            return Ok(());
+        }
+        if let Some(expected) = expected_gen
+            && current.generation != expected
+        {
             return Ok(());
         }
         self.runtime
@@ -359,6 +379,19 @@ impl MobileRemoteSession {
             .reconnect("mobile network switch", req, deadline)
             .await?;
 
+        if self.session_closed_cancel.is_cancelled() || reconnected.phase.is_terminal() {
+            if let Some(old_cancel) = self
+                .mirror
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pump_cancel
+                .take()
+            {
+                old_cancel.cancel();
+            }
+            return Ok(());
+        }
+
         if let Some(neg) = &reconnected.negotiated {
             self.media_engine
                 .update_stream_params(neg.selected_codec, neg.width, neg.height);
@@ -366,11 +399,22 @@ impl MobileRemoteSession {
         let next_cancel = CancellationToken::new();
         {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
-            guard.pump_cancel = Some(next_cancel.clone());
+            if let Some(old_cancel) = guard.pump_cancel.replace(next_cancel.clone()) {
+                old_cancel.cancel();
+            }
         }
         spawn_session_pumps(self, reconnected.generation, next_cancel);
         self.emit_snapshot_changed();
         Ok(())
+    }
+
+    /// 返回当前会话三平面数据泵绑定的取消令牌克隆（供生命周期诊断与外置回归测试观测，不导出至 UniFFI）。
+    pub fn active_pump_cancel_token(&self) -> Option<CancellationToken> {
+        self.mirror
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pump_cancel
+            .clone()
     }
 
     /// 执行有界优雅断开全套清理：停硬解 -> 停输入泵与应答等待 -> 释放修饰键 -> 分离自适应虚拟屏 -> 可选自动锁屏 -> 关闭传输。
