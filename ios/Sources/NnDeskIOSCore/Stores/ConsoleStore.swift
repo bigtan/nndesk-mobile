@@ -1,0 +1,303 @@
+// @author kongweiguang
+
+import Foundation
+import Observation
+
+/// 三栏主控台（设备列表、1:1 UU 设备详情与快速启动、远程协助口令拆填、自建服账号与设置）状态容器。
+@Observable
+@MainActor
+public final class ConsoleStore {
+    public var selectedTab: ConsoleTab = .devices
+    public internal(set) var devices: [DeviceItem] = []
+    public internal(set) var isRefreshing: Bool = false
+    public internal(set) var lanDiscoveryEnabled: Bool = false
+    public internal(set) var deviceAppsMap: [String: DeviceAppsState] = [:]
+
+    // 远程协助表单与最近连接
+    public var assistTicketDraft: String = ""
+    public var assistCredentialDraft: String = ""
+    public internal(set) var assistParsed: ParsedAssistTicket = ParsedAssistTicket()
+    public internal(set) var assistError: String?
+    public internal(set) var isConnectingAssist: Bool = false
+    public internal(set) var recentPeers: [RecentPeerItem] = []
+
+    // 自建服务器账号与偏好设置
+    public internal(set) var account: AccountSnapshot = AccountSnapshot()
+    public var serverUrlDraft: String = ""
+    public var usernameDraft: String = ""
+    public var passwordDraft: String = ""
+    public var inviteCodeDraft: String = ""
+    public internal(set) var serverProbe: ServerProbeSnapshot?
+    public internal(set) var isProbingServer: Bool = false
+    public internal(set) var isAccountBusy: Bool = false
+    public internal(set) var accountError: String?
+    public internal(set) var settings: AppPreferences = AppPreferences()
+    public internal(set) var localEndpointId: String = ""
+    public let appVersion: String = "0.1.0"
+
+    var onToast: ((String, ToastStyle) -> Void)?
+    var backend: (any MobileBackendProtocol)?
+    var customQuickAppsStorageURL: URL?
+
+    /// 已保存或同账号同步的受控电脑列表（收藏置顶 -> 在线优先）。
+    public var savedDevices: [DeviceItem] {
+        devices.filter { $0.discoverySource != .lanMdns }
+    }
+
+    /// 同 Wi-Fi 局域网实时发现的附近电脑列表。
+    public var lanDevices: [DeviceItem] {
+        devices.filter { $0.discoverySource == .lanMdns }
+    }
+
+    public init(backend: (any MobileBackendProtocol)?) {
+        self.backend = backend
+        if let backend {
+            bindBackend(backend)
+        }
+    }
+
+    /// 绑定已就绪的底层运行时并加载初始设备、账号与偏好快照。
+    public func bindBackend(_ backend: any MobileBackendProtocol) {
+        self.backend = backend
+        self.localEndpointId = backend.localEndpointId()
+        self.settings = backend.loadSettings()
+        self.account = backend.accountSnapshot()
+        if !account.serverUrl.isEmpty && serverUrlDraft.isEmpty {
+            serverUrlDraft = account.serverUrl
+        }
+        if let user = account.username, usernameDraft.isEmpty {
+            usernameDraft = user
+        }
+        self.recentPeers = backend.listRecentPeers()
+        self.devices = (try? backend.listDevices()) ?? []
+        self.customQuickAppsStorageURL = URL(fileURLWithPath: backend.cacheDirPath())
+            .deletingLastPathComponent()
+            .appendingPathComponent("custom_quick_apps.json")
+        loadPersistedCustomQuickApps()
+    }
+
+    public func device(byId id: String) -> DeviceItem? {
+        devices.first { $0.deviceId == id }
+    }
+
+    public func appsState(for deviceId: String) -> DeviceAppsState {
+        deviceAppsMap[deviceId] ?? DeviceAppsState()
+    }
+
+    // MARK: - 设备管理与局域网发现
+
+    public func refreshDevices() async {
+        guard let backend, !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+
+        if account.signedIn {
+            if let synced = try? await backend.syncAccountDevices() {
+                devices = synced
+                account = backend.accountSnapshot()
+                return
+            }
+        }
+        if let local = try? backend.listDevices() {
+            devices = local
+        }
+    }
+
+    public func setLanDiscoveryEnabled(_ enabled: Bool) {
+        guard lanDiscoveryEnabled != enabled else { return }
+        lanDiscoveryEnabled = enabled
+        backend?.setLanDiscoveryEnabled(enabled)
+    }
+
+    public func renameDevice(deviceId: String, newName: String) async -> Bool {
+        guard let backend else { return false }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            onToast?("电脑名称不能为空", .warning)
+            return false
+        }
+        do {
+            let updated = try await backend.renameDevice(deviceId: deviceId, newName: trimmed)
+            replaceDeviceInList(updated)
+            onToast?("已重命名为「\(updated.name)」", .success)
+            return true
+        } catch {
+            onToast?(LiveRustTypeMappers.describeError(error), .error)
+            return false
+        }
+    }
+
+    public func toggleFavorite(deviceId: String) async {
+        guard let backend, let target = device(byId: deviceId) else { return }
+        do {
+            let updated = try await backend.setDeviceFavorite(deviceId: deviceId, favorite: !target.favorite)
+            devices = (try? backend.listDevices()) ?? devices.map { $0.deviceId == deviceId ? updated : $0 }
+        } catch {
+            onToast?(LiveRustTypeMappers.describeError(error), .error)
+        }
+    }
+
+    public func configureWol(deviceId: String, macAddress: String?, broadcastAddr: String?, port: Int?) async -> Bool {
+        guard let backend else { return false }
+        do {
+            let updated = try await backend.configureDeviceWol(
+                deviceId: deviceId,
+                macAddress: macAddress,
+                broadcastAddr: broadcastAddr,
+                port: port
+            )
+            replaceDeviceInList(updated)
+            onToast?(updated.hasWol ? "已保存远程开机 MAC 配置" : "已清除远程开机配置", .success)
+            return true
+        } catch {
+            onToast?(LiveRustTypeMappers.describeError(error), .error)
+            return false
+        }
+    }
+
+    public func wakeDevice(deviceId: String) async -> Bool {
+        guard let backend else { return false }
+        do {
+            try await backend.wakeDevice(deviceId: deviceId)
+            onToast?("已发送 Wake-on-LAN 唤醒魔术包", .success)
+            return true
+        } catch {
+            onToast?(LiveRustTypeMappers.describeError(error), .error)
+            return false
+        }
+    }
+
+    public func deleteDevice(deviceId: String) async -> Bool {
+        guard let backend else { return false }
+        do {
+            let removed = try await backend.deleteDevice(deviceId: deviceId)
+            if removed {
+                devices.removeAll { $0.deviceId == deviceId }
+                onToast?("已从设备列表移除", .info)
+            }
+            return removed
+        } catch {
+            onToast?(LiveRustTypeMappers.describeError(error), .error)
+            return false
+        }
+    }
+
+    /// 从设备详情「更多」面板向在线受控电脑发送锁屏/重启/关机指令（建立轻量控制会话执行后自动断开）。
+    public func sendDevicePowerAction(device: DeviceItem, action: RemotePowerActionKind) async -> Bool {
+        guard let backend else { return false }
+        let req = SessionConnectRequest(
+            ticketOrEndpoint: device.endpointId,
+            deviceId: device.deviceId,
+            deviceName: device.name,
+            directAddrs: device.lanAddresses,
+            relayUrl: device.relayUrl,
+            authKind: device.sameAccountTrusted ? .trustedPeer : .temporaryPin,
+            credential: "",
+            initialInteractionMode: .viewOnly,
+            qualityPreset: .smooth,
+            targetFps: 30,
+            audioEnabled: false
+        )
+        do {
+            let tempSession = try await backend.connectSession(request: req, callbacks: RemoteSessionCallbacks())
+            try await tempSession.sendPowerAction(action)
+            try? await tempSession.disconnect(reason: "power_action_done")
+            onToast?("远端电源指令已送达", .success)
+            return true
+        } catch {
+            onToast?(LiveRustTypeMappers.describeError(error), .error)
+            return false
+        }
+    }
+
+    // MARK: - 1:1 UU「快速启动」已装桌面应用管理
+
+    public func refreshRemoteApps(for device: DeviceItem) async {
+        guard let backend else { return }
+        var state = appsState(for: device.deviceId)
+        guard !state.loading else { return }
+        state.loading = true
+        state.errorMessage = nil
+        deviceAppsMap[device.deviceId] = state
+
+        let target = ToolLaunchTarget.fromDevice(device)
+        do {
+            let apps = try await backend.listRemoteApps(target: target)
+            var next = appsState(for: device.deviceId)
+            next.loading = false
+            next.hasLoadedOnce = true
+            next.remoteApps = apps
+            next.errorMessage = nil
+            deviceAppsMap[device.deviceId] = next
+        } catch {
+            var next = appsState(for: device.deviceId)
+            next.loading = false
+            next.errorMessage = LiveRustTypeMappers.describeError(error)
+            deviceAppsMap[device.deviceId] = next
+        }
+    }
+
+    public func addCustomQuickApp(deviceId: String, app: RemoteAppItem) {
+        var custom = app
+        custom.isCustom = true
+        var state = appsState(for: deviceId)
+        state.customApps.removeAll { $0.stableKey == custom.stableKey }
+        state.customApps.insert(custom, at: 0)
+        deviceAppsMap[deviceId] = state
+        persistCustomQuickApps()
+    }
+
+    public func removeCustomQuickApp(deviceId: String, executablePath: String) {
+        let key = executablePath.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var state = appsState(for: deviceId)
+        state.customApps.removeAll { $0.stableKey == key }
+        deviceAppsMap[deviceId] = state
+        persistCustomQuickApps()
+    }
+
+    public func launchQuickApp(_ app: RemoteAppItem, on device: DeviceItem) async -> Bool {
+        guard let backend else { return false }
+        var state = appsState(for: device.deviceId)
+        state.launchingAppKey = app.stableKey
+        deviceAppsMap[device.deviceId] = state
+        defer {
+            var done = appsState(for: device.deviceId)
+            done.launchingAppKey = nil
+            deviceAppsMap[device.deviceId] = done
+        }
+
+        do {
+            try await backend.launchRemoteApp(target: ToolLaunchTarget.fromDevice(device), app: app)
+            return true
+        } catch {
+            onToast?("启动「\(app.name)」失败：\(LiveRustTypeMappers.describeError(error))", .error)
+            return false
+        }
+    }
+
+    func replaceDeviceInList(_ updated: DeviceItem) {
+        if let idx = devices.firstIndex(where: { $0.deviceId == updated.deviceId }) {
+            devices[idx] = updated
+        }
+    }
+
+    func loadPersistedCustomQuickApps() {
+        guard let url = customQuickAppsStorageURL,
+              let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: [RemoteAppItem]].self, from: data)
+        else { return }
+        for (devId, list) in decoded {
+            var st = appsState(for: devId)
+            st.customApps = list
+            deviceAppsMap[devId] = st
+        }
+    }
+
+    func persistCustomQuickApps() {
+        guard let url = customQuickAppsStorageURL else { return }
+        let map = deviceAppsMap.mapValues(\.customApps).filter { !$0.value.isEmpty }
+        if let data = try? JSONEncoder().encode(map) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}

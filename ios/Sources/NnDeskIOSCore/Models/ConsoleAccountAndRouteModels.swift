@@ -1,0 +1,206 @@
+// @author kongweiguang
+
+import Foundation
+
+/// 自建服务器连通测速探测结果。
+public struct ServerProbeSnapshot: Equatable, Sendable {
+    public let latencyMs: Int
+    public let serverVersion: String
+    public let registrationMode: String
+    public let relayStatus: String
+    public let relayUrl: String?
+    public let relayQuicPort: Int?
+
+    public init(
+        latencyMs: Int,
+        serverVersion: String,
+        registrationMode: String,
+        relayStatus: String,
+        relayUrl: String? = nil,
+        relayQuicPort: Int? = nil
+    ) {
+        self.latencyMs = latencyMs
+        self.serverVersion = serverVersion
+        self.registrationMode = registrationMode
+        self.relayStatus = relayStatus
+        self.relayUrl = relayUrl
+        self.relayQuicPort = relayQuicPort
+    }
+}
+
+/// 自建服账号登录与受控电脑同步快照。
+public struct AccountSnapshot: Equatable, Sendable {
+    public var signedIn: Bool
+    public var username: String?
+    public var serverUrl: String
+    public var syncSummary: String
+    public var syncedHostCount: Int
+    public var lastSyncedUnixSecs: Int64?
+    public var advertisedRelayUrl: String?
+    public var relayQuicPort: Int?
+
+    public init(
+        signedIn: Bool = false,
+        username: String? = nil,
+        serverUrl: String = "",
+        syncSummary: String = "未登录自建服务器",
+        syncedHostCount: Int = 0,
+        lastSyncedUnixSecs: Int64? = nil,
+        advertisedRelayUrl: String? = nil,
+        relayQuicPort: Int? = nil
+    ) {
+        self.signedIn = signedIn
+        self.username = username
+        self.serverUrl = serverUrl
+        self.syncSummary = syncSummary
+        self.syncedHostCount = syncedHostCount
+        self.lastSyncedUnixSecs = lastSyncedUnixSecs
+        self.advertisedRelayUrl = advertisedRelayUrl
+        self.relayQuicPort = relayQuicPort
+    }
+}
+
+/// 「我的」页面可持久化偏好设置模型。
+public struct AppPreferences: Equatable, Codable, Sendable {
+    public var deviceName: String
+    public var themeMode: NnDeskThemeMode
+    public var reduceMotion: Bool
+    public var defaultInteractionMode: SessionInteractionMode
+    public var defaultQualityPreset: StreamQualityPreset
+    public var defaultTargetFps: Int
+    public var defaultLandscape: Bool
+    public var audioEnabled: Bool
+    public var clipboardSyncEnabled: Bool
+    public var autoReadClipboardAssist: Bool
+    public var relayMode: RelayRoutingMode
+    public var customRelayUrls: [String]
+
+    public init(
+        deviceName: String = "nnDesk iOS",
+        themeMode: NnDeskThemeMode = .system,
+        reduceMotion: Bool = false,
+        defaultInteractionMode: SessionInteractionMode = .mousePointer,
+        defaultQualityPreset: StreamQualityPreset = .auto,
+        defaultTargetFps: Int = 60,
+        defaultLandscape: Bool = true,
+        audioEnabled: Bool = true,
+        clipboardSyncEnabled: Bool = true,
+        autoReadClipboardAssist: Bool = false,
+        relayMode: RelayRoutingMode = .defaultPublic,
+        customRelayUrls: [String] = []
+    ) {
+        self.deviceName = deviceName
+        self.themeMode = themeMode
+        self.reduceMotion = reduceMotion
+        self.defaultInteractionMode = defaultInteractionMode
+        self.defaultQualityPreset = defaultQualityPreset
+        self.defaultTargetFps = defaultTargetFps
+        self.defaultLandscape = defaultLandscape
+        self.audioEnabled = audioEnabled
+        self.clipboardSyncEnabled = clipboardSyncEnabled
+        self.autoReadClipboardAssist = autoReadClipboardAssist
+        self.relayMode = relayMode
+        self.customRelayUrls = customRelayUrls
+    }
+}
+
+/// 顶层应用路由状态，统一驱动主控台、设备详情、全屏沉浸远控及独立全屏专业工具页。
+public enum StandaloneToolKind: String, Equatable, Hashable, Sendable {
+    case terminal
+    case fileTransfer
+    case portForward
+}
+
+/// 专业工具（终端、文件传输、端口映射）的目标寻址载荷，支持复用活跃会话句柄或免视频轻量直连。
+public struct ToolLaunchTarget: Equatable, Hashable, Sendable {
+    public var activeSessionHandle: Int64?
+    public var ticketOrEndpoint: String
+    public var deviceId: String?
+    public var deviceName: String
+    public var deviceOs: DeviceOsKind
+    public var directAddrs: [String]
+    public var relayUrl: String?
+    public var authKind: ConnectionAuthKind
+    public var credential: String
+
+    public init(
+        activeSessionHandle: Int64? = nil,
+        ticketOrEndpoint: String,
+        deviceId: String? = nil,
+        deviceName: String = "远端电脑",
+        deviceOs: DeviceOsKind = .windows,
+        directAddrs: [String] = [],
+        relayUrl: String? = nil,
+        authKind: ConnectionAuthKind = .trustedPeer,
+        credential: String = ""
+    ) {
+        self.activeSessionHandle = activeSessionHandle
+        self.ticketOrEndpoint = ticketOrEndpoint
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.deviceOs = deviceOs
+        self.directAddrs = directAddrs
+        self.relayUrl = relayUrl
+        self.authKind = authKind
+        self.credential = credential
+    }
+
+    /// 从设备卡片构造工具连接目标（同账号受控电脑默认走 `trustedPeer` 免 PIN 直连）。
+    public static func fromDevice(
+        _ device: DeviceItem,
+        activeSessionHandle: Int64? = nil,
+        credential: String = ""
+    ) -> ToolLaunchTarget {
+        ToolLaunchTarget(
+            activeSessionHandle: activeSessionHandle,
+            ticketOrEndpoint: device.endpointId,
+            deviceId: device.deviceId,
+            deviceName: device.name,
+            deviceOs: device.os,
+            directAddrs: device.lanAddresses,
+            relayUrl: device.relayUrl,
+            authKind: device.sameAccountTrusted ? .trustedPeer : .temporaryPin,
+            credential: credential
+        )
+    }
+}
+
+/// 应用顶层展示路由。
+public enum NnDeskAppRoute: Equatable, Sendable {
+    case console
+    case deviceDetail(deviceId: String)
+    case remoteSession
+    case standaloneTool(kind: StandaloneToolKind, target: ToolLaunchTarget)
+}
+
+/// 全局实心吐司提示条语义级别与消息模型。
+public enum ToastStyle: String, Equatable, Sendable {
+    case info
+    case success
+    case warning
+    case error
+}
+
+public struct ToastBannerMessage: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let text: String
+    public let style: ToastStyle
+
+    public init(id: UUID = UUID(), text: String, style: ToastStyle = .info) {
+        self.id = id
+        self.text = text
+        self.style = style
+    }
+}
+
+/// 共享内核运行时启动状态（严禁静默假后端兜底，失败时明确暴露错误与一键重试）。
+public enum RuntimeBootstrapState: Equatable, Sendable {
+    case initializing
+    case ready(localEndpointId: String)
+    case failed(message: String)
+
+    public var isReady: Bool {
+        if case .ready = self { return true }
+        return false
+    }
+}

@@ -1,0 +1,369 @@
+// @author kongweiguang
+
+import Foundation
+
+// MARK: - 供单测与开发期注入的内存级测试桩（生产环境 `AppContainer.makeDefault` 绝不静默使用此桩）
+
+/// 内存态 Vault 主密钥存取测试桩。
+public final class InMemoryMasterKeyStorage: MasterKeyStorageProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var keyData: Data?
+
+    public init(initialKey: Data? = nil) {
+        self.keyData = initialKey
+    }
+
+    public func loadMasterKey() -> Data? {
+        lock.withLock { keyData }
+    }
+
+    public func storeMasterKey(_ key: Data) {
+        lock.withLock { keyData = key }
+    }
+
+    public func deleteMasterKey() {
+        lock.withLock { keyData = nil }
+    }
+}
+
+/// 空操作视频渲染引擎桩（用于 Linux 纯逻辑测试与不挂载真实图层的场景）。
+public final class NoopVideoRendererEngine: VideoRendererEngineProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count: UInt64 = 0
+    public var resumeShouldRequestIdr: Bool = false
+
+    public init() {}
+
+    public var renderedFrameCount: UInt64 {
+        lock.withLock { count }
+    }
+
+    public func enqueueEncodedFrame(_ frame: EncodedVideoFramePacket) {
+        lock.withLock { count += 1 }
+    }
+
+    public func prepareForForegroundResume() -> Bool { resumeShouldRequestIdr }
+    public func suspendForBackground() {}
+    public func reset() {
+        lock.withLock { count = 0 }
+    }
+}
+
+/// 空操作音频引擎桩。
+public final class NoopAudioSessionEngine: AudioSessionEngineProtocol, @unchecked Sendable {
+    public init() {}
+    public func startSessionAudio(sessionMediaHandle: UInt64, playbackMuted: Bool) {}
+    public func setPlaybackMuted(_ muted: Bool) {}
+    public func setMicrophoneCaptureEnabled(_ enabled: Bool) async -> Bool { enabled }
+    public func stopSessionAudio() {}
+}
+
+/// 确定性内存 Mock 会话客户端（记录键鼠、剪贴板、视频挂载与释放修饰键调用）。
+public final class MockRemoteSessionClient: RemoteSessionClientProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    public var currentSnapshot: SessionSnapshot
+    public private(set) var videoSinkAttached: Bool = false
+    public private(set) var releaseModifiersCallCount: Int = 0
+    public private(set) var requestIdrCallCount: Int = 0
+    public private(set) var sentHidEvents: [(Int32, Bool, Int32)] = []
+    public private(set) var sentUnicodeTexts: [String] = []
+    public private(set) var sentMouseButtons: [(RemoteMouseButton, Bool)] = []
+    private let callbacks: RemoteSessionCallbacks
+
+    public init(initialSnapshot: SessionSnapshot, callbacks: RemoteSessionCallbacks) {
+        self.currentSnapshot = initialSnapshot
+        self.callbacks = callbacks
+    }
+
+    public func nativeHandle() -> Int64 { 1001 }
+    public func sessionMediaHandle() -> UInt64 { 1001 }
+    public func snapshot() -> SessionSnapshot {
+        lock.withLock { currentSnapshot }
+    }
+    public func attachVideoSink() {
+        lock.withLock { videoSinkAttached = true }
+    }
+    public func detachVideoSink() {
+        lock.withLock { videoSinkAttached = false }
+    }
+    public func setInteractionMode(_ mode: SessionInteractionMode) {
+        let snap = lock.withLock {
+            currentSnapshot.interactionMode = mode
+            if mode == .viewOnly { releaseModifiersCallCount += 1 }
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(snap)
+    }
+    public func sendMouseMoveUnit(displayId: Int32, xUnit: Float, yUnit: Float) {}
+    public func sendMouseRelative(dx: Int32, dy: Int32) {}
+    public func sendMouseButton(_ button: RemoteMouseButton, pressed: Bool, displayId: Int32, xUnit: Float?, yUnit: Float?) {
+        lock.withLock { sentMouseButtons.append((button, pressed)) }
+    }
+    public func sendMouseWheel(deltaX: Int32, deltaY: Int32, highResolution: Bool) {}
+    public func sendHidKey(hidUsage: Int32, pressed: Bool, modifiersMask: Int32) {
+        lock.withLock { sentHidEvents.append((hidUsage, pressed, modifiersMask)) }
+    }
+    public func sendKeyCombo(hidUsages: [Int32]) {}
+    public func sendText(_ text: String) {
+        lock.withLock { sentUnicodeTexts.append(text) }
+    }
+    public func releaseAllModifiers() {
+        lock.withLock { releaseModifiersCallCount += 1 }
+    }
+    public func switchDisplay(_ displayId: Int32) async throws {
+        let s = lock.withLock {
+            currentSnapshot.activeDisplayId = displayId
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(s)
+    }
+    public func createVirtualDisplay(width: Int32, height: Int32, refreshHz: Int32) async throws {
+        let s = lock.withLock {
+            let nextId = (currentSnapshot.displays.map(\.id).max() ?? 0) + 1
+            currentSnapshot.displays.append(
+                RemoteDisplayItem(id: nextId, name: "虚拟屏 \(nextId)", width: width, height: height, refreshHz: refreshHz, isPrimary: false, isVirtual: true)
+            )
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(s)
+    }
+    public func removeVirtualDisplay(_ displayId: Int32) async throws {
+        let s = lock.withLock {
+            currentSnapshot.displays.removeAll { $0.id == displayId && $0.isVirtual }
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(s)
+    }
+    public func setAdaptiveMobileDisplay(enabled: Bool, widthPx: Int32, heightPx: Int32, refreshHz: Int32) async throws {
+        let s = lock.withLock {
+            currentSnapshot.adaptiveDisplayEnabled = enabled
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(s)
+    }
+    public func setDisplayDpiScale(displayId: Int32, scalePercent: Int32) async throws {}
+    public func setStreamQuality(preset: StreamQualityPreset, targetFps: Int32) async throws {
+        let s = lock.withLock {
+            currentSnapshot.qualityPreset = preset
+            currentSnapshot.targetFps = targetFps
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(s)
+    }
+    public func setForceRelay(_ enabled: Bool) async throws {
+        let s = lock.withLock {
+            currentSnapshot.forceRelay = enabled
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(s)
+    }
+    public func requestIdr() async throws {
+        lock.withLock { requestIdrCallCount += 1 }
+    }
+    public func setLocalAudioMuted(_ muted: Bool) async throws {
+        let s = lock.withLock {
+            currentSnapshot.localAudioMuted = muted
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(s)
+    }
+    public func setMicPassthrough(_ enabled: Bool) async throws {
+        let s = lock.withLock {
+            currentSnapshot.micPassthroughEnabled = enabled
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(s)
+    }
+    public func setHostAudioMuted(_ muted: Bool) async throws {
+        let s = lock.withLock {
+            currentSnapshot.hostAudioMuted = muted
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(s)
+    }
+    public func setPrivacyCurtain(_ enabled: Bool) async throws {
+        let s = lock.withLock {
+            currentSnapshot.privacyCurtainEnabled = enabled
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(s)
+    }
+    public func setAutoLockOnDisconnect(_ enabled: Bool) async throws {
+        let s = lock.withLock {
+            currentSnapshot.autoLockOnDisconnect = enabled
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(s)
+    }
+    public func sendPowerAction(_ action: RemotePowerActionKind) async throws {}
+    public func sendClipboardText(_ text: String) async throws {}
+    public func reconnect() async throws -> SessionSnapshot { snapshot() }
+    public func disconnect(reason: String) async throws {
+        let s = lock.withLock {
+            currentSnapshot.phase = .closed
+            videoSinkAttached = false
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(s)
+    }
+}
+
+/// 确定性内存 Mock 文件传输客户端（完整验证失败保留 `.nndpart`、原 `TransferId` 续传与取消清理契约）。
+public final class MockFileTransferClient: FileTransferClientProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [FileTransferTaskItem] = []
+    private let onUpdated: @Sendable ([FileTransferTaskItem]) -> Void
+    public var simulateInitialDownloadFailure: Bool = false
+    public var simulateUploadInProgress: Bool = false
+
+    public init(onUpdated: @escaping @Sendable ([FileTransferTaskItem]) -> Void) {
+        self.onUpdated = onUpdated
+    }
+
+    public func listRemoteRoots() async throws -> RemoteDirectoryListing {
+        RemoteDirectoryListing(path: "", parent: nil, entries: [
+            RemoteFileEntry(name: "C:", path: "C:/", kind: .drive),
+            RemoteFileEntry(name: "Desktop", path: "C:/Users/kong/Desktop", kind: .directory),
+        ])
+    }
+
+    public func listRemoteDir(path: String) async throws -> RemoteDirectoryListing {
+        RemoteDirectoryListing(path: path, parent: "", entries: [
+            RemoteFileEntry(name: "Logs", path: "\(path)/Logs", kind: .directory, modifiedUnixSecs: 200),
+            RemoteFileEntry(name: "archive.zip", path: "\(path)/archive.zip", kind: .file, sizeBytes: 1_048_576, modifiedUnixSecs: 300),
+            RemoteFileEntry(name: "notes.md", path: "\(path)/notes.md", kind: .file, sizeBytes: 4096, modifiedUnixSecs: 100),
+        ])
+    }
+
+    public func createRemoteDir(parentPath: String, name: String) async throws -> String {
+        "\(parentPath)/\(name)"
+    }
+
+    public func enqueueUpload(localFilePath: String, displayFileName: String?, remoteDirPath: String) async throws -> String {
+        let id = "tx-\(UUID().uuidString.prefix(8))"
+        let name = displayFileName ?? URL(fileURLWithPath: localFilePath).lastPathComponent
+        let item = FileTransferTaskItem(
+            transferId: id,
+            direction: .upload,
+            fileName: name,
+            localPath: localFilePath,
+            remotePath: "\(remoteDirPath)/\(name)",
+            totalBytes: 65536,
+            transferredBytes: simulateUploadInProgress ? 16384 : 65536,
+            progressRatio: simulateUploadInProgress ? 0.25 : 1.0,
+            state: simulateUploadInProgress ? .inProgress : .completed,
+            blake3Verified: !simulateUploadInProgress
+        )
+        let snap = lock.withLock {
+            items.insert(item, at: 0)
+            return items
+        }
+        onUpdated(snap)
+        return id
+    }
+
+    public func enqueueDownload(remoteFilePath: String, localDestPath: String) async throws -> String {
+        let id = "dl-\(UUID().uuidString.prefix(8))"
+        let name = URL(fileURLWithPath: remoteFilePath).lastPathComponent
+        let partURL = URL(fileURLWithPath: localDestPath + ".nndpart")
+        try? Data("partial".utf8).write(to: partURL)
+
+        let item: FileTransferTaskItem
+        if simulateInitialDownloadFailure {
+            item = FileTransferTaskItem(
+                transferId: id,
+                direction: .download,
+                fileName: name,
+                localPath: localDestPath,
+                remotePath: remoteFilePath,
+                totalBytes: 1024,
+                transferredBytes: 512,
+                progressRatio: 0.5,
+                state: .failed,
+                errorMessage: "模拟网络中断（保留 .nndpart 待续传）"
+            )
+        } else {
+            try? FileManager.default.removeItem(at: partURL)
+            try? Data("completed".utf8).write(to: URL(fileURLWithPath: localDestPath))
+            item = FileTransferTaskItem(
+                transferId: id,
+                direction: .download,
+                fileName: name,
+                localPath: localDestPath,
+                remotePath: remoteFilePath,
+                totalBytes: 1024,
+                transferredBytes: 1024,
+                progressRatio: 1.0,
+                state: .completed,
+                blake3Verified: true
+            )
+        }
+        let snap = lock.withLock {
+            items.insert(item, at: 0)
+            return items
+        }
+        onUpdated(snap)
+        return id
+    }
+
+    public func cancelTransfer(transferId: String) {
+        let snap = lock.withLock {
+            if let idx = items.firstIndex(where: { $0.transferId == transferId }) {
+                let old = items[idx]
+                try? FileManager.default.removeItem(atPath: old.localPath + ".nndpart")
+                items[idx] = FileTransferTaskItem(
+                    transferId: old.transferId,
+                    direction: old.direction,
+                    fileName: old.fileName,
+                    localPath: old.localPath,
+                    remotePath: old.remotePath,
+                    totalBytes: old.totalBytes,
+                    transferredBytes: old.transferredBytes,
+                    state: .cancelled
+                )
+            }
+            return items
+        }
+        onUpdated(snap)
+    }
+
+    public func retryTransfer(transferId: String) async throws -> String {
+        let (resumedId, snap) = try lock.withLock { () -> (String, [FileTransferTaskItem]) in
+            guard let idx = items.firstIndex(where: { $0.transferId == transferId }) else {
+                throw NSError(domain: "MockTransfer", code: 404)
+            }
+            let old = items[idx]
+            try? FileManager.default.removeItem(atPath: old.localPath + ".nndpart")
+            try? Data("resumed-complete".utf8).write(to: URL(fileURLWithPath: old.localPath))
+            items[idx] = FileTransferTaskItem(
+                transferId: old.transferId,
+                direction: old.direction,
+                fileName: old.fileName,
+                localPath: old.localPath,
+                remotePath: old.remotePath,
+                totalBytes: old.totalBytes,
+                transferredBytes: old.totalBytes,
+                progressRatio: 1.0,
+                state: .completed,
+                blake3Verified: true
+            )
+            return (old.transferId, items)
+        }
+        onUpdated(snap)
+        return resumedId
+    }
+
+    public func clearCompletedTransfers() {
+        let snap = lock.withLock {
+            items.removeAll { $0.state == .completed || $0.state == .cancelled }
+            return items
+        }
+        onUpdated(snap)
+    }
+
+    public func listTransfers() -> [FileTransferTaskItem] {
+        lock.withLock { items }
+    }
+
+    public func closeClient() async {}
+}
