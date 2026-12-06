@@ -21,7 +21,12 @@ import GameController
 @MainActor
 public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate {
     public var store: RemoteSessionStore?
-    public var isCanvasFirstResponderDesired: Bool = true
+    /// 标记上层是否期望画布作为第一响应者接收外接物理键盘事件（同时用于 `didMoveToWindow` 消除挂载竞态）。
+    public var isFirstResponderDesired: Bool = true
+    public var isCanvasFirstResponderDesired: Bool {
+        get { isFirstResponderDesired }
+        set { isFirstResponderDesired = newValue }
+    }
     public var onDirectTouchRipple: ((CGPoint) -> Void)?
     public var onExternalMouseDetected: (() -> Void)?
     public var onExternalKeyboardDetected: (() -> Void)?
@@ -74,6 +79,17 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
 
     public override var canBecomeFirstResponder: Bool {
         true
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, isFirstResponderDesired, !isFirstResponder else { return }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.window != nil, self.isFirstResponderDesired, !self.isFirstResponder else { return }
+                _ = self.becomeFirstResponder()
+            }
+        }
     }
 
     public func cleanupAndReleaseAll() {
@@ -411,12 +427,15 @@ public struct TouchGestureOverlay: UIViewRepresentable {
 
     public func updateUIView(_ uiView: TouchGestureHostUIView, context: Context) {
         bind(to: uiView)
-        if isCanvasFirstResponderDesired && !uiView.isFirstResponder && uiView.window != nil {
-            let desired = isCanvasFirstResponderDesired
-            Task { @MainActor [weak uiView] in
-                guard desired, let uiView, !uiView.isFirstResponder, uiView.window != nil else { return }
-                _ = uiView.becomeFirstResponder()
+        if isCanvasFirstResponderDesired && !uiView.isFirstResponder {
+            DispatchQueue.main.async { [weak uiView] in
+                MainActor.assumeIsolated {
+                    guard let uiView, uiView.window != nil, uiView.isFirstResponderDesired, !uiView.isFirstResponder else { return }
+                    _ = uiView.becomeFirstResponder()
+                }
             }
+        } else if !isCanvasFirstResponderDesired && uiView.isFirstResponder {
+            _ = uiView.resignFirstResponder()
         }
     }
 
@@ -426,7 +445,7 @@ public struct TouchGestureOverlay: UIViewRepresentable {
 
     private func bind(to view: TouchGestureHostUIView) {
         view.store = store
-        view.isCanvasFirstResponderDesired = isCanvasFirstResponderDesired
+        view.isFirstResponderDesired = isCanvasFirstResponderDesired
         view.onDirectTouchRipple = onDirectTouchRipple
         view.onExternalMouseDetected = onExternalMouseDetected
         view.onExternalKeyboardDetected = onExternalKeyboardDetected

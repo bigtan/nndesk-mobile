@@ -1,5 +1,6 @@
 // @author kongweiguang
 #if canImport(SwiftUI) && canImport(UIKit)
+import Combine
 import Foundation
 import NnDeskIOSCore
 import SwiftUI
@@ -19,7 +20,8 @@ public struct RemoteSessionView: View {
 
     @Bindable public var store: RemoteSessionStore
     public let externalOverlayOpen: Bool
-    public let onToggleLandscape: () -> Void
+    public let onToggleLandscape: (Bool) -> Void
+    public let onMinimizeSession: () -> Void
     public let onOpenFileTransfer: () -> Void
     public let onOpenTerminal: () -> Void
     public let onOpenPortForward: () -> Void
@@ -33,7 +35,8 @@ public struct RemoteSessionView: View {
     public init(
         store: RemoteSessionStore,
         externalOverlayOpen: Bool = false,
-        onToggleLandscape: @escaping () -> Void = {},
+        onToggleLandscape: @escaping (Bool) -> Void = { _ in },
+        onMinimizeSession: @escaping () -> Void = {},
         onOpenFileTransfer: @escaping () -> Void,
         onOpenTerminal: @escaping () -> Void,
         onOpenPortForward: @escaping () -> Void,
@@ -42,6 +45,7 @@ public struct RemoteSessionView: View {
         self.store = store
         self.externalOverlayOpen = externalOverlayOpen
         self.onToggleLandscape = onToggleLandscape
+        self.onMinimizeSession = onMinimizeSession
         self.onOpenFileTransfer = onOpenFileTransfer
         self.onOpenTerminal = onOpenTerminal
         self.onOpenPortForward = onOpenPortForward
@@ -145,6 +149,7 @@ public struct RemoteSessionView: View {
                             store.activeDrawer = .none
                         },
                         onToggleLandscape: onToggleLandscape,
+                        onMinimizeSession: onMinimizeSession,
                         onOpenFileTransfer: onOpenFileTransfer,
                         onOpenTerminal: onOpenTerminal,
                         onOpenPortForward: onOpenPortForward,
@@ -246,18 +251,38 @@ public struct RemoteSessionView: View {
         }
     }
 
+    /// 将屏幕坐标系下的 `keyboardFrameEnd` 转换至前景活跃 `keyWindow` 求底部停靠交集高度，
+    /// 摒弃旧版全局主屏幕单例读取并完美兼容 iPad 分屏多窗口与悬浮小键盘。
     private func updateSystemKeyboardHeight(from notification: Notification) {
         guard let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
             return
         }
-        let screenBounds = UIScreen.main.bounds
-        let overlap = max(0, screenBounds.maxY - endFrame.minY)
-        systemKeyboardHeightPts = overlap
+        guard let activeScene = activeForegroundWindowScene(),
+              let window = activeScene.keyWindow
+                  ?? activeScene.windows.first(where: \.isKeyWindow)
+                  ?? activeScene.windows.first
+        else {
+            systemKeyboardHeightPts = 0
+            return
+        }
+        let frameInWindow = window.convert(endFrame, from: activeScene.coordinateSpace)
+        let intersection = window.bounds.intersection(frameInWindow)
+        if !intersection.isNull, intersection.maxY >= window.bounds.maxY - 4 {
+            systemKeyboardHeightPts = max(0, intersection.height)
+        } else {
+            systemKeyboardHeightPts = 0
+        }
     }
 
     private func refreshDeviceMaxFps() {
-        let maxHz = UIScreen.main.maximumFramesPerSecond
+        let maxHz = activeForegroundWindowScene()?.screen.maximumFramesPerSecond ?? 60
         store.maxScreenFps = Int32(min(max(maxHz, 60), 120))
+    }
+
+    private func activeForegroundWindowScene() -> UIWindowScene? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
     }
 
     // MARK: - 顶部穿透式微胶囊与网络重连/观看模式提示条
@@ -277,17 +302,22 @@ public struct RemoteSessionView: View {
                         Text("观看模式")
                             .font(.system(size: CGFloat(metrics.fontMicro), weight: .semibold))
                             .foregroundStyle(colors.hudForeground)
-                        Button {
-                            store.setInteractionMode(.mousePointer)
-                        } label: {
-                            Text("解锁操控")
-                                .font(.system(size: CGFloat(metrics.fontMicro), weight: .semibold))
-                                .foregroundStyle(colors.accent)
+                        if store.snapshot.grantedFullControl {
+                            Button {
+                                store.setInteractionMode(.mousePointer)
+                            } label: {
+                                Text("解锁操控")
+                                    .font(.system(size: CGFloat(metrics.fontMicro), weight: .semibold))
+                                    .foregroundStyle(colors.accent)
+                                    .padding(.horizontal, 4)
+                                    .frame(minHeight: 36)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .frame(minHeight: 36)
                     .background(Capsule(style: .continuous).fill(colors.hudSurface))
                     .overlay(Capsule(style: .continuous).strokeBorder(colors.hudBorder, lineWidth: 1))
                 }

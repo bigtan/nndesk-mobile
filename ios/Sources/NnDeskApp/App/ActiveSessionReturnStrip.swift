@@ -7,6 +7,7 @@ import SwiftUI
 /// 设计原因与约束：
 /// - 左侧整块区域支持一键秒回远控桌面画面，右侧提供独立 `>= 48pt` 触控热区的「断开」入口，防止误触；
 /// - 全部色彩读取自 `@Environment(\.nnDeskColors)`，深浅主题下均保持清晰对比度。
+@MainActor
 struct ActiveSessionReturnStrip: View {
     @Environment(\.nnDeskColors) private var colors
 

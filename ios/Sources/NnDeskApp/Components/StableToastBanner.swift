@@ -9,6 +9,7 @@ import SwiftUI
 ///   彻底杜绝半透明底导致下方列表文字穿透产生重影；
 /// - 绑定结构化并发 `.task(id:)` 自动计时消退（常规 `2.4s`，错误 `4.0s`），新消息到达自动取消旧计时器；
 /// - 关闭按钮保持 `>= 48pt × 48pt` 最小触控热区。
+@MainActor
 public struct StableToastBanner: View {
     @Environment(\.nnDeskColors) private var colors
     @Environment(\.nnDeskMotion) private var motion

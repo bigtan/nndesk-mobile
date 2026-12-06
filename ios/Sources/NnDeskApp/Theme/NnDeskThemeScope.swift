@@ -104,6 +104,7 @@ public extension EnvironmentValues {
 ///   `SFSafariViewController`、多层 `.sheet`）时可能出现状态栏图标或背景串色隐身；
 /// - 因此在主线程同步更新所有连接 `UIWindowScene.windows` 的 `overrideUserInterfaceStyle`（`.unspecified` /
 ///   `.light` / `.dark`），并从窗口根 `traitCollection` 读取未覆写的系统底色模式以支持 `.system` 实时跟随。
+@MainActor
 public struct NnDeskThemeScope<Content: View>: View {
     @Environment(\.colorScheme) private var environmentColorScheme
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -177,16 +178,17 @@ public struct NnDeskThemeScope<Content: View>: View {
             }
     }
 
-    /// 读取宿主屏幕级未覆写 `userInterfaceStyle`，避免窗口 `overrideUserInterfaceStyle` 反向污染系统判断。
+    /// 读取前景活跃 `UIWindowScene` 自身未受窗口 `overrideUserInterfaceStyle` 污染的 `traitCollection`，
+    /// 摒弃 iOS 17 已废弃的屏幕级特征集合读取方式。
     @MainActor
     private func querySystemDarkStyleFallback(environmentScheme: ColorScheme) -> Bool {
         if let activeScene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
             .first(where: { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive })
         {
-            let screenStyle = activeScene.screen.traitCollection.userInterfaceStyle
-            if screenStyle == .dark { return true }
-            if screenStyle == .light { return false }
+            let sceneStyle = activeScene.traitCollection.userInterfaceStyle
+            if sceneStyle == .dark { return true }
+            if sceneStyle == .light { return false }
         }
         return environmentScheme == .dark
     }

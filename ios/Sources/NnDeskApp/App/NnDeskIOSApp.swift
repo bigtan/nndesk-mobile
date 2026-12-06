@@ -13,6 +13,7 @@ import UIKit
 @main
 @MainActor
 public struct NnDeskIOSApp: App {
+    @UIApplicationDelegateAdaptor(NnDeskAppDelegate.self) private var appDelegate
     @State private var container: AppContainer
 
     public init() {
@@ -25,6 +26,7 @@ public struct NnDeskIOSApp: App {
                 audioEngine: CoreAudioSessionEngine(),
                 fileStreamBridge: SecurityScopedFileStreamer(),
                 networkObserver: IosNetworkPathObserver(),
+                bonjourBrowser: BonjourPeerBrowser(),
                 deviceName: resolvedName
             )
         )
@@ -45,8 +47,6 @@ public struct NnDeskIOSApp: App {
     }
 }
 #else
-@main
-enum NnDeskIOSApp {
-    static func main() {}
-}
+/// 非 UIKit 平台（WSL2 / Linux `swift build` 静态编译门禁）模块锚点，配合 `xtool 1.24.0` 单一 `.library` 产品契约。
+public enum NnDeskAppLinuxAnchor {}
 #endif

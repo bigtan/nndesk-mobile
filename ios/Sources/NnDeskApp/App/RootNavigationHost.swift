@@ -8,6 +8,7 @@ import SwiftUI
 /// - 联动 `OrientationManager` 在进出远控会话时自动按偏好旋转屏幕并控制屏幕常亮；
 /// - 监听 `scenePhase` 驱动前后台硬解暂停/恢复与修饰键安全释放；
 /// - 展示共享内核初始化失败诊断横幅与底部实心 `StableToastBanner`。
+@MainActor
 public struct RootNavigationHost: View {
     @Environment(\.nnDeskColors) private var colors
     @Environment(\.nnDeskMetrics) private var metrics
@@ -15,7 +16,7 @@ public struct RootNavigationHost: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @Bindable private var container: AppContainer
-    @StateObject private var orientationManager = OrientationManager()
+    @State private var orientationManager = OrientationManager()
 
     /// 记录进入独立工具页前的详情设备 ID，使从工具页点击返回后精准回到原设备详情页。
     @State private var previousDetailDeviceId: String?
@@ -98,88 +99,95 @@ public struct RootNavigationHost: View {
             activeDrawer == .portForward ||
             activeDrawer == .terminal
 
-        return ZStack(alignment: .trailing) {
-            RemoteSessionView(
-                store: container.sessionStore,
-                externalOverlayOpen: hasToolOverlay,
-                onToggleLandscape: {
-                    orientationManager.setSessionLandscape(!orientationManager.prefersLandscapeInSession)
-                },
-                onOpenFileTransfer: {
-                    Task {
-                        await container.openSessionDrawerTool(.fileTransfer)
-                    }
-                },
-                onOpenTerminal: {
-                    Task {
-                        await container.openSessionDrawerTool(.terminal)
-                    }
-                },
-                onOpenPortForward: {
-                    Task {
-                        await container.openSessionDrawerTool(.portForward)
-                    }
-                },
-                onExitSession: {
-                    Task {
-                        await container.exitActiveSession()
-                    }
-                }
-            )
+        return GeometryReader { proxy in
+            let safeDrawerWidth = min(CGFloat(metrics.toolDrawerWidth), max(proxy.size.width, 1))
 
-            if activeDrawer == .fileTransfer || activeDrawer == .portForward {
-                colors.scrim
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        container.closeSessionDrawer()
-                    }
-                    .transition(.opacity)
-
-                Group {
-                    if activeDrawer == .fileTransfer {
-                        FileTransferView(
-                            store: container.fileTransferStore,
-                            inSessionDrawer: true,
-                            onBack: {
-                                container.closeSessionDrawer()
-                            }
-                        )
-                    } else {
-                        PortForwardView(
-                            store: container.portForwardStore,
-                            inSessionDrawer: true,
-                            onBack: {
-                                container.closeSessionDrawer()
-                            }
-                        )
-                    }
-                }
-                .frame(width: CGFloat(metrics.toolDrawerWidth))
-                .frame(maxHeight: .infinity)
-                .background(colors.popupSurface.ignoresSafeArea())
-                .overlay(alignment: .leading) {
-                    Rectangle()
-                        .fill(colors.popupBorder)
-                        .frame(width: 1)
-                        .ignoresSafeArea()
-                }
-                .transition(.move(edge: .trailing).combined(with: .opacity))
-            }
-
-            if activeDrawer == .terminal {
-                RemoteTerminalView(
-                    store: container.terminalStore,
-                    inSessionOverlay: true,
-                    onBack: {
-                        container.closeSessionDrawer()
+            ZStack(alignment: .trailing) {
+                RemoteSessionView(
+                    store: container.sessionStore,
+                    externalOverlayOpen: hasToolOverlay,
+                    onToggleLandscape: { isCurrentlyLandscape in
+                        orientationManager.setSessionLandscape(!isCurrentlyLandscape)
+                    },
+                    onMinimizeSession: {
+                        container.minimizeSessionToConsole()
+                    },
+                    onOpenFileTransfer: {
+                        Task {
+                            await container.openSessionDrawerTool(.fileTransfer)
+                        }
+                    },
+                    onOpenTerminal: {
+                        Task {
+                            await container.openSessionDrawerTool(.terminal)
+                        }
+                    },
+                    onOpenPortForward: {
+                        Task {
+                            await container.openSessionDrawerTool(.portForward)
+                        }
+                    },
+                    onExitSession: {
+                        Task {
+                            await container.exitActiveSession()
+                        }
                     }
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.opacity)
+
+                if activeDrawer == .fileTransfer || activeDrawer == .portForward {
+                    colors.scrim
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            container.closeSessionDrawer()
+                        }
+                        .transition(.opacity)
+
+                    Group {
+                        if activeDrawer == .fileTransfer {
+                            FileTransferView(
+                                store: container.fileTransferStore,
+                                inSessionDrawer: true,
+                                onBack: {
+                                    container.closeSessionDrawer()
+                                }
+                            )
+                        } else {
+                            PortForwardView(
+                                store: container.portForwardStore,
+                                inSessionDrawer: true,
+                                onBack: {
+                                    container.closeSessionDrawer()
+                                }
+                            )
+                        }
+                    }
+                    .frame(width: safeDrawerWidth)
+                    .frame(maxHeight: .infinity)
+                    .background(colors.popupSurface.ignoresSafeArea())
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(colors.popupBorder)
+                            .frame(width: 1)
+                            .ignoresSafeArea()
+                    }
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+
+                if activeDrawer == .terminal {
+                    RemoteTerminalView(
+                        store: container.terminalStore,
+                        inSessionOverlay: true,
+                        onBack: {
+                            container.closeSessionDrawer()
+                        }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                }
             }
+            .animation(motion.transitionAnimation, value: activeDrawer)
         }
-        .animation(motion.transitionAnimation, value: activeDrawer)
     }
 
     // MARK: - 独立全屏专业工具宿主

@@ -1,0 +1,258 @@
+// @author kongweiguang
+#if canImport(SwiftUI) && canImport(UIKit)
+import NnDeskIOSCore
+import NnDeskIOSPlatform
+import SwiftUI
+
+/// 非同账号且尚无活跃会话时，详情页挂起等待用户输入验证码/密码后再执行的受保护动作。
+public enum PendingAuthenticatedDeviceAction: Identifiable, Equatable, Sendable {
+    case enterDesktop(viewOnly: Bool)
+    case launchApp(RemoteAppItem)
+    case openTool(StandaloneToolKind)
+    case powerAction(RemotePowerActionKind)
+    case refreshApps
+
+    public var id: String {
+        switch self {
+        case .enterDesktop(let viewOnly):
+            "desktop:\(viewOnly)"
+        case .launchApp(let app):
+            "app:\(app.stableKey)"
+        case .openTool(let kind):
+            "tool:\(kind.rawValue)"
+        case .powerAction(let kind):
+            "power:\(kind.rawValue)"
+        case .refreshApps:
+            "refresh_apps"
+        }
+    }
+
+    /// 面向凭据弹窗标题与确认按钮的动作文案。
+    public var actionTitle: String {
+        switch self {
+        case .enterDesktop(let viewOnly):
+            viewOnly ? "进入观看模式" : "进入远程桌面"
+        case .launchApp(let app):
+            "启动「\(app.name)」"
+        case .openTool(let kind):
+            switch kind {
+            case .fileTransfer: "打开文件传输"
+            case .terminal: "打开远程终端"
+            case .portForward: "打开端口映射"
+            }
+        case .powerAction(let kind):
+            switch kind {
+            case .lockScreen: "锁定远端桌面"
+            case .signOut: "注销远端桌面会话"
+            case .restart: "重启远端电脑"
+            case .shutdown: "关闭远端电脑"
+            case .sendCtrlAltDel: "发送安全组合键"
+            }
+        case .refreshApps:
+            "同步应用列表"
+        }
+    }
+}
+
+/// 非同账号受控电脑轻量凭据输入面板：
+/// 支持输入 6 位临时验证码（兼容 `847 291` 空格格式）或无人值守密码、一键粘贴剪贴板与明暗文切换。
+@MainActor
+public struct DeviceCredentialPromptSheet: View {
+    @Environment(\.nnDeskColors) private var colors
+
+    public let deviceName: String
+    public let pendingAction: PendingAuthenticatedDeviceAction
+    @Binding public var credentialDraft: String
+    public let onCancel: () -> Void
+    public let onConfirm: (String) -> Void
+
+    @State private var showPlainText: Bool = true
+    @FocusState private var fieldFocused: Bool
+
+    public init(
+        deviceName: String,
+        pendingAction: PendingAuthenticatedDeviceAction,
+        credentialDraft: Binding<String>,
+        onCancel: @escaping () -> Void,
+        onConfirm: @escaping (String) -> Void
+    ) {
+        self.deviceName = deviceName
+        self.pendingAction = pendingAction
+        self._credentialDraft = credentialDraft
+        self.onCancel = onCancel
+        self.onConfirm = onConfirm
+    }
+
+    private var trimmedCredential: String {
+        credentialDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var body: some View {
+        let fieldShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("「\(deviceName)」不属于当前同账号免密设备，请输入被控端显示的 6 位临时验证码或无人值守安全密码以继续。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(colors.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 6) {
+                    Group {
+                        if showPlainText {
+                            TextField("6 位临时验证码 或 无人值守密码", text: $credentialDraft)
+                        } else {
+                            SecureField("6 位临时验证码 或 无人值守密码", text: $credentialDraft)
+                        }
+                    }
+                    .focused($fieldFocused)
+                    .font(.system(size: 15, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .foregroundStyle(colors.foreground)
+                    .submitLabel(.go)
+                    .onSubmit {
+                        submitIfValid()
+                    }
+
+                    Button {
+                        if let raw = IosPasteboardBridge.readPlainTextOnUserAction() {
+                            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !cleaned.isEmpty {
+                                credentialDraft = cleaned
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(colors.accent)
+                            .frame(width: 40, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("粘贴剪贴板验证码")
+
+                    Button {
+                        showPlainText.toggle()
+                    } label: {
+                        Image(systemName: showPlainText ? "eye.slash" : "eye")
+                            .font(.system(size: 15))
+                            .foregroundStyle(colors.muted)
+                            .frame(width: 40, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showPlainText ? "隐藏连接凭据" : "显示连接凭据")
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 4)
+                .frame(minHeight: 48)
+                .background(fieldShape.fill(colors.surfaceSubtle))
+                .overlay(fieldShape.strokeBorder(fieldFocused ? colors.accent : colors.borderStrong, lineWidth: 1))
+
+                PrimaryActionButton(
+                    title: pendingAction.actionTitle,
+                    isDisabled: trimmedCredential.isEmpty
+                ) {
+                    submitIfValid()
+                }
+
+                Spacer()
+            }
+            .padding(18)
+            .background(colors.surface.ignoresSafeArea())
+            .navigationTitle("验证连接凭据")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", action: onCancel)
+                }
+            }
+            .onAppear {
+                fieldFocused = true
+            }
+        }
+    }
+
+    private func submitIfValid() {
+        let value = trimmedCredential
+        guard !value.isEmpty else { return }
+        fieldFocused = false
+        onConfirm(value)
+    }
+}
+
+/// 设备详情页上半部一体化预览大卡片与 4/5 格自适应快捷动作条（提取为独立子组件确保单文件 `<= 500` 行）。
+@MainActor
+struct DeviceDetailHeroActionCard: View {
+    @Environment(\.nnDeskColors) private var colors
+
+    let isOnline: Bool
+    let canWol: Bool
+    let activeSessionOpen: Bool
+    let heroHeight: CGFloat
+    let showFiveStrip: Bool
+    let onEnterDesktop: () -> Void
+    let onReturnActiveSession: () -> Void
+    let onWakeDevice: () -> Void
+    let onConfigureWol: () -> Void
+    let onOpenFileTransfer: () -> Void
+    let onOpenViewOnly: () -> Void
+    let onOpenTerminal: () -> Void
+    let onOpenPortForward: () -> Void
+    let onOpenMore: () -> Void
+
+    var body: some View {
+        let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+        VStack(spacing: 0) {
+            HeroBloomCanvas(
+                isOnline: isOnline,
+                activeSessionOpen: activeSessionOpen,
+                canWakeOnLan: canWol,
+                previewHeight: heroHeight,
+                topCornerRadius: 12,
+                onEnterDesktop: onEnterDesktop,
+                onReturnActiveSession: onReturnActiveSession,
+                onWakeDevice: onWakeDevice,
+                onConfigureWol: onConfigureWol
+            )
+
+            Rectangle()
+                .fill(colors.border)
+                .frame(height: 1)
+
+            HStack(spacing: 0) {
+                ActionStripCell(systemImage: "folder", label: "文件传输", dimmed: !isOnline, action: onOpenFileTransfer)
+                verticalDivider
+                ActionStripCell(systemImage: "play.tv", label: "观看模式", dimmed: !isOnline, action: onOpenViewOnly)
+                verticalDivider
+                ActionStripCell(systemImage: "terminal", label: "终端", dimmed: !isOnline, action: onOpenTerminal)
+
+                if showFiveStrip {
+                    verticalDivider
+                    ActionStripCell(
+                        systemImage: "arrow.left.arrow.right",
+                        label: "端口映射",
+                        dimmed: !isOnline,
+                        action: onOpenPortForward
+                    )
+                }
+
+                verticalDivider
+                ActionStripCell(systemImage: "square.grid.2x2", label: "更多", dimmed: false, action: onOpenMore)
+            }
+            .frame(height: 60)
+            .background(colors.surface)
+        }
+        .clipShape(cardShape)
+        .overlay(cardShape.strokeBorder(colors.border, lineWidth: 1))
+    }
+
+    private var verticalDivider: some View {
+        Rectangle()
+            .fill(colors.border)
+            .frame(width: 1, height: 26)
+    }
+}
+#endif

@@ -5,9 +5,10 @@ import NnDeskIOSPlatform
 import SwiftUI
 
 /// Tab 2「远程协助」页：
-/// - 单框智能口令识别拆填（含 `3+3` 分组 PIN 核对展示、用户主动粘贴触发防系统弹窗骚扰）；
+/// - 单框智能口令识别拆填（支持带空格 `3+3` 分组 PIN 输入、用户主动粘贴触发防系统弹窗骚扰）；
 /// - 最近连接流式胶囊（一键回填、星标收藏、移除单条、二次确认清空）；
 /// - 局域网附近电脑实时列表。
+@MainActor
 public struct RemoteAssistTabView: View {
     @Environment(\.nnDeskColors) private var colors
 
@@ -25,18 +26,6 @@ public struct RemoteAssistTabView: View {
 
     private var store: ConsoleStore {
         container.consoleStore
-    }
-
-    /// 若当前输入的是 6 位纯数字临时验证码，生成 `847 291` 形式的 `3+3` 分组核对文本。
-    private var groupedSixDigitPinPreview: String? {
-        let digitsOnly = store.assistCredentialDraft.filter(\.isNumber)
-        let trimmed = store.assistCredentialDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard digitsOnly.count == 6, trimmed.allSatisfy({ $0.isNumber || $0.isWhitespace }) else {
-            return nil
-        }
-        let prefix3 = digitsOnly.prefix(3)
-        let suffix3 = digitsOnly.suffix(3)
-        return "\(prefix3) \(suffix3)"
     }
 
     public var body: some View {
@@ -178,18 +167,6 @@ public struct RemoteAssistTabView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .foregroundStyle(colors.foreground)
-
-                    if let grouped = groupedSixDigitPinPreview, showCredentialPlain {
-                        Text(grouped)
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(colors.accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(colors.accentSoft)
-                            )
-                    }
 
                     Button {
                         showCredentialPlain.toggle()

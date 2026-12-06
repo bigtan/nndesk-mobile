@@ -4,6 +4,7 @@ import NnDeskIOSCore
 import SwiftUI
 
 /// Tab 1「设备」列表页：展示收藏置顶/在线优先受控电脑卡片、同账号免密标签、空状态引导与局域网已发现设备。
+@MainActor
 public struct DevicesTabView: View {
     @Environment(\.nnDeskColors) private var colors
     @Environment(\.nnDeskMotion) private var motion

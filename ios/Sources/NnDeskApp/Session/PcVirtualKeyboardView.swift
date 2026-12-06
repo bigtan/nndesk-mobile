@@ -34,11 +34,11 @@ public struct PcVirtualKeyboardView: View {
         let isLandscape = containerSize.width >= containerSize.height
         if isLandscape {
             let raw = containerSize.height * CGFloat(ratio)
-            let maxCap: CGFloat = containerSize.height >= 700 ? 236 : 188
-            return min(max(raw, 138), maxCap)
+            let maxCap: CGFloat = containerSize.height >= 700 ? 244 : 196
+            return min(max(raw, 146), maxCap)
         } else {
             let raw = containerSize.height * 0.32
-            return min(max(raw, 206), 258)
+            return min(max(raw, 214), 266)
         }
     }
 
@@ -90,7 +90,7 @@ public struct PcVirtualKeyboardView: View {
         let tabShape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusSm), style: .continuous)
 
         return HStack(spacing: 8) {
-            // 左侧：主键盘 | Fn · 符号 双页切换胶囊
+            // 左侧：主键盘 | Fn · 符号 双页切换胶囊（热区 >= 36pt）
             HStack(spacing: 2) {
                 ForEach(PcKeyboardPage.allCases, id: \.rawValue) { page in
                     let selected = store.pcKeyboardPage == page
@@ -101,23 +101,26 @@ public struct PcVirtualKeyboardView: View {
                         Text(page.displayTitle)
                             .font(.system(size: CGFloat(metrics.fontMicro), weight: selected ? .semibold : .medium))
                             .foregroundStyle(selected ? colors.primaryForeground : colors.hudForeground.opacity(0.78))
-                            .padding(.horizontal, 10)
-                            .frame(height: 24)
+                            .padding(.horizontal, 11)
+                            .frame(height: 28)
                             .background(
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                                     .fill(selected ? colors.accent : NnDeskPalette.clear)
                             )
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(2)
+            .padding(.horizontal, 2)
+            .frame(height: 32)
             .background(tabShape.fill(colors.hudForeground.opacity(0.08)))
             .overlay(tabShape.strokeBorder(colors.hudBorder, lineWidth: CGFloat(metrics.hairline)))
 
             Spacer(minLength: 4)
 
-            // 右侧：🌐 中 / 系统输入法 + 收起 ⌨
+            // 右侧：🌐 中 / 系统输入法 + 收起 ⌨（点击热区严格 >= 36pt）
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 store.setKeyboardMode(.systemIme)
@@ -130,10 +133,12 @@ public struct PcVirtualKeyboardView: View {
                         .lineLimit(1)
                 }
                 .foregroundStyle(colors.hudForeground)
-                .padding(.horizontal, 9)
-                .frame(height: 28)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
                 .background(tabShape.fill(colors.accentSoft))
                 .overlay(tabShape.strokeBorder(colors.accent.opacity(0.68), lineWidth: CGFloat(metrics.hairline)))
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("切换中文或系统输入法")
@@ -150,15 +155,17 @@ public struct PcVirtualKeyboardView: View {
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundStyle(colors.hudForeground)
-                .padding(.horizontal, 9)
-                .frame(height: 28)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
                 .background(tabShape.fill(colors.hudForeground.opacity(0.12)))
                 .overlay(tabShape.strokeBorder(colors.hudBorder, lineWidth: CGFloat(metrics.hairline)))
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("收起虚拟键盘")
         }
-        .frame(height: 28)
+        .frame(height: 36)
     }
 
     private func proportionalKeyRow(

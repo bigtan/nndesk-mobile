@@ -21,7 +21,8 @@ public struct ControlCenterSheetView: View {
     public let containerSize: CGSize
     public let safeAreaInsets: EdgeInsets
     public let onDismiss: () -> Void
-    public let onToggleLandscape: () -> Void
+    public let onToggleLandscape: (Bool) -> Void
+    public let onMinimizeSession: () -> Void
     public let onOpenFileTransfer: () -> Void
     public let onOpenTerminal: () -> Void
     public let onOpenPortForward: () -> Void
@@ -32,7 +33,8 @@ public struct ControlCenterSheetView: View {
         containerSize: CGSize,
         safeAreaInsets: EdgeInsets,
         onDismiss: @escaping () -> Void,
-        onToggleLandscape: @escaping () -> Void,
+        onToggleLandscape: @escaping (Bool) -> Void,
+        onMinimizeSession: @escaping () -> Void = {},
         onOpenFileTransfer: @escaping () -> Void,
         onOpenTerminal: @escaping () -> Void,
         onOpenPortForward: @escaping () -> Void,
@@ -43,6 +45,7 @@ public struct ControlCenterSheetView: View {
         self.safeAreaInsets = safeAreaInsets
         self.onDismiss = onDismiss
         self.onToggleLandscape = onToggleLandscape
+        self.onMinimizeSession = onMinimizeSession
         self.onOpenFileTransfer = onOpenFileTransfer
         self.onOpenTerminal = onOpenTerminal
         self.onOpenPortForward = onOpenPortForward
@@ -137,10 +140,10 @@ public struct ControlCenterSheetView: View {
     // MARK: - 零截断连接头栏
 
     private var pinnedHeader: some View {
-        let exitShape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusCtrl), style: .continuous)
+        let btnShape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusCtrl), style: .continuous)
         let hostTitle = store.snapshot.remoteHostName.isEmpty ? "远端电脑" : store.snapshot.remoteHostName
 
-        return HStack(alignment: .center, spacing: 10) {
+        return HStack(alignment: .center, spacing: 6) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(hostTitle)
                     .font(.system(size: CGFloat(metrics.fontHeading), weight: .semibold))
@@ -165,6 +168,26 @@ public struct ControlCenterSheetView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                store.releaseAllModifiersAndLocks()
+                onDismiss()
+                onMinimizeSession()
+            } label: {
+                Text("最小化")
+                    .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
+                    .foregroundStyle(colors.foreground)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: CGFloat(metrics.minTouchTarget))
+                    .background(btnShape.fill(colors.surfaceSubtle))
+                    .overlay(btnShape.strokeBorder(colors.borderStrong, lineWidth: CGFloat(metrics.hairline)))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("最小化远控返回主控台")
+
+            Button {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 store.releaseAllModifiersAndLocks()
                 onDismiss()
@@ -175,32 +198,40 @@ public struct ControlCenterSheetView: View {
                     .foregroundStyle(colors.danger)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 13)
+                    .padding(.horizontal, 11)
                     .frame(minHeight: CGFloat(metrics.minTouchTarget))
-                    .background(exitShape.fill(colors.dangerSoft))
-                    .overlay(exitShape.strokeBorder(colors.danger.opacity(0.45), lineWidth: CGFloat(metrics.hairline)))
+                    .background(btnShape.fill(colors.dangerSoft))
+                    .overlay(btnShape.strokeBorder(colors.danger.opacity(0.45), lineWidth: CGFloat(metrics.hairline)))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("退出远控")
         }
     }
 
-    // MARK: - 三态操控模式分段器
+    // MARK: - 三态操控模式分段器（当被控端仅授予只读观看权限时锁定禁用控制态）
 
     private var modeSegmentedSelector: some View {
         let outerShape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusCtrl), style: .continuous)
         let innerShape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusSm), style: .continuous)
+        let fullControlAllowed = store.snapshot.grantedFullControl
 
         return HStack(spacing: 3) {
             ForEach(SessionInteractionMode.allCases, id: \.rawValue) { mode in
                 let selected = store.snapshot.interactionMode == mode
+                let modeEnabled = mode == .viewOnly || fullControlAllowed
+                let fgColor: Color = {
+                    if selected { return colors.primaryForeground }
+                    return modeEnabled ? colors.foreground : colors.subtle
+                }()
+
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     store.setInteractionMode(mode)
                 } label: {
                     Text(mode.displayTitle)
                         .font(.system(size: CGFloat(metrics.fontSm), weight: selected ? .semibold : .medium))
-                        .foregroundStyle(selected ? colors.primaryForeground : colors.foreground)
+                        .foregroundStyle(fgColor)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity, minHeight: CGFloat(metrics.minTouchTarget))
@@ -208,6 +239,7 @@ public struct ControlCenterSheetView: View {
                         .contentShape(innerShape)
                 }
                 .buttonStyle(.plain)
+                .disabled(!modeEnabled)
             }
         }
         .padding(3)
@@ -220,10 +252,11 @@ public struct ControlCenterSheetView: View {
     private var quickToolsMatrix: some View {
         let isZoomed = store.viewport.scale > 1.01 || abs(store.viewport.panX) > 1 || abs(store.viewport.panY) > 1
         let supportsTerm = store.snapshot.capabilities.supportsRemoteTerminal
+        let canControl = store.snapshot.grantedFullControl
 
         return VStack(spacing: 8) {
             HStack(spacing: 8) {
-                quickToolTile(icon: "keyboard", label: "虚拟键盘") {
+                quickToolTile(icon: "keyboard", label: "虚拟键盘", enabled: canControl) {
                     onDismiss()
                     if store.snapshot.interactionMode == .viewOnly {
                         store.setInteractionMode(.mousePointer)
@@ -239,6 +272,8 @@ public struct ControlCenterSheetView: View {
                     onDismiss()
                     if let text = IosPasteboardBridge.readPlainTextOnUserAction(), !text.isEmpty {
                         Task { await store.sendClipboardText(text) }
+                    } else {
+                        store.notifyClipboardEmpty()
                     }
                 }
 
@@ -282,8 +317,9 @@ public struct ControlCenterSheetView: View {
                 icon: "rotate.right",
                 label: isLandscape ? "切换为竖屏视图" : "切换为横屏视图"
             ) {
+                let currentLandscape = isLandscape
                 onDismiss()
-                onToggleLandscape()
+                onToggleLandscape(currentLandscape)
             }
         }
     }

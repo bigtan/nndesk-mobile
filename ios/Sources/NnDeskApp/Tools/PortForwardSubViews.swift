@@ -38,13 +38,26 @@ struct PortForwardTunnelCardView: View {
     let onToggleEnabled: () -> Void
     let onRemove: () -> Void
 
+    /// 强制校验仅允许 `http` / `https` Scheme 进入 `SFSafariViewController`，防止非 Web 协议引发 ObjC 异常闪退。
+    static func validatedHttpURL(_ candidate: URL?) -> URL? {
+        guard let url = candidate,
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host,
+              !host.isEmpty
+        else {
+            return nil
+        }
+        return url
+    }
+
     private var previewURL: URL? {
-        if let hint = tunnel.localUrlHint, let url = URL(string: hint) {
+        if let hint = tunnel.localUrlHint, let url = Self.validatedHttpURL(URL(string: hint)) {
             return url
         }
         let webCommonPorts: Set<Int> = [80, 443, 3000, 3001, 4173, 5000, 5173, 8000, 8080, 8081, 8888, 9000]
         if webCommonPorts.contains(tunnel.remotePort) || tunnel.name.localizedCaseInsensitiveContains("web") {
-            return URL(string: "http://127.0.0.1:\(tunnel.localPort)")
+            return Self.validatedHttpURL(URL(string: "http://127.0.0.1:\(tunnel.localPort)"))
         }
         return nil
     }
@@ -186,10 +199,10 @@ struct PortForwardTunnelCardView: View {
             }
             .foregroundStyle(fg)
             .padding(.horizontal, 12)
-            .frame(minHeight: 36)
+            .frame(minHeight: 38)
             .background(Capsule(style: .continuous).fill(bg))
             .overlay(Capsule(style: .continuous).strokeBorder(border, lineWidth: CGFloat(metrics.hairline)))
-            .contentShape(Capsule(style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

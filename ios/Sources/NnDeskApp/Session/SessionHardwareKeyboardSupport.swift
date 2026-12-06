@@ -42,6 +42,100 @@ public final class SessionTextRange: UITextRange {
     }
 }
 
+// MARK: - SessionKeyInputControl 系统输入法模式下外接物理键盘按需分流扩展
+
+extension SessionKeyInputControl {
+    /// `systemIme` 模式下处理外接物理键盘按下：
+    /// - 拼音组词进行中时全量交由 `super.pressesBegan` 驱动候选词翻页与数字选词；
+    /// - 空组词缓冲时，仅拦截控制/导航/功能键及带 `Ctrl/Alt/Cmd` 修饰的快捷键直发 HID，
+    ///   普通无修饰可打印键放行给 `super.pressesBegan` 触发系统中文拼音 `setMarkedText`，杜绝首字母被吞。
+    public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if let markedBuffer, !markedBuffer.isEmpty {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+
+        var unhandled: Set<UIPress> = []
+        for press in presses {
+            guard let key = press.key else {
+                unhandled.insert(press)
+                continue
+            }
+            let rawHid = Int32(key.keyCode.rawValue)
+            guard (0x04...0xE7).contains(rawHid), Self.shouldInterceptHardwareKeyInSystemIme(key: key, rawHid: rawHid) else {
+                unhandled.insert(press)
+                continue
+            }
+            pressedHardwareUsages.insert(rawHid)
+            if !key.characters.isEmpty {
+                lastHardwareEchoText = key.characters
+                lastHardwareEchoTimestamp = ProcessInfo.processInfo.systemUptime
+            }
+            let modMask = Self.modifierBitmask(from: key.modifierFlags)
+            onHardwareHidKey?(rawHid, true, modMask)
+        }
+        if !unhandled.isEmpty {
+            super.pressesBegan(unhandled, with: event)
+        }
+    }
+
+    public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var unhandled: Set<UIPress> = []
+        for press in presses {
+            guard let key = press.key else {
+                unhandled.insert(press)
+                continue
+            }
+            let rawHid = Int32(key.keyCode.rawValue)
+            if pressedHardwareUsages.remove(rawHid) != nil {
+                let modMask = Self.modifierBitmask(from: key.modifierFlags)
+                onHardwareHidKey?(rawHid, false, modMask)
+            } else {
+                unhandled.insert(press)
+            }
+        }
+        if !unhandled.isEmpty {
+            super.pressesEnded(unhandled, with: event)
+        }
+    }
+
+    public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        releaseTrackedHardwareKeys()
+        super.pressesCancelled(presses, with: event)
+    }
+
+    /// 判定在 `systemIme` 模式下该物理按键是否应绕过系统输入法直接作为 USB HID 发送。
+    public static func shouldInterceptHardwareKeyInSystemIme(key: UIKey, rawHid: Int32) -> Bool {
+        let flags = key.modifierFlags
+        if flags.contains(.control) || flags.contains(.alternate) || flags.contains(.command) {
+            return true
+        }
+        if (0x3A...0x45).contains(rawHid) || (0x68...0x73).contains(rawHid) {
+            return true
+        }
+        switch key.keyCode {
+        case .keyboardEscape,
+             .keyboardTab,
+             .keyboardReturnOrEnter,
+             .keypadEnter,
+             .keyboardDeleteOrBackspace,
+             .keyboardDeleteForward,
+             .keyboardInsert,
+             .keyboardUpArrow,
+             .keyboardDownArrow,
+             .keyboardLeftArrow,
+             .keyboardRightArrow,
+             .keyboardHome,
+             .keyboardEnd,
+             .keyboardPageUp,
+             .keyboardPageDown:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 // MARK: - TouchGestureHostUIView 外接物理键盘（GCKeyboard + UIPresses）直通扩展
 
 extension TouchGestureHostUIView {
@@ -140,12 +234,16 @@ extension TouchGestureHostUIView {
             if keyboard.button(forKeyCode: .leftGUI)?.isPressed == true
                 || keyboard.button(forKeyCode: .rightGUI)?.isPressed == true { modMask |= 1 << 3 }
 
+            let resolvedModMask = modMask
             Task { @MainActor [weak self] in
-                guard let self, self.isCanvasFirstResponderDesired else { return }
+                guard let self else { return }
+                if pressed && !self.isCanvasFirstResponderDesired {
+                    return
+                }
                 if pressed {
                     self.onExternalKeyboardDetected?()
                 }
-                self.store?.sendHardwareHidKey(hidUsage: rawHid, pressed: pressed, modifiersMask: modMask)
+                self.store?.sendHardwareHidKey(hidUsage: rawHid, pressed: pressed, modifiersMask: resolvedModMask)
             }
         }
     }

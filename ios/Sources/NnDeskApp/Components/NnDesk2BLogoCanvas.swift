@@ -8,6 +8,7 @@ import SwiftUI
 /// - 严格按桌面端 `resources/icons/nndesk-logo.svg` 的 `128×128` 原始贝塞尔控制点逐项复刻：
 ///   陶瓷白超椭圆底 + 8% 透明度细内描边 + 天青承托横条 + 苹果蓝立体几何 `2` + 右上灵动圆点；
 /// - 严守零裸色值红线，全部渐变端点、描边与投影色均从 `@Environment(\.nnDeskColors)` 读取。
+@MainActor
 public struct NnDesk2BLogoCanvas: View {
     @Environment(\.nnDeskColors) private var colors
 

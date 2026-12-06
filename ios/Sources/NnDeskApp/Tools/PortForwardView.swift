@@ -72,7 +72,11 @@ public struct PortForwardView: View {
                                         localToastText = "已复制 \(copied)"
                                     },
                                     onOpenBrowserPreview: { url in
-                                        safariPreviewItem = PreviewURLItem(url: url)
+                                        if let safeURL = PortForwardTunnelCardView.validatedHttpURL(url) {
+                                            safariPreviewItem = PreviewURLItem(url: safeURL)
+                                        } else {
+                                            localToastText = "仅支持预览 HTTP / HTTPS 协议服务"
+                                        }
                                     },
                                     onToggleEnabled: {
                                         Task {
@@ -164,7 +168,7 @@ public struct PortForwardView: View {
                             .font(.system(size: CGFloat(metrics.fontXs), weight: selected ? .semibold : .medium))
                             .foregroundStyle(selected ? colors.primaryForeground : colors.foreground)
                             .padding(.horizontal, 12)
-                            .frame(minHeight: 36)
+                            .frame(minHeight: 38)
                             .background(
                                 Capsule(style: .continuous)
                                     .fill(selected ? colors.accent : colors.surfaceSubtle)
@@ -173,6 +177,7 @@ public struct PortForwardView: View {
                                 Capsule(style: .continuous)
                                     .strokeBorder(selected ? colors.accent : colors.borderStrong, lineWidth: CGFloat(metrics.hairline))
                             )
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -298,9 +303,11 @@ public struct PortForwardView: View {
                 Text("改用 \(suggestedPort)")
                     .font(.system(size: CGFloat(metrics.monoXs), weight: .semibold, design: .monospaced))
                     .foregroundStyle(colors.primaryForeground)
-                    .padding(.horizontal, 10)
-                    .frame(height: 32)
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
                     .background(Capsule(style: .continuous).fill(colors.accent))
+                    .frame(minHeight: 38)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }

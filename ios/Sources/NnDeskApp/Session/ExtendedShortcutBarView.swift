@@ -182,10 +182,12 @@ public struct ExtendedShortcutBarView: View {
                         .lineLimit(1)
                 }
                 .foregroundStyle(colors.hudForeground)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 9)
                 .frame(height: CGFloat(metrics.shortcutKeyVisualHeight))
                 .background(btnShape.fill(colors.accentSoft))
                 .overlay(btnShape.strokeBorder(colors.accent.opacity(0.65), lineWidth: CGFloat(metrics.hairline)))
+                .frame(minHeight: 38)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("切回内置 PC 全键盘")
@@ -202,6 +204,8 @@ public struct ExtendedShortcutBarView: View {
                     .frame(minWidth: 42, minHeight: CGFloat(metrics.shortcutKeyVisualHeight))
                     .background(btnShape.fill(colors.hudForeground.opacity(0.14)))
                     .overlay(btnShape.strokeBorder(colors.hudBorder, lineWidth: CGFloat(metrics.hairline)))
+                    .frame(minHeight: 38)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("收起系统输入法与扩展栏")
@@ -252,6 +256,8 @@ public struct ExtendedShortcutBarView: View {
             }
             .background(shape.fill(bg))
             .overlay(shape.strokeBorder(border, lineWidth: CGFloat(metrics.hairline)))
+            .frame(minHeight: 38)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -272,6 +278,8 @@ public struct ExtendedShortcutBarView: View {
                 )
                 .background(shape.fill(colors.hudForeground.opacity(0.12)))
                 .overlay(shape.strokeBorder(colors.hudBorder, lineWidth: CGFloat(metrics.hairline)))
+                .frame(minHeight: 38)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

@@ -118,12 +118,14 @@ public struct TerminalGeekKeyboardView: View {
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 10)
-                .frame(height: 28)
+                .frame(height: 32)
                 .background(Capsule(style: .continuous).fill(colors.surface))
                 .overlay(
                     Capsule(style: .continuous)
                         .strokeBorder(colors.borderStrong, lineWidth: CGFloat(metrics.hairline))
                 )
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("切换中文或系统输入法")
@@ -139,18 +141,20 @@ public struct TerminalGeekKeyboardView: View {
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundStyle(colors.muted)
-                .padding(.horizontal, 9)
-                .frame(height: 28)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
                 .background(Capsule(style: .continuous).fill(colors.surfaceSubtle))
                 .overlay(
                     Capsule(style: .continuous)
                         .strokeBorder(colors.border, lineWidth: CGFloat(metrics.hairline))
                 )
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("收起极客全键盘")
         }
-        .frame(height: 30)
+        .frame(height: 38)
     }
 
     private var activeModifierBadgeTitles: [String] {

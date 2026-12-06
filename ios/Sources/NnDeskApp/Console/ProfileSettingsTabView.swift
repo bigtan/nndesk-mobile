@@ -8,6 +8,7 @@ import SwiftUI
 /// - 自建 `nndesk-server` 登录/注册/连通测速/一键同步/二次确认登出吊销凭证；
 /// - 外观主题、减动效、默认操控模式与远控会话偏好；
 /// - 中继传输策略、点击一键复制本机主控标识与 `ShareLink` 导出诊断日志。
+@MainActor
 public struct ProfileSettingsTabView: View {
     @Environment(\.nnDeskColors) private var colors
 

@@ -8,6 +8,7 @@ import SwiftUI
 /// 设计原因与约束：
 /// - 纯矢量 `Canvas` 自绘，零第三方商标版权风险且任意缩放锐利清晰；
 /// - 离线态自动降饱和为 `colors.osOffline`，全部色彩取自 `@Environment(\.nnDeskColors)`。
+@MainActor
 public struct DeviceOsBadge: View {
     @Environment(\.nnDeskColors) private var colors
 

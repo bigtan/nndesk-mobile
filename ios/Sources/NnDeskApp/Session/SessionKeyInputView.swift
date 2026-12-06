@@ -24,12 +24,19 @@ public final class SessionKeyInputControl: UIControl, UIKeyInput, UITextInput {
     public var keyboardAppearance: UIKeyboardAppearance = .dark
     public var returnKeyType: UIReturnKeyType = .default
     public var enablesReturnKeyAutomatically: Bool = false
-    public var isSecureTextEntry: Bool = false
+    private var _secureTextEntry: Bool = false
+    public var isSecureTextEntry: Bool {
+        @objc(isSecureTextEntry) get { _secureTextEntry }
+        @objc(setSecureTextEntry:) set { _secureTextEntry = newValue }
+    }
 
     // MARK: - UITextInput 协议属性
     public weak var inputDelegate: (any UITextInputDelegate)?
     public lazy var tokenizer: any UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
     public var markedTextStyle: [NSAttributedString.Key: Any]?
+
+    /// 标记 SwiftUI 上层是否期望该响应器持有第一响应者焦点（解决首次挂载 `window == nil` 竞态）。
+    public var isFirstResponderDesired: Bool = false
 
     // MARK: - 业务回调闭包
     public var onCommitText: ((String) -> Void)?
@@ -41,13 +48,13 @@ public final class SessionKeyInputControl: UIControl, UIKeyInput, UITextInput {
     public var onFocusStateChanged: ((Bool) -> Void)?
 
     private static let sentinelPrefix: String = " "
-    private static let hardwareEchoSuppressWindowSec: TimeInterval = 0.065
+    static let hardwareEchoSuppressWindowSec: TimeInterval = 0.065
 
-    private var markedBuffer: String?
+    var markedBuffer: String?
     private var markedSelectedRange: NSRange = NSRange(location: 0, length: 0)
-    private var pressedHardwareUsages: Set<Int32> = []
-    private var lastHardwareEchoText: String?
-    private var lastHardwareEchoTimestamp: TimeInterval = 0
+    var pressedHardwareUsages: Set<Int32> = []
+    var lastHardwareEchoText: String?
+    var lastHardwareEchoTimestamp: TimeInterval = 0
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -64,6 +71,18 @@ public final class SessionKeyInputControl: UIControl, UIKeyInput, UITextInput {
 
     public override var canBecomeFirstResponder: Bool {
         true
+    }
+
+    /// 首次从隐藏态挂载进视图树完成附着窗口时，若上层期望持焦则立即在主队列唤起系统软键盘。
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, isFirstResponderDesired, !isFirstResponder else { return }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.window != nil, self.isFirstResponderDesired, !self.isFirstResponder else { return }
+                _ = self.becomeFirstResponder()
+            }
+        }
     }
 
     /// 恒返回 `true`，确保系统软键盘在远端输入框为空缓冲时仍随时允许敲击退格键。
@@ -104,14 +123,16 @@ public final class SessionKeyInputControl: UIControl, UIKeyInput, UITextInput {
         routeCommittedString(text)
     }
 
-    /// 处理退格：若当前正处于拼音预编辑组词态，优先回退组词字符；否则立即向远端发送 `Backspace` HID。
+    /// 处理退格：若当前正处于拼音预编辑组词态，成对通知 `inputDelegate` 并回退组词字符；否则立即向远端发送 `Backspace` HID。
     public func deleteBackward() {
         if var composing = markedBuffer, !composing.isEmpty {
+            inputDelegate?.textWillChange(self)
             composing.removeLast()
             let nextMarked = composing.isEmpty ? nil : composing
             markedBuffer = nextMarked
             let utf16Len = nextMarked?.utf16.count ?? 0
             markedSelectedRange = NSRange(location: utf16Len, length: 0)
+            inputDelegate?.textDidChange(self)
             onMarkedTextChanged?(nextMarked)
             return
         }
@@ -302,66 +323,7 @@ public final class SessionKeyInputControl: UIControl, UIKeyInput, UITextInput {
         SessionTextRange(startOffset: 1, endOffset: 1)
     }
 
-    // MARK: - iPadOS / 蓝牙外接物理键盘 USB HID 直通
-
-    public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        // 当用户正在用外接键盘进行中文拼音选词时，交由系统输入法处理候选框翻页与数字选词
-        if let markedBuffer, !markedBuffer.isEmpty {
-            super.pressesBegan(presses, with: event)
-            return
-        }
-
-        var unhandled: Set<UIPress> = []
-        for press in presses {
-            guard let key = press.key else {
-                unhandled.insert(press)
-                continue
-            }
-            let rawHid = Int32(key.keyCode.rawValue)
-            guard (0x04...0xE7).contains(rawHid) else {
-                unhandled.insert(press)
-                continue
-            }
-            pressedHardwareUsages.insert(rawHid)
-            let chars = key.charactersIgnoringModifiers
-            if !chars.isEmpty {
-                lastHardwareEchoText = key.characters
-                lastHardwareEchoTimestamp = ProcessInfo.processInfo.systemUptime
-            }
-            let modMask = Self.modifierBitmask(from: key.modifierFlags)
-            onHardwareHidKey?(rawHid, true, modMask)
-        }
-        if !unhandled.isEmpty {
-            super.pressesBegan(unhandled, with: event)
-        }
-    }
-
-    public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        var unhandled: Set<UIPress> = []
-        for press in presses {
-            guard let key = press.key else {
-                unhandled.insert(press)
-                continue
-            }
-            let rawHid = Int32(key.keyCode.rawValue)
-            if pressedHardwareUsages.remove(rawHid) != nil {
-                let modMask = Self.modifierBitmask(from: key.modifierFlags)
-                onHardwareHidKey?(rawHid, false, modMask)
-            } else {
-                unhandled.insert(press)
-            }
-        }
-        if !unhandled.isEmpty {
-            super.pressesEnded(unhandled, with: event)
-        }
-    }
-
-    public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        releaseTrackedHardwareKeys()
-        super.pressesCancelled(presses, with: event)
-    }
-
-    // MARK: - 内部路由与防重发辅助
+    // MARK: - 内部路由与防重发辅助（外接物理键盘按键分流扩展见 `SessionHardwareKeyboardSupport.swift`）
 
     private func routeCommittedString(_ text: String) {
         if text == "\n" || text == "\r" {
@@ -451,19 +413,23 @@ public struct SessionKeyInputView: UIViewRepresentable {
 
     public func makeUIView(context: Context) -> SessionKeyInputControl {
         let control = SessionKeyInputControl(frame: .zero)
+        control.keyboardAppearance = isDarkAppearance ? .dark : .light
+        control.isFirstResponderDesired = isFirstResponderDesired
         bindCallbacks(to: control)
         return control
     }
 
     public func updateUIView(_ uiView: SessionKeyInputControl, context: Context) {
         uiView.keyboardAppearance = isDarkAppearance ? .dark : .light
+        uiView.isFirstResponderDesired = isFirstResponderDesired
         bindCallbacks(to: uiView)
 
-        if isFirstResponderDesired && !uiView.isFirstResponder && uiView.window != nil {
-            let desired = isFirstResponderDesired
-            Task { @MainActor [weak uiView] in
-                guard desired, let uiView, !uiView.isFirstResponder, uiView.window != nil else { return }
-                _ = uiView.becomeFirstResponder()
+        if isFirstResponderDesired && !uiView.isFirstResponder {
+            DispatchQueue.main.async { [weak uiView] in
+                MainActor.assumeIsolated {
+                    guard let uiView, uiView.window != nil, uiView.isFirstResponderDesired, !uiView.isFirstResponder else { return }
+                    _ = uiView.becomeFirstResponder()
+                }
             }
         } else if !isFirstResponderDesired && uiView.isFirstResponder {
             _ = uiView.resignFirstResponder()

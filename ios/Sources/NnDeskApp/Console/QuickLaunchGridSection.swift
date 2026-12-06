@@ -7,6 +7,7 @@ import SwiftUI
 /// - 顶栏：左侧粗体 `快速启动` + 右侧 `[⊞ 刷新应用]` 胶囊；
 /// - 自适应列数：iPhone 紧凑视口 4 列，iPad 或宽屏视口自动升格为 6 列；
 /// - 10 类主题化渐变圆角图标、点击直拉远端应用进桌面、`+ 添加应用` 表单弹窗与长按移除自定义应用。
+@MainActor
 public struct QuickLaunchGridSection: View {
     @Environment(\.nnDeskColors) private var colors
     @Environment(\.nnDeskMotion) private var motion
@@ -14,6 +15,7 @@ public struct QuickLaunchGridSection: View {
     public let device: DeviceItem
     public let appsState: DeviceAppsState
     public let columns: Int
+    public let autoRefreshOnAppear: Bool
     public let onRefreshApps: () -> Void
     public let onLaunchApp: (RemoteAppItem) -> Void
     public let onAddCustomApp: (RemoteAppItem) -> Void
@@ -29,6 +31,7 @@ public struct QuickLaunchGridSection: View {
         device: DeviceItem,
         appsState: DeviceAppsState,
         columns: Int,
+        autoRefreshOnAppear: Bool = true,
         onRefreshApps: @escaping () -> Void,
         onLaunchApp: @escaping (RemoteAppItem) -> Void,
         onAddCustomApp: @escaping (RemoteAppItem) -> Void,
@@ -37,6 +40,7 @@ public struct QuickLaunchGridSection: View {
         self.device = device
         self.appsState = appsState
         self.columns = columns
+        self.autoRefreshOnAppear = autoRefreshOnAppear
         self.onRefreshApps = onRefreshApps
         self.onLaunchApp = onLaunchApp
         self.onAddCustomApp = onAddCustomApp
@@ -90,8 +94,8 @@ public struct QuickLaunchGridSection: View {
                 }
             }
         }
-        .task(id: "\(device.deviceId)-\(isOnline)") {
-            if isOnline && !appsState.hasLoadedOnce && !appsState.loading {
+        .task(id: "\(device.deviceId)-\(isOnline)-\(autoRefreshOnAppear)") {
+            if autoRefreshOnAppear && isOnline && !appsState.hasLoadedOnce && !appsState.loading {
                 onRefreshApps()
             }
         }

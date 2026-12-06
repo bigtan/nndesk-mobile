@@ -110,10 +110,12 @@ public struct TerminalShortcutBarView: View {
                             .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
                             .foregroundStyle(colors.accent)
                             .lineLimit(1)
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 10)
                             .frame(height: 32)
                             .background(pillShape.fill(colors.accentSoft))
                             .overlay(pillShape.strokeBorder(colors.accent, lineWidth: CGFloat(metrics.hairline)))
+                            .frame(minHeight: 38)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .padding(.leading, 6)
@@ -210,7 +212,8 @@ public struct TerminalShortcutBarView: View {
             }
             .background(shape.fill(bg))
             .overlay(shape.strokeBorder(border, lineWidth: CGFloat(metrics.hairline)))
-            .contentShape(shape)
+            .frame(minHeight: 38)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)

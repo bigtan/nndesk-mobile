@@ -191,7 +191,7 @@ public struct RemoteTerminalView: View {
                         sessionTabPill(tab)
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 4)
             }
             .frame(maxWidth: .infinity)
             .clipped()
@@ -248,7 +248,7 @@ public struct RemoteTerminalView: View {
         let isSelected = tab.sessionId == activeTab?.sessionId
         let shape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusCtrl), style: .continuous)
 
-        return HStack(spacing: 5) {
+        return HStack(spacing: 2) {
             Button {
                 Task { await store.selectSession(tab.sessionId) }
             } label: {
@@ -262,7 +262,9 @@ public struct RemoteTerminalView: View {
                         .lineLimit(1)
                 }
                 .padding(.leading, 10)
-                .padding(.vertical, 7)
+                .padding(.trailing, 4)
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -270,9 +272,9 @@ public struct RemoteTerminalView: View {
                 confirmingKillTab = tab
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: 10.5, weight: .bold))
                     .foregroundStyle(colors.muted)
-                    .frame(width: 26, height: 30)
+                    .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

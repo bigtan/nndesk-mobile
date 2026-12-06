@@ -9,6 +9,7 @@ import SwiftUI
 /// - 省电与隐私铁律：仅当主控台列表页（`设备` 或 `远程协助`）处于前台活跃可见态时才开启 LAN 发现，
 ///   切入设置页、进入设备详情或退至后台立即关闭局域网广播监听；
 /// - 若后台保活远控会话，顶栏下方紧贴渲染 `ActiveSessionReturnStrip` 供一键秒回桌面。
+@MainActor
 public struct ConsoleRootView: View {
     @Environment(\.nnDeskColors) private var colors
     @Environment(\.nnDeskMetrics) private var metrics

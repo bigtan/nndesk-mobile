@@ -3,6 +3,7 @@
 import SwiftUI
 
 /// 1:1 对标 UU 远程的高对比设备在线/离线状态胶囊（`● 在线` / `○ 离线`）。
+@MainActor
 public struct StatusPillView: View {
     @Environment(\.nnDeskColors) private var colors
 
@@ -49,6 +50,7 @@ public struct StatusPillView: View {
 }
 
 /// 轻量语义标签胶囊（如 `同账号`、`LAN 实时发现`、`LAN 直连`）。
+@MainActor
 public struct AccentTagPill: View {
     @Environment(\.nnDeskColors) private var colors
 
@@ -77,6 +79,7 @@ public struct AccentTagPill: View {
 }
 
 /// 唯一主操作实心苹果蓝按钮（满足 `>= 48pt` 最小触控热区）。
+@MainActor
 public struct PrimaryActionButton: View {
     @Environment(\.nnDeskColors) private var colors
 
@@ -130,6 +133,7 @@ public struct PrimaryActionButton: View {
 }
 
 /// 次要轮廓操作按钮（支持常规灰描边与危险红描边，满足 `>= 48pt` 触控热区）。
+@MainActor
 public struct OutlineActionButton: View {
     @Environment(\.nnDeskColors) private var colors
 
@@ -188,6 +192,7 @@ public struct OutlineActionButton: View {
 }
 
 /// UU 设备详情页一体式动作条单元格（上线性图标 + 下标签，`>= 48pt` 热区）。
+@MainActor
 public struct ActionStripCell: View {
     @Environment(\.nnDeskColors) private var colors
 
@@ -327,6 +332,7 @@ public func formatRelativeOfflineTime(lastSeenEpochSecs: Int64?, nowEpochSecs: I
 }
 
 /// 通用三段/两段主题感知分段选择器（满足 `>= 48pt` 触控热区）。
+@MainActor
 public struct SegmentedPreferencePicker<Item: Hashable>: View {
     @Environment(\.nnDeskColors) private var colors
 
@@ -382,6 +388,7 @@ public struct SegmentedPreferencePicker<Item: Hashable>: View {
 }
 
 /// 通用双行说明开关设置行（满足 `>= 48pt` 最小高度）。
+@MainActor
 public struct PreferenceToggleRow: View {
     @Environment(\.nnDeskColors) private var colors
 

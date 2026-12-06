@@ -23,11 +23,16 @@ public final class TerminalKeyInputControl: UIControl, UIKeyInput, UITextInput {
     public var keyboardAppearance: UIKeyboardAppearance = .dark
     public var returnKeyType: UIReturnKeyType = .default
     public var enablesReturnKeyAutomatically: Bool = false
-    public var isSecureTextEntry: Bool = false
+    private var _secureTextEntry: Bool = false
+    public var isSecureTextEntry: Bool {
+        @objc(isSecureTextEntry) get { _secureTextEntry }
+        @objc(setSecureTextEntry:) set { _secureTextEntry = newValue }
+    }
 
     public weak var inputDelegate: (any UITextInputDelegate)?
     public lazy var tokenizer: any UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
     public var markedTextStyle: [NSAttributedString.Key: Any]?
+    public var isFirstResponderDesired: Bool = false
 
     public var onCommitText: ((String) -> Void)?
     public var onMarkedTextChanged: ((String?) -> Void)?
@@ -56,12 +61,18 @@ public final class TerminalKeyInputControl: UIControl, UIKeyInput, UITextInput {
         fatalError("TerminalKeyInputControl 仅支持纯代码构建")
     }
 
-    public override var canBecomeFirstResponder: Bool {
-        true
-    }
+    public override var canBecomeFirstResponder: Bool { true }
+    public var hasText: Bool { true }
 
-    public var hasText: Bool {
-        true
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, isFirstResponderDesired, !isFirstResponder else { return }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.window != nil, self.isFirstResponderDesired, !self.isFirstResponder else { return }
+                _ = self.becomeFirstResponder()
+            }
+        }
     }
 
     public override func becomeFirstResponder() -> Bool {
@@ -97,11 +108,13 @@ public final class TerminalKeyInputControl: UIControl, UIKeyInput, UITextInput {
 
     public func deleteBackward() {
         if var composing = markedBuffer, !composing.isEmpty {
+            inputDelegate?.textWillChange(self)
             composing.removeLast()
             let nextMarked = composing.isEmpty ? nil : composing
             markedBuffer = nextMarked
             let len = nextMarked?.utf16.count ?? 0
             markedSelectedRange = NSRange(location: len, length: 0)
+            inputDelegate?.textDidChange(self)
             onMarkedTextChanged?(nextMarked)
             return
         }
@@ -438,19 +451,23 @@ public struct TerminalKeyInputView: UIViewRepresentable {
 
     public func makeUIView(context: Context) -> TerminalKeyInputControl {
         let control = TerminalKeyInputControl(frame: .zero)
+        control.keyboardAppearance = isDarkAppearance ? .dark : .light
+        control.isFirstResponderDesired = isFirstResponderDesired
         bindCallbacks(to: control)
         return control
     }
 
     public func updateUIView(_ uiView: TerminalKeyInputControl, context: Context) {
         uiView.keyboardAppearance = isDarkAppearance ? .dark : .light
+        uiView.isFirstResponderDesired = isFirstResponderDesired
         bindCallbacks(to: uiView)
 
-        if isFirstResponderDesired && !uiView.isFirstResponder && uiView.window != nil {
-            let desired = isFirstResponderDesired
-            Task { @MainActor [weak uiView] in
-                guard desired, let uiView, !uiView.isFirstResponder, uiView.window != nil else { return }
-                _ = uiView.becomeFirstResponder()
+        if isFirstResponderDesired && !uiView.isFirstResponder {
+            DispatchQueue.main.async { [weak uiView] in
+                MainActor.assumeIsolated {
+                    guard let uiView, uiView.window != nil, uiView.isFirstResponderDesired, !uiView.isFirstResponder else { return }
+                    _ = uiView.becomeFirstResponder()
+                }
             }
         } else if !isFirstResponderDesired && uiView.isFirstResponder {
             _ = uiView.resignFirstResponder()

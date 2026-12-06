@@ -2,6 +2,7 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import Foundation
 import NnDeskIOSCore
+import QuickLook
 import SwiftUI
 
 /// 实时双向文件传输队列抽屉（`TransferQueueSheetView`，对齐 `design-mobile.md` §5.2）：
@@ -18,6 +19,7 @@ public struct TransferQueueSheetView: View {
     public let onDismiss: () -> Void
 
     @State private var confirmingCancelId: String?
+    @State private var previewURL: URL?
 
     public init(
         store: FileTransferStore,
@@ -39,6 +41,10 @@ public struct TransferQueueSheetView: View {
                 .fill(colors.border)
                 .frame(height: CGFloat(metrics.hairline))
 
+            if let err = store.errorMessage, !err.isEmpty {
+                queueErrorBanner(err)
+            }
+
             if store.transfers.isEmpty {
                 emptyQueueView
             } else {
@@ -57,6 +63,26 @@ public struct TransferQueueSheetView: View {
             }
         }
         .background(colors.surface)
+        .quickLookPreview($previewURL)
+    }
+
+    private func queueErrorBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(colors.danger)
+            Text(message)
+                .font(.system(size: CGFloat(metrics.fontXs)))
+                .foregroundStyle(colors.danger)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, CGFloat(metrics.lg))
+        .padding(.vertical, 8)
+        .background(colors.dangerSoft)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(colors.border).frame(height: CGFloat(metrics.hairline))
+        }
     }
 
     private var headerBar: some View {
@@ -168,19 +194,45 @@ public struct TransferQueueSheetView: View {
                     && item.direction == .download
                     && FileManager.default.fileExists(atPath: item.localPath)
                 {
-                    ShareLink(item: URL(fileURLWithPath: item.localPath)) {
-                        HStack(spacing: 3) {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("导出/分享")
-                                .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
+                    let fileURL = URL(fileURLWithPath: item.localPath)
+
+                    HStack(spacing: 6) {
+                        Button {
+                            previewURL = fileURL
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "doc.text.magnifyingglass")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("打开")
+                                    .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
+                            }
+                            .foregroundStyle(colors.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule(style: .continuous).fill(colors.accentSoft))
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
                         }
-                        .foregroundStyle(colors.accent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule(style: .continuous).fill(colors.accentSoft))
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("预览打开 \(item.fileName)")
+
+                        ShareLink(item: fileURL) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("分享")
+                                    .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
+                            }
+                            .foregroundStyle(colors.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule(style: .continuous).fill(colors.accentSoft))
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("分享 \(item.fileName)")
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -194,11 +246,16 @@ public struct TransferQueueSheetView: View {
 
         if item.state.isActive && isConfirmingCancel {
             HStack(spacing: 6) {
-                Button("保留") {
+                Button {
                     confirmingCancelId = nil
+                } label: {
+                    Text("保留")
+                        .font(.system(size: CGFloat(metrics.fontXs), weight: .medium))
+                        .foregroundStyle(colors.muted)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
                 }
-                .font(.system(size: CGFloat(metrics.fontXs), weight: .medium))
-                .foregroundStyle(colors.muted)
                 .buttonStyle(.plain)
 
                 Button {
@@ -208,20 +265,25 @@ public struct TransferQueueSheetView: View {
                     Text("确认取消")
                         .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
                         .foregroundStyle(colors.danger)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
                         .background(chipShape.fill(colors.dangerSoft))
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         } else if item.state.isActive && item.state != .verifying {
-            Button("取消") {
+            Button {
                 confirmingCancelId = item.transferId
+            } label: {
+                Text("取消")
+                    .font(.system(size: CGFloat(metrics.fontXs), weight: .medium))
+                    .foregroundStyle(colors.muted)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
             }
-            .font(.system(size: CGFloat(metrics.fontXs), weight: .medium))
-            .foregroundStyle(colors.muted)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
             .buttonStyle(.plain)
         } else if item.state.canRetry {
             Button {
@@ -234,9 +296,11 @@ public struct TransferQueueSheetView: View {
                         .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
                 }
                 .foregroundStyle(colors.accent)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
                 .background(chipShape.fill(colors.accentSoft))
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         } else if item.state == .completed || item.blake3Verified {

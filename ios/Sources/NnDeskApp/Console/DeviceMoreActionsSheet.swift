@@ -5,6 +5,7 @@ import SwiftUI
 
 /// 设备详情页点击 `更多(⊞)` 弹出的底部动作面板：
 /// 支持端口映射、锁定远端桌面、发送/配置远程开机 MAC，以及带二次确认的远程重启与关机。
+@MainActor
 public struct DeviceMoreActionsSheet: View {
     @Environment(\.nnDeskColors) private var colors
 
@@ -221,6 +222,7 @@ public struct DeviceMoreActionsSheet: View {
 }
 
 /// 远程开机 (Wake-on-LAN) 网卡物理地址与广播网段配置表单弹窗。
+@MainActor
 public struct DeviceWolConfigSheet: View {
     @Environment(\.nnDeskColors) private var colors
 

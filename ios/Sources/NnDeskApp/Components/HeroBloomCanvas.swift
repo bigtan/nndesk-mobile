@@ -9,6 +9,7 @@ import SwiftUI
 ///   底部居中悬浮毛玻璃胶囊「进入桌面 ›」（会话保活态显示「返回远控画面 ›」）；
 /// - 离线态采用沉稳深灰底与低对比几何丝纹，支持已配置 MAC 时一键发送 WoL 魔术包，未配置时引导设置 MAC；
 /// - 全部色彩读取自 `@Environment(\.nnDeskColors)`，零硬编码色值字面量。
+@MainActor
 public struct HeroBloomCanvas: View {
     @Environment(\.nnDeskColors) private var colors
 
