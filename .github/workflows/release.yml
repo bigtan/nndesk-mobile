@@ -309,11 +309,15 @@ jobs:
           set -euo pipefail
           XTOOL_DIR="$RUNNER_TEMP/xtool-1.24.0"
           mkdir -p "$XTOOL_DIR"
-          curl -fsSL --retry 3 --retry-delay 2 \
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 180 \
             -o "$XTOOL_DIR/xtool.app.zip" \
             "https://github.com/xtool-org/xtool/releases/download/1.24.0/xtool.app.zip"
+          echo "a56e98d69dea02a97a17e609f0ae8771c57ffaab23f1d62513fd9ada222026b3  $XTOOL_DIR/xtool.app.zip" | shasum -a 256 -c -
           ditto -xk "$XTOOL_DIR/xtool.app.zip" "$XTOOL_DIR"
-          ln -sf "$XTOOL_DIR/xtool.app/Contents/MacOS/xtool" "$XTOOL_DIR/xtool"
+          # xtool.app/Contents/MacOS/xtool 为 macOS GUI 入口，CLI 位于 Contents/Resources/bin/xtool。
+          XTOOL_CLI="$XTOOL_DIR/xtool.app/Contents/Resources/bin/xtool"
+          test -x "$XTOOL_CLI"
+          ln -sf "$XTOOL_CLI" "$XTOOL_DIR/xtool"
           echo "$XTOOL_DIR" >> "$GITHUB_PATH"
           "$XTOOL_DIR/xtool" --version
 
