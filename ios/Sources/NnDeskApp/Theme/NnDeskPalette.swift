@@ -215,7 +215,7 @@ public struct NnDeskPalette: Equatable, Sendable {
         self.termFg = Self.color(tokens.termFg)
         self.termCursor = Self.color(tokens.termCursor)
         self.termSelection = Self.color(tokens.termSelection)
-        self.termAnsi = tokens.termAnsi.map(Self.color)
+        self.termAnsi = tokens.termAnsi.map { Self.color($0) }
     }
 
     public static func light() -> NnDeskPalette {

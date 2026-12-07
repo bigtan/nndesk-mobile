@@ -280,7 +280,7 @@ public struct DeviceWolConfigSheet: View {
                         .keyboardType(.numberPad)
                         .foregroundStyle(colors.foreground)
                         .padding(.horizontal, 12)
-                        .frame(width: 84, minHeight: 48)
+                        .frame(minWidth: 84, maxWidth: 84, minHeight: 48)
                         .background(fieldShape.fill(colors.surfaceSubtle))
                         .overlay(fieldShape.strokeBorder(colors.borderStrong, lineWidth: 1))
                 }
