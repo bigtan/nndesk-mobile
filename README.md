@@ -1,54 +1,54 @@
 <!-- @author kongweiguang -->
 
 <div align="center">
-  <img src="ios/Resources/AppIcon.png" width="76" height="76" alt="nnDesk Mobile 图标" />
+  <img src="ios/Resources/AppIcon.png" width="76" height="76" alt="nnDesk Mobile logo" />
   <h1>nnDesk Mobile</h1>
-  <p><strong><a href="https://github.com/kongweiguang/nndesk">nnDesk</a> 官方原生移动端远程桌面客户端（Android / iOS）</strong></p>
-  <p>共享 Rust + Iroh 1.5 P2P 内核 · 原生硬件解码 · 沉浸式触控远控与内置工具箱</p>
+  <p><strong>Official Native Mobile Remote Desktop Client for <a href="https://github.com/kongweiguang/nndesk">nnDesk</a> (Android / iOS)</strong></p>
+  <p>Shared Rust + Iroh 1.5 P2P core · Native hardware decoding · Immersive touch control &amp; built-in toolbox</p>
+  <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
   <p>
-    <a href="#核心能力">核心能力</a> ·
-    <a href="#项目结构">项目结构</a> ·
-    <a href="#平台支持">平台支持</a> ·
-    <a href="#快速开始">快速开始</a> ·
-    <a href="docs/design-mobile.md">设计规范</a> ·
-    <a href="https://github.com/kongweiguang/nndesk">nnDesk 桌面端</a> ·
-    <a href="https://github.com/kongweiguang/nndesk-server">nnDesk Server</a>
+    <a href="#core-capabilities">Core Capabilities</a> ·
+    <a href="#project-structure">Project Structure</a> ·
+    <a href="#platform-support">Platforms</a> ·
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#ecosystem">Ecosystem</a> ·
+    <a href="docs/design-mobile.md">Design Spec</a>
   </p>
 </div>
 
-**nnDesk Mobile** 是开源远程桌面软件 [**nnDesk**](https://github.com/kongweiguang/nndesk) 的官方移动端客户端，面向 Android（Jetpack Compose）与 iOS / iPadOS（SwiftUI）构建，底层共享同一套 Rust 内核（`nndesk-mobile-core`）。
+**nnDesk Mobile** is the official native mobile client for the open-source remote desktop application [**nnDesk**](https://github.com/kongweiguang/nndesk). Built with **Jetpack Compose** on Android and **Swift 6 + SwiftUI** on iOS / iPadOS, both platforms share a single Rust runtime (`nndesk-mobile-core`).
 
-客户端定位于**纯主控端**，专注用手机和平板远程操控电脑、传输文件、操作远程终端以及配置 TCP 端口映射。无需注册账号即可通过局域网 mDNS 或协助口令直连桌面端，也可以接入自建服务端 [**nnDesk Server**](https://github.com/kongweiguang/nndesk-server)，同步同账号电脑列表并发起免密信任连接。
+Designed as a **controller-only client**, nnDesk Mobile focuses on controlling desktops from phones and tablets, transferring files, running remote terminals, and managing local TCP port forwarding. Connect directly over LAN via mDNS or Quick Assist tickets without an account, or sign in to a self-hosted [**nnDesk Server**](https://github.com/kongweiguang/nndesk-server) to sync your desktop inventory and establish passwordless same-account connections.
 
-## 核心能力
+## Core Capabilities
 
-- **共享 Rust + Iroh 1.5 内核**：直接复用 `nnDesk` 的线缆协议、四平面 QUIC 复用与 TLS 1.3 端到端加密通道，通过 UniFFI 控制面与零拷贝 C / JNI 媒体桥接入 Android 和 iOS。
-- **原生硬件解码与低延迟音频**：Android 端使用 NDK `AMediaCodec` 直绘 `SurfaceView`，iOS 端使用 `AVSampleBufferVideoRenderer` 零拷贝渲染；双端内置纯 Rust Opus 音频解码与无锁音频拉取，切网时自动单飞重连，退后台后停止请求无效关键帧并在返回前台时恢复画面。
-- **移动端触控与键鼠输入**：进入远控自动切换横屏沉浸视窗，提供三态手势引擎、本地光标即时叠加、可吸附悬浮球控制中心与内置紧凑 PC 虚拟全键盘，同时支持外接物理键盘，并在失焦或切后台时自动释放所有修饰键，避免卡键。
-- **内置远控工具箱**：集成原生远程终端（配极客全键盘）、`64 KiB` 流式文件传输与目录浏览、本地 TCP 端口映射及快捷应用启动，支持 `ViewOnly` 只读观看模式。
-- **免登录直连与同账号免密**：既支持局域网 mDNS 发现和 `3+3` 协助口令直连，也支持登录自建 `nnDesk Server` 以 `controller` 角色注册持久节点身份，实现同账号桌面端免密握手。
+- **Shared Rust + Iroh 1.5 Core**: Reuses `nnDesk` wire protocol (v3), 4-plane QUIC multiplexing, and end-to-end TLS 1.3 encryption, exposed to Android and iOS through a UniFFI control plane and zero-copy C / JNI media bridges.
+- **Native Hardware Decoding &amp; Low-Latency Audio**: Android decodes directly to `SurfaceView` via NDK `AMediaCodec`; iOS renders zero-copy via `AVSampleBufferDisplayLayer.sampleBufferRenderer`. Both platforms ship lock-free pure Rust Opus audio playback and microphone intercom, single-flight reconnect on network transitions, and background IDR gating to eliminate wake-up storms.
+- **Mobile-First Touch &amp; Keyboard Input**: Automatically switches to a landscape immersive viewport on connect with a 3-state touch gesture engine, 0ms local cursor overlay, dockable floating Control Center ball, and compact built-in PC full keyboard. Hardware keyboards are also supported (with zero double-emit `UITextInput` handling on iOS), and all modifier keys auto-release on background/focus loss to prevent stuck keys.
+- **Built-In Remote Toolbox**: Native multi-tab remote terminal (with a 6×10 geek keyboard), `64 KiB` streaming file transfer with `.nndpart` resumable downloads and `BLAKE3` verification, local `127.0.0.1` TCP port forwarding, quick-launch remote apps, and `ViewOnly` read-only mode.
+- **Zero-Account Direct Connect &amp; Same-Account Trust**: Works out of the box via LAN mDNS discovery and `3+3` assist tickets, or signs in to a self-hosted `nnDesk Server` as `role = "controller"` to enable same-account passwordless handshakes (with automatic token &amp; trust revocation on sign-out).
 
-## 项目结构
+## Project Structure
 
-| 目录 | 职责与技术栈 |
+| Directory | Role &amp; Stack |
 | --- | --- |
-| `rust/` | 共享 Rust 工作区（Edition `2024` / Rust `1.98.1`），包含 `nndesk-mobile-core` 核心运行时与 `uniffi-bindgen` 绑定生成器 |
-| `android/` | Android 客户端（Kotlin + Jetpack Compose + Material 3，`minSdk 28` / `targetSdk 35`），通过 JNI / NDK 与 UniFFI Kotlin 绑定调用 Rust 内核 |
-| `ios/` | iOS / iPadOS 客户端（Swift 6 + SwiftUI + SwiftPM / `xtool`，`iOS 17+`），按 `NnDeskIOSCore`、`NnDeskIOSMedia`、`NnDeskIOSPlatform`、`NnDeskApp` 分层 |
-| `docs/design-mobile.md` | 移动端 UI / UX 与品牌语义令牌单一设计规范，与桌面端保持同源视觉体系 |
+| `rust/` | Shared Rust workspace (Edition `2024` / Rust `1.98.1`) containing `nndesk-mobile-core` and `uniffi-bindgen` |
+| `android/` | Android client (Kotlin + Jetpack Compose + Material 3, `minSdk 28` / `targetSdk 35`) integrating Rust via JNI / NDK and UniFFI Kotlin bindings |
+| `ios/` | iOS / iPadOS client (Swift 6 + SwiftUI + SwiftPM / `xtool`, `iOS 17+`) layered into `NnDeskIOSCore`, `NnDeskIOSMedia`, `NnDeskIOSPlatform`, and `NnDeskApp` (see [ios/README.md](ios/README.md)) |
+| `docs/design-mobile.md` | Single-source mobile UI / UX and brand token specification aligned with nnDesk Desktop |
 
-## 平台支持
+## Platform Support
 
-| 平台 | 最低版本 | 架构与运行方式 |
+| Platform | Minimum OS | Architecture &amp; Runtime |
 | --- | --- | --- |
-| **Android** | Android 9（API 28） | `arm64-v8a` / `x86_64`，Jetpack Compose + NDK `AMediaCodec` |
-| **iOS / iPadOS** | iOS 17 / iPadOS 17 | 真机 `arm64` 与双架构模拟器（XCFramework），SwiftUI + `AVSampleBufferVideoRenderer` + `xtool` |
+| **Android** | Android 9 (API 28) | `arm64-v8a` / `x86_64`, Jetpack Compose + NDK `AMediaCodec` |
+| **iOS / iPadOS** | iOS 17 / iPadOS 17 | Device `arm64` &amp; universal simulator (`XCFramework`), SwiftUI + `AVSampleBufferVideoRenderer` + `xtool` |
 
-## 快速开始
+## Quick Start
 
-### 1. 准备同级目录
+### 1. Prepare Sibling Repositories
 
-`rust/Cargo.toml` 通过相对路径 `../../nndesk/crates/*` 直接复用桌面端共享核心库，克隆时请将 `nndesk` 与 `nndesk-mobile` 放在同一个父目录下：
+`rust/Cargo.toml` reuses shared desktop crates via relative paths (`../../nndesk/crates/*`). Clone `nndesk` and `nndesk-mobile` side by side under the same parent directory:
 
 ```bash
 mkdir nndesk-workspace && cd nndesk-workspace
@@ -56,9 +56,9 @@ git clone https://github.com/kongweiguang/nndesk.git
 git clone https://github.com/kongweiguang/nndesk-mobile.git
 ```
 
-### 2. 验证 Rust 共享内核
+### 2. Verify Shared Rust Core
 
-安装 [rust/rust-toolchain.toml](rust/rust-toolchain.toml) 中锁定的 Rust 工具链（`1.98.1`）：
+Install the Rust toolchain pinned in [rust/rust-toolchain.toml](rust/rust-toolchain.toml) (`1.98.1`):
 
 ```bash
 cd nndesk-mobile/rust
@@ -67,41 +67,43 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-### 3. 构建 Android 客户端
+### 3. Build Android Client
 
-需先准备 JDK 17 与 Android SDK / NDK，并将交叉编译后的 `libnndesk_mobile_core.so` 与 UniFFI Kotlin 绑定输出到 `rust/bindings/jniLibs` 和 `rust/bindings/kotlin`：
+Ensure JDK 17 and Android SDK / NDK are installed, with cross-compiled `libnndesk_mobile_core.so` and UniFFI Kotlin bindings placed in `rust/bindings/jniLibs` and `rust/bindings/kotlin`:
 
 ```bash
 cd nndesk-mobile/android
 ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:assembleDebug
 ```
 
-Windows PowerShell 下使用 `.\gradlew.bat`。
+On Windows PowerShell, use `.\gradlew.bat`.
 
-### 4. 构建与验证 iOS 客户端
+### 4. Build &amp; Verify iOS Client
 
-在 macOS 上编译 iOS 真机与模拟器切片并打包 `ios/Frameworks/NnDeskMobileCoreFFI.xcframework`（可用于 Xcode 或 `xtool` 构建）：
+On macOS, build device and simulator slices and package `ios/Frameworks/NnDeskMobileCoreFFI.xcframework` (for Xcode or `xtool`):
 
 ```bash
 cd nndesk-mobile
 ./ios/scripts/build_xcframework_macos.sh --release
 ```
 
-在 Linux 或 WSL2 环境下，可使用宿主 FFI 模式运行 Swift 6 编译与核心测试套件：
+On Linux or WSL2, verify Swift 6 compilation and core tests using host FFI mode:
 
 ```bash
 cd nndesk-mobile
 ./ios/scripts/verify_wsl_swift.sh
 ```
 
-## nnDesk 产品生态
+For full iOS architecture, `xtool` workflows, and live E2E test instructions, see [ios/README.md](ios/README.md).
 
-| 仓库 | 定位 |
+## Ecosystem
+
+| Repository | Description |
 | --- | --- |
-| [**kongweiguang/nndesk**](https://github.com/kongweiguang/nndesk) | 桌面客户端（主控 + 被控）与无头被控服务 `nndesk-host` |
-| [**kongweiguang/nndesk-mobile**](https://github.com/kongweiguang/nndesk-mobile) | 移动端纯主控客户端（Android / iOS） |
-| [**kongweiguang/nndesk-server**](https://github.com/kongweiguang/nndesk-server) | 单二进制自建服务端（账号、多端设备簿与内置 Iroh 1.5 中继） |
+| [**kongweiguang/nndesk**](https://github.com/kongweiguang/nndesk) | Desktop client (controller + host) and headless service `nndesk-host` (Windows / macOS / Linux) |
+| [**kongweiguang/nndesk-mobile**](https://github.com/kongweiguang/nndesk-mobile) | Official native mobile controller client for Android (Jetpack Compose) &amp; iOS / iPadOS (SwiftUI) |
+| [**kongweiguang/nndesk-server**](https://github.com/kongweiguang/nndesk-server) | Single-binary self-hosted server with SQLite account/device sync, embedded Iroh 1.5 relay &amp; UDP QAD |
 
-## 开源协议
+## License
 
-nnDesk Mobile 使用 **GPL-3.0-or-later** 协议开源。详见 [LICENSE](LICENSE)、[移动端设计规范](docs/design-mobile.md)、[nnDesk 桌面端](https://github.com/kongweiguang/nndesk) 与 [nnDesk Server](https://github.com/kongweiguang/nndesk-server)。
+nnDesk Mobile is licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE), [docs/design-mobile.md](docs/design-mobile.md), [nnDesk](https://github.com/kongweiguang/nndesk), and [nnDesk Server](https://github.com/kongweiguang/nndesk-server).
