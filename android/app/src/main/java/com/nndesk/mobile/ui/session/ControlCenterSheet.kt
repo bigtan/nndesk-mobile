@@ -62,9 +62,9 @@ import com.nndesk.mobile.theme.NnDeskTheme
 import kotlin.math.roundToInt
 
 /**
- * 毛玻璃控制中心抽屉容器与高频工具头栏（`ControlCenterSheet`，对标网易 UU 远程手机端）：
+ * 毛玻璃控制中心抽屉容器与高频工具头栏（`ControlCenterSheet`）：
  * - 头部主机名、链路指标与「退出远控」置顶固定，下方主体配置区独立垂直滚动并预留充足底部安全内距，消除边缘半截文字裁切；
- * - 新增可选 **UU 虚拟鼠标左右键/拖拽锁/滚轮快捷悬浮小胶囊** 开关；
+ * - 新增可选 **虚拟鼠标左右键/拖拽锁/滚轮快捷悬浮小胶囊** 开关；
  * - 全部交互项严格满足 `>= 48.dp × 48.dp` 最小触控热区，零硬编码色值，零无效假开关。
  */
 @Composable

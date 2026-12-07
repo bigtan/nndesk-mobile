@@ -58,7 +58,7 @@ import com.nndesk.mobile.theme.NnDeskTheme
 import kotlin.math.roundToInt
 
 /**
- * 1:1 对标网易 UU 远程的可选 **虚拟鼠标左右键 / 拖拽锁 / 滚轮快捷悬浮小胶囊**（`VirtualMouseFloatingPad`）：
+ * 可选 **虚拟鼠标左右键 / 拖拽锁 / 滚轮快捷悬浮小胶囊**（`VirtualMouseFloatingPad`）：
  * - 专为单手框选文本、跨屏拖移窗口、高频右键菜单与单拇指平滑滚轮设计；
  * - 支持按住左侧握把自由拖拽定位，自动避让挖孔区与底部虚拟键盘可视高度；
  * - 内置零卡键释放守卫：隐藏胶囊、切换模式或退出会话时若「拖拽锁」处于按下态，立即自动补发左键释放。

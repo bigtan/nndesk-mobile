@@ -2,7 +2,7 @@
 
 # nnDesk iOS / iPadOS 原生客户端（`xtool` + Swift 6）
 
-本目录承载 **nnDesk iOS / iPadOS 原生纯主控客户端**，基于 **Swift 6 + SwiftUI + `xtool`（无 Xcode 工程文件声明式构建）** 打造，与 Android 客户端共享同一套 `../rust/crates/nndesk-mobile-core` Rust 核心引擎，1:1 对齐网易 UU 远程 iOS / iPadOS 端交互体验与 [`../docs/design-mobile.md`](../docs/design-mobile.md) 视觉规范。
+本目录承载 **nnDesk iOS / iPadOS 原生纯主控客户端**，基于 **Swift 6 + SwiftUI + `xtool`（无 Xcode 工程文件声明式构建）** 打造，与 Android 客户端共享同一套 `../rust/crates/nndesk-mobile-core` Rust 核心引擎，严格遵循 [`../docs/design-mobile.md`](../docs/design-mobile.md) 的视觉与交互规范。
 
 ---
 
@@ -30,7 +30,7 @@ ios/
 │       ├── App/                        # @main 入口、全局路由宿主、UIWindowScene 横竖屏几何协调与活跃会话返回条
 │       ├── Theme/                      # NnDeskPalette（全 iOS 仓唯一色值构造处）与 NnDeskThemeScope 窗口级深浅同步
 │       ├── Components/                 # 1:1 矢量 NnDesk2BLogoCanvas、DeviceOsBadge、Win11 丝带 HeroBloomCanvas、实心 StableToastBanner
-│       ├── Console/                    # 三栏主控台（设备 / 远程协助 / 我的）与 1:1 UU iPhone(4格/4列)/iPad(5格/6列) 自适应设备详情页
+│       ├── Console/                    # 三栏主控台（设备 / 远程协助 / 我的）与 iPhone(4格/4列)/iPad(5格/6列) 自适应设备详情页
 │       ├── Session/                    # 沉浸式远控视窗、0ms 本地光标、推屏避让、贴边悬浮球、虚拟鼠标胶囊、PC 全键盘与 UITextInput 桥
 │       └── Tools/                      # 原生 Canvas 多标签终端 + 6×10 极客键盘、.nndpart 真断点续传文件管理、127.0.0.1 端口映射
 └── Tests/

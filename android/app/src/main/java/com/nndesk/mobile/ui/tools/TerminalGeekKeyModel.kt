@@ -36,7 +36,7 @@ data class TerminalGeekKeySpec(
 }
 
 /**
- * 1:1 复刻网易 UU 远程手机端 `terminal_keyboard_page1.json` 的 6 行 × 10 单位宽紧凑极客全键盘布局。
+ * 6 行 × 10 单位宽紧凑极客终端全键盘布局定义。
  */
 val TERMINAL_GEEK_KEYBOARD_ROWS: List<List<TerminalGeekKeySpec>> = listOf(
     // 第 1 行：Esc ` - = \ ; ' , . /

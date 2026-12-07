@@ -74,7 +74,7 @@ enum class ControlBallDockEdge {
 }
 
 /**
- * 贴边半透明可吸附悬浮球与微胶囊（`FloatingControlBall`，对标网易 UU 远程与 `nndesk-logo.svg`）：
+ * 贴边半透明可吸附悬浮球与微胶囊（`FloatingControlBall`，复用 `nndesk-logo.svg`）：
  * - 内部采用 `Canvas` 1:1 矢量绘制 **2B 陶瓷白底·苹果蓝几何徽标 + 右上角灵动圆点**（观看模式切换为琥珀安全锁）；
  * - 活跃展开态一体化呈现 `[2B 徽标 · ● 4ms]` 信号微胶囊，闲置 `3000ms` 自动收拢为紧凑圆球、降透至 `0.48f` 并轻收 `10.dp`；
  * - 当 `ControlCenterSheet` 或外部工具抽屉打开（[hiddenByOverlay] 为 `true`）时自动平滑隐藏，彻底根除抽屉背景透底重影。

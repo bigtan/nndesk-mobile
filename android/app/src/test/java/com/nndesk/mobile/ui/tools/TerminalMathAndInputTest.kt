@@ -442,7 +442,7 @@ class TerminalMathAndInputTest {
     }
 
     /**
-     * 验证 1:1 UU 内置极客终端全键盘为严格 6 行 × 10 单位等宽网格，且 Shift / Ctrl / Alt 组合编码准确。
+     * 验证内置极客终端全键盘为严格 6 行 × 10 单位等宽网格，且 Shift / Ctrl / Alt 组合编码准确。
      */
     @Test
     fun geekKeyboardLayout_matchesSixRowsTenUnitsAndEncodesModifiers() {

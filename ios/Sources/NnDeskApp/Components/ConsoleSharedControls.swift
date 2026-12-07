@@ -2,7 +2,7 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SwiftUI
 
-/// 1:1 对标 UU 远程的高对比设备在线/离线状态胶囊（`● 在线` / `○ 离线`）。
+/// 高对比设备在线/离线状态胶囊（`● 在线` / `○ 离线`）。
 @MainActor
 public struct StatusPillView: View {
     @Environment(\.nnDeskColors) private var colors
@@ -191,7 +191,7 @@ public struct OutlineActionButton: View {
     }
 }
 
-/// UU 设备详情页一体式动作条单元格（上线性图标 + 下标签，`>= 48pt` 热区）。
+/// 设备详情页一体式动作条单元格（上线性图标 + 下标签，`>= 48pt` 热区）。
 @MainActor
 public struct ActionStripCell: View {
     @Environment(\.nnDeskColors) private var colors

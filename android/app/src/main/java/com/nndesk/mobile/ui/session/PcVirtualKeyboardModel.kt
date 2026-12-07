@@ -4,7 +4,7 @@ package com.nndesk.mobile.ui.session
 /**
  * 远控会话虚拟键盘展示模式：
  * - [HIDDEN]：底部键盘与快捷栏均收起，远端桌面独占全屏；
- * - [BUILTIN_PC]：默认推荐！呼出 1:1 UU 式内置半透紧凑 PC 虚拟全键盘（仅占底约 36%，不被拼音劫持）；
+ * - [BUILTIN_PC]：默认推荐！呼出内置半透紧凑 PC 虚拟全键盘（仅占底约 36%，不被拼音劫持）；
  * - [SYSTEM_IME]：唤起手机系统输入法（打中文整句/语音输入）并紧贴其顶缘展示紧凑快捷扩展栏。
  */
 enum class SessionKeyboardMode {
@@ -90,7 +90,7 @@ data class PcKeySpec(
 }
 
 /**
- * 对标网易 UU 远程 `remote_keyboard_main_win.json` 与 `remote_keyboard_landscape_win.json` 的键位目录真值表。
+ * 紧凑横屏 PC 虚拟全键盘键位目录真值表。
  */
 object PcVirtualKeyboardCatalog {
     const val HID_CAPS_LOCK: Int = 0x39

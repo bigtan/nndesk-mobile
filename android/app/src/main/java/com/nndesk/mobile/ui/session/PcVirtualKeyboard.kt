@@ -50,7 +50,7 @@ import com.nndesk.mobile.bridge.DeviceOsKind
 import com.nndesk.mobile.theme.NnDeskTheme
 
 /**
- * 1:1 对标网易 UU 远程的内置半透紧凑 PC 虚拟全键盘面板（`PcVirtualKeyboard`）：
+ * 内置半透紧凑 PC 虚拟全键盘面板（`PcVirtualKeyboard`）：
  * - 横屏仅占屏幕底部约 `36%` 高度（半透毛玻璃暗底 `hudSurface`），彻底解决系统输入法遮挡 60% 桌面且英文被拼音劫持的痛点；
  * - 主键位页完整覆盖 `Esc 1..0`（Shift 态自动切换 `! @ # $ % ^ & * ( )` 并真实发送 `Shift+HID`）、`Tab q..p`、
  *   `Caps a..l Enter`、`Shift z..m ⌫`、`Ctrl Win(Cmd) Alt(Opt) Space ← ↑ ↓ →`；

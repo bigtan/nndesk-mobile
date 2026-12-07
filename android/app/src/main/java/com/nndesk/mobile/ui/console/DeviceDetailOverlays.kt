@@ -55,7 +55,7 @@ import com.nndesk.mobile.theme.NnDeskTheme
 import com.nndesk.mobile.ui.components.StatusPill
 
 /**
- * 1:1 UU 设备详情顶栏：`<` 返回按钮 + `[● 在线]` 状态胶囊 + 粗体电脑名称 + `⋮` 三点菜单。
+ * 设备详情顶栏：`<` 返回按钮 + `[● 在线]` 状态胶囊 + 粗体电脑名称 + `⋮` 三点菜单。
  */
 @Composable
 internal fun DeviceDetailTopBar(

@@ -6,7 +6,7 @@
 
 本文件是 **NNDesk Mobile**（Android Jetpack Compose 与 iOS / iPadOS 原生 SwiftUI + `xtool` 双平台客户端，共享 `nndesk-mobile-core` Rust 内核）的唯一公开视觉、触控交互与体验基线，与桌面端 [`../../nndesk/design.md`](../../nndesk/design.md) 保持 **1:1 品牌与语义令牌同源**，并针对手机/平板竖屏操控与横屏沉浸式远控进行原生触控重塑。
 
-**设计北极星：让远端电脑桌面画面成为掌上屏幕的绝对主角；以网易 UU 远程手机端的极简清爽交互与原生级触控调校，在小屏上交付零延迟、指哪打哪、绝不卡键的键鼠掌控感。**
+**设计北极星：让远端电脑桌面画面成为掌上屏幕的绝对主角；以极简清爽的移动端交互与原生级触控调校，在小屏上交付低延迟、精准跟手、不卡键的键鼠掌控感。**
 
 核心产品基调：
 - **品牌与色彩 1:1 同源**：严格复用桌面端 **2B 陶瓷白·苹果蓝** 品牌标识（`nnDesk`）与浅/深双套语义色板，跨端切换零割裂感。
@@ -20,7 +20,7 @@
 | 浅/深双套语义色板与终端 ANSI 16 色 | `theme/NnDeskPalette.kt` | 全工程唯一允许出现 `Color(0x...)` 字面量的文件，1:1 对齐桌面端 `palette.rs` |
 | 主题解析、字号层级、圆角、间距与动效门禁 | `theme/NnDeskTheme.kt`、`theme/NnDeskMetrics.kt` | 统一提供 `NnDeskTheme.colors / typography / shapes / metrics / motionAllowed` |
 | 跨页共享原子组件 | `ui/components/*` | 状态胶囊、原创几何 OS 图标、毛玻璃操作按钮、二次确认弹窗、无抖动顶部提示条 |
-| 竖屏底部三栏主控台与 UU 式设备详情 | `ui/console/*` | 「设备」列表 + 独立设备详情页（Windows 11 流光预览卡 + 四/五格动作条 + `快速启动` 应用网格）、「远程协助」页、「我的」设置页 |
+| 竖屏底部三栏主控台与设备详情 | `ui/console/*` | 「设备」列表 + 独立设备详情页（Windows 11 流光预览卡 + 四/五格动作条 + `快速启动` 应用网格）、「远程协助」页、「我的」设置页 |
 | 横屏沉浸式远控会话视窗 | `ui/session/*` | `SurfaceView` 零拷贝画布、三态手势引擎、0ms 本地光标、2B 图形悬浮球、控制中心抽屉、内置紧凑 PC 全键盘与视口自动避让 |
 | 原生远程终端、文件传输与端口映射 | `ui/tools/*` | Compose `Canvas` 终端网格 + 内置极客全键盘、远端目录浏览器 + `64KiB` 真流式传输队列抽屉、`端口映射` 本地 TCP 隧道页 |
 
@@ -32,7 +32,7 @@
 | 唯一 SwiftUI/UIKit 色板映射与窗口明暗同步 | `NnDeskApp/Theme/NnDeskPalette.swift`、`NnDeskThemeScope.swift` | 全 iOS 仓唯一允许从 `NnDeskRgba` 构造 `SwiftUI.Color` / `UIColor` 的文件，同步 `UIWindowScene` 根治弹窗与状态栏串色 |
 | 1:1 矢量品牌徽标与公共高质感组件 | `NnDeskApp/Components/*` | `128×128` 坐标系 `NnDesk2BLogoCanvas`、原创几何 `DeviceOsBadge`、Win11 丝带 `HeroBloomCanvas`、实心防重影 `StableToastBanner` |
 | 顶层入口、路由宿主与横竖屏几何协调 | `NnDeskApp/App/*` | 串联主控台、沉浸远控（含会话内 `380pt` 工具抽屉）与独立工具页，按偏好执行 `UIWindowScene.requestGeometryUpdate` |
-| 三栏主控台与 1:1 UU 自适应设备详情页 | `NnDeskApp/Console/*` | 对照 `uu_kv_ios.png`：iPhone 紧凑视口 4 格动作条 + 4 列快速启动网格，iPad 宽视口 5 格动作条 + 6 列快速启动网格 |
+| 三栏主控台与自适应设备详情页 | `NnDeskApp/Console/*` | iPhone 紧凑视口 4 格动作条 + 4 列快速启动网格，iPad 宽视口 5 格动作条 + 6 列快速启动网格 |
 | 横屏沉浸远控视窗与零双发输入桥 | `NnDeskApp/Session/*`、`NnDeskIOSMedia/*` | `sampleBufferRenderer` 零拷贝硬解、`nndesk_audio_pull_f32_planar` 零锁平面音频、自定义 `UITextInput` 响应器与紧凑 PC 虚拟全键盘 |
 | 原生远程终端、断点续传文件与端口映射 | `NnDeskApp/Tools/*`、`NnDeskIOSPlatform/*` | SwiftUI `Canvas` 多标签终端 + 6×10 极客键盘、`NSFileCoordinator` `64KiB` 流式传输与 `.nndpart` 断点续传、`SFSafariViewController` 预览 |
 
@@ -91,7 +91,7 @@
 | `primaryForeground` | `0xFFFFFFFF` (`#FFFFFF`) | `0xFFFFFFFF` (`#FFFFFF`) | 实心 `accent` / `danger` 按钮与深色在线胶囊上的纯白文字 |
 | `success` | `0xFF16A34A` (`#16A34A`) | `0xFF22C55E` (`#22C55E`) | 直连信号满格、`BLAKE3 已校验` 文本与图标 |
 | `successDot` | `0xFF22C55E` (`#22C55E`) | `0xFF22C55E` (`#22C55E`) | 在线状态圆点、mDNS 活跃绿点 |
-| `successPillBg` | `0xFF111827` (`#111827`) | `0xFF1E2636` (`#1E2636`) | 对标 UU 远程的高对比 `● 在线` 状态胶囊底色 |
+| `successPillBg` | `0xFF111827` (`#111827`) | `0xFF1E2636` (`#1E2636`) | 高对比 `● 在线` 状态胶囊底色 |
 | `successPillBorder` | `0x2E0F172A` (`18% α`) | `0x24FFFFFF` (`14% α`) | `● 在线` 状态胶囊细描边 |
 | `warning` | `0xFFD97706` (`#D97706`) | `0xFFF59E0B` (`#F59E0B`) | `RELAY` 中继回退提示、弱网高延迟告警 |
 | `danger` | `0xFFDC2626` (`#DC2626`) | `0xFFF87171` (`#F87171`) | `退出远控`、`删除设备`、认证失败与传输错误 |
@@ -183,18 +183,18 @@
 └────────────┴────────────┴────────────┘
 ```
 
-### 3.1 Tab 1：「设备」列表页（`DevicesTabScreen`）与 1:1 UU 独立设备详情页（`DeviceDetailScreen`）
+### 3.1 Tab 1：「设备」列表页（`DevicesTabScreen`）与独立设备详情页（`DeviceDetailScreen`）
 
 - **设备列表页（`DevicesTabScreen`）**：
   - 顶栏（`56.dp`）：左侧 `24.dp` 2B 徽标 + `nnDesk` 品牌字样；右侧 `[口令快连]` 与静默旋转 `[刷新]`；若存在活跃远控会话则紧贴展示 `正在远控 <设备名> · 点击返回画面 [断开]`。
   - 清爽展示 `role == Host` 受控电脑卡片（按 `已收藏 ★ → 在线 → 离线` 排序，手机主控节点绝不混入），并在列表下方顺滑衔接同 Wi-Fi 实时发现的 **`局域网已发现电脑`** 快捷卡片；空状态卡片视觉重心舒展，无顶部大片空白失衡。
-  - 点击任意电脑卡片平滑进入全屏 **1:1 UU 式设备详情页（`DeviceDetailScreen`）**：
+  - 点击任意电脑卡片平滑进入全屏 **独立设备详情页（`DeviceDetailScreen`）**：
     1. **详情顶栏**：`<` 返回按钮 + `[● 在线]` / `[○ 离线]` 高对比状态胶囊 + 粗体电脑名称 + `⋮` 三点菜单（`刷新状态与应用`、`重命名电脑`、`设为/取消收藏`、`配置 WoL 物理地址`、二次确认 `删除设备`）。
     2. **一体化大圆角桌面预览 + 动作条卡片**：
        - 上方绘制多层立体贝塞尔 **Windows 11 流光丝带画布** + 底部柔和暗角遮罩 + 居中 **`进入桌面 ›`**（远控中显示 `返回远控画面 ›`；离线已配 MAC 显示 `远程开机 (WoL)`）；
        - 紧贴下方 **4 格平衡白底动作条**（宽屏平板 `>=560dp` 自动扩展第 5 格 `端口映射`）：**`文件传输` | `观看模式` | `终端` | `更多(⊞)`**；
        - 点击 **`更多(⊞)`** 弹出干净底部操作抽屉：**`端口映射`**（跳转 `PortForwardScreen`）、`锁定远端桌面`、`配置远程开机 MAC 地址`、二次确认 `重启远端电脑…` 与 `关闭远端电脑…`。
-    3. **下方 1:1 UU「`快速启动`」模块（`QuickLaunchAppsSection`）**：
+    3. **下方「`快速启动`」模块（`QuickLaunchAppsSection`）**：
        - 顶栏：左侧粗体标题 **`快速启动`** + 右侧 **`[⊞ 刷新应用]`** 胶囊；
        - 手机 4 列 / 平板 5 列网格展示通过 `listRemoteApps` 拉取的远端已安装桌面应用（按 `iconKey` / 应用名映射分类圆角矢量图标 + 单行省略名称）及末尾 **`+ 添加应用`**（支持配置自定义可执行路径与启动参数）；
        - 点击任意应用图标即调用 `launchRemoteApp` 拉起远端程序并自动进入远程桌面；未连接或离线时给出安静轻引导。
@@ -241,7 +241,7 @@
 
 ## 4. 横屏沉浸式远控会话窗规范（`ui/session/*`）
 
-远控会话视窗对标网易 UU 远程手机端核心操控体验：全屏纯黑底 `#000000` 衬托远端桌面，零常驻顶栏遮挡，所有高频控制一触即达。
+远控会话视窗聚焦移动端核心操控体验：全屏纯黑底 `#000000` 衬托远端桌面，零常驻顶栏遮挡，所有高频控制一触即达。
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -306,7 +306,7 @@
 ### 4.4 底部电脑组合键粘滞扩展栏（`ExtendedShortcutBar`）与防卡键闭环
 
 - **触发与贴合位置**：当用户唤起系统输入法（IME）或开启固定快捷栏时，紧贴 `imePadding()` 顶缘展示高 **`42.dp`** 的暗色玻璃扩展栏（`hudSurface` 底 + 顶缘 `1.dp hudBorder`）。
-- **键位排布（结合 UU 远程 `remote_keyboard_*.json` 移动端高频键位提炼）**：
+- **键位排布（按移动端高频操作提炼）**：
   - **左侧粘滞修饰键区**：`Ctrl` | `Alt` | `Win`（连接 macOS 主机时显示 `Cmd`）| `Shift`
   - **中部高频控制与方向区**：`Esc` | `Tab` | `←` `↑` `↓` `→` | `Del` | `Enter`
   - **右侧横向滑动组合胶囊区**：`Ctrl+C` | `Ctrl+V` | `Ctrl+X` | `Ctrl+Z` | `Ctrl+A` | `Alt+Tab` | `F1`–`F12` | 最右端固定 `[收起 ⌄]`
@@ -367,23 +367,7 @@
 
 ---
 
-## 7. 网易 UU 远程手机端（v4.50.0）模拟器实测与解包对标档案
-
-本规范在制定过程中对官方 `uuyc_4.50.0.apk`（`com.netease.uuremote`，包内 `Compose Multiplatform` 资源体系共 371 项 UI 资产与键位 JSON 配置）、`Pixel_8_API_35` 模拟器实机安装运行表现及移动端官方视觉（`uu_kv_android.png` / `uu_kv_ios.png`）进行了完整实测拆解与去噪裁剪：
-
-1. **客户端架构与 `Pixel_8_API_35` 模拟器实测结论**：
-   - `uuyc_4.50.0.apk` UI 层采用 Compose Multiplatform（入口 `ComposeMainActivity` + `assets/composeRes/`），原生库 `lib/` 仅打包 `arm64-v8a` 单一架构并含网易易盾壳（`lib39285EFA.so` + `assets/39285EFA.dex`）。在 `Pixel_8_API_35`（`system-images;android-35;google_apis;x86_64`，内置 `arm64-v8a` 二进制转译层，`ro.product.cpu.abilist=x86_64,arm64-v8a`）上实测可正常完成安装并零崩溃启动至 `ComposeMainActivity`；而我们自研的 **NNDesk Mobile** 从源头通过 `cargo ndk -t arm64-v8a -t x86_64` 原生双架构编译，无需转译损耗即可在真机与 `x86_64` 硬件加速模拟器满血运行。
-   - **首屏视觉与强制登录门禁对比**：实测 `uuyc_4.50.0.apk` 启动后采用全透明 Edge-to-Edge 状态栏、`#F5F6F8` 清爽冷灰底色、`10–12dp` 圆角全宽主操作按钮、柔和浅灰禁用态（`#E2E6ED` 底）与高可读性蓝色协议链接，与本规范 §2.2 语义色板高度契合；但 UU 远程手机端首屏强制要求手机号短信验证码或微信登录（无跳过入口，未登录无法使用局域网或协助口令），遵守安全红线停于该门禁页。这也印证了 **NNDesk Mobile** 坚持“启动直达三栏工作台、免登录即用局域网 mDNS 与 `nnd1:` 口令协助、自建服登录仅作免 PIN 设备同步”的纯粹工具体验优势。
-2. **吸收保留的标杆交互精华**：
-   - **主控台设备详情**：吸收官方实机图中的 `● 在线` 高对比深底绿点胶囊 + 圆角桌面预览卡居中 `进入桌面 ›` + 底部紧贴四格平衡工具条结构（在手机窄屏下由平板 5 格收敛为 4 格高频动作，避免文字折行拥挤）；
-   - **本地多形态光标与手势引导**：吸收包内 `ic_cursor_arrow / ibeam / hand / size_* / wait` 14 类光标资源与 `gesture_drag_mouse / gesture_scroll_roller / gesture_scale` 的三态指针交互；
-   - **键盘与极客终端布局**：参考包内 `assets/keyboard/remote_keyboard_landscape_win.json` 与 `terminal_keyboard_page1.json` 提炼出单行不挡画面的高频修饰粘滞键与终端符号条。
-3. **主动裁剪的商业化负担**：
-   - 彻底舍弃 UU 包内的 `plugin-cloud`（云电脑排队/计费）、`plugin-member`（VIP 皇冠/限免角标/U 币余额）与首页「快速启动游戏广告网格」，让 `nnDesk` 保持纯粹、清爽、零打扰的开源专业级工具质感。
-
----
-
-## 8. 多智能体视觉与真机/模拟器验收清单（供 `@android-qa` 核验）
+## 7. 视觉与真机/模拟器验收清单（供 `@android-qa` 核验）
 
 1. **零硬编码审计**：扫描 `ui/console/**`、`ui/session/**`、`ui/tools/**` 确认零 `Color(0x...)` 散落，浅色模式与深色模式切换时顶栏、卡片、四格动作条、连接框、控制中心抽屉、终端画布与文件传输列表对比度全部清晰达标。
 2. **三栏主控台闭环**：`设备` 页不含手机自身节点、卡片展开/收起流畅且四格动作真实可用；`远程协助` 页支持 `nnd1:` 整段口令智能拆填且**无“手机被控”假卡片**；`我的` 页可真实连通自建 `nndesk-server` 登录/同步/吊销退出。
@@ -391,11 +375,11 @@
 
 ---
 
-## 9. iOS / iPadOS 原生客户端（`xtool` 方案 B）架构与 Apple HIG 专项规范
+## 8. iOS / iPadOS 原生客户端（`xtool` 方案 B）架构与 Apple HIG 专项规范
 
 iOS / iPadOS 客户端位于 [`../ios/`](../ios/)，与 Android 客户端共享同一套 `nndesk-mobile-core` Rust 核心库及 §2 语义设计令牌，采用 **`xtool`（声明式 SwiftPM 打包）+ WSL2 Swift 6 全栈测试先行 + `macssh` 真机/模拟器签名终验** 的现代无 Xcode 锁死工程体系。
 
-### 9.1 `xtool` 双模工程架构与合规系统权限
+### 8.1 `xtool` 双模工程架构与合规系统权限
 
 1. **五层模块化拆分（单文件严格 `<= 500` 行）**：
    - `NnDeskMobileCoreFFI` & `NnDeskMobileCore`：UniFFI 生成的 Swift 绑定与实时音视频 C-ABI 伞头（`c_media_bridge.h`）；`Package.swift` 在存在 `Frameworks/NnDeskMobileCoreFFI.xcframework` 时自动走零 `unsafeFlags` 的 `.binaryTarget` 供 `xtool` 签名打包，在 WSL2 Linux 设置 `NNDESK_SWIFT_HOST_FFI=1` 时自动切换链接本地 `libnndesk_mobile_core.a` 执行真机级跨语言 E2E 联调；
@@ -406,21 +390,21 @@ iOS / iPadOS 客户端位于 [`../ios/`](../ios/)，与 Android 客户端共享�
    - `Resources/NnDeskApp.entitlements` 保持纯净空字典，绝不声明免费 Apple Developer 个人账号禁止签名的受限私有项（如 `com.apple.developer.networking.multicast` 或未授权 `keychain-access-groups`）；局域网发现统一通过 `Info.plist` 的 `NSLocalNetworkUsageDescription` + `NSBonjourServices`（`_nndesk._tcp`、`_iroh._udp`）驱动 `NWBrowser`；
    - `KeychainMasterKeyProvider` 采用 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` 硬件级保护，并结合应用沙盒首次安装标记文件识别“卸载重装后沙盒 Vault 已清空但旧 Keychain 条目残留”的生命周期场景，平滑轮换新主密钥，根绝重装后解密死锁。
 
-### 9.2 Apple HIG 视觉映射与 iPhone / iPad 自适应布局（1:1 对照 `uu_kv_ios.png`）
+### 8.2 Apple HIG 视觉映射与 iPhone / iPad 自适应布局
 
 1. **唯一色板真值与 `UIWindowScene` 明暗同步（`Theme/`）**：
    - `NnDeskPalette.swift` 是全 iOS 仓**唯一**将 `NnDeskRgba` 转换为 `SwiftUI.Color` 与 `UIColor` 的文件，业务视图零 `Color(red:...)` / `UIColor(...)` / `#colorLiteral`；
    - `NnDeskThemeScope` 同时注入 SwiftUI `.preferredColorScheme` 并在主线程同步当前活跃 `UIWindowScene.windows` 的 `overrideUserInterfaceStyle`（`.unspecified` / `.light` / `.dark`），确保弹出原生 `.sheet`、`confirmationDialog`、`UIDocumentPicker` 或 `SFSafariViewController` 时状态栏图标与弹窗底色零串色隐身；同时联合读取 `@Environment(\.accessibilityReduceMotion)` 与应用内「减少动态效果」偏好控制 `140ms` 动画门禁。
-2. **1:1 UU 设备详情页视口自适应（`Console/DeviceDetailView.swift` & `QuickLaunchGridSection.swift`）**：
+2. **设备详情页视口自适应（`Console/DeviceDetailView.swift` & `QuickLaunchGridSection.swift`）**：
    - **详情顶栏**：`<` 返回 + `[● 在线]` 高对比深底绿点胶囊 + 粗体主机名 + 收藏星标 + `⋯` 菜单（刷新状态与应用、重命名、收藏置顶、配置/发送 WoL、二次确认删除）；
    - **一体化大卡片自适应动作条**：上半为 Win11 蓝色丝带流光画布 `HeroBloomCanvas` 居中悬浮毛玻璃 `进入桌面 ›`（离线支持一键 WoL 或配置 MAC）；下半一体动作条在 **iPhone 紧凑视口（`horizontalSizeClass == .compact && width < 560pt`）显示 4 格 `文件传输 | 观看模式 | 终端 | 更多`**，在 **iPad 或横屏宽视口（`horizontalSizeClass == .regular || width >= 560pt`）自动升格为 5 格 `文件传输 | 观看模式 | 终端 | 端口映射 | 更多`**；
-   - **快速启动应用网格**：标题行左侧 `快速启动` + 右侧 `[⊞ 刷新应用]` 胶囊；网格列数按视口自适应为 **iPhone 4 列 / iPad 宽屏 6 列**（严格对齐 `uu_kv_ios.png` 实机比例），内置 10 类精致渐变圆角图标、末尾 `+ 添加应用` 自定义启动路径弹窗及长按移除自定义项。
+   - **快速启动应用网格**：标题行左侧 `快速启动` + 右侧 `[⊞ 刷新应用]` 胶囊；网格列数按视口自适应为 **iPhone 4 列 / iPad 宽屏 6 列**，内置 10 类精致渐变圆角图标、末尾 `+ 添加应用` 自定义启动路径弹窗及长按移除自定义项。
 3. **横屏沉浸视口、推屏避让与零双发中文输入（`Session/`）**：
    - 进入远控默认启用 `.persistentSystemOverlays(.hidden)` 自动隐去底部 Home Indicator、避让灵动岛安全区，并按偏好调用 `UIWindowScene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))` 平滑切入横屏，退出会话恢复竖屏；
    - 上层独立 `.clipped()` 视口容器共置硬解视频层、0ms 本地矢量/RGBA 位图光标与触控手势层；呼出内置紧凑 PC 虚拟全键盘或系统输入法时，视口跟随当前光标热点自动推屏上移避让，且光标严格裁剪在视口内绝不穿透覆盖下方键盘；
    - 自定义 `UIControl: UIKeyInput, UITextInput` 输入桥：`hasText` 恒返回 `true` 确保空缓冲下退格键永不失效，`setMarkedText` 仅刷新拼音组词预览胶囊绝不提前发包，`insertText` 单次精确提交上屏文本，外接物理键盘通过 `pressesBegan` 按 `UIKeyboardHIDUsage` 直发 USB HID 键码。
 
-### 9.3 零拷贝硬解视频、零锁平面音频与安全作用域断点续传
+### 8.3 零拷贝硬解视频、零锁平面音频与安全作用域断点续传
 
 1. **锁外投递 + `sampleBufferRenderer` 零拷贝硬解**：
    - Rust `SessionMediaEngine` 在锁内补齐 `VPS/SPS/PPS` 后先显式 `drop(guard)` 释放互斥锁，再在锁外通过 `MobileVideoFrameSink` 回调 Swift 高优串行队列，根绝跨 FFI 回调重入死锁与 QUIC 接收泵反压；

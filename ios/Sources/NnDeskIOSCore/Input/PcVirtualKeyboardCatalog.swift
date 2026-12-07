@@ -80,7 +80,7 @@ public struct PcKeySpec: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 对标网易 UU 远程紧凑横屏 PC 键盘的 5 行双页目录真值表。
+/// 紧凑横屏 PC 虚拟全键盘 5 行双页目录真值表。
 public enum PcVirtualKeyboardCatalog {
     /// 主键位页（5 行：`Esc+数字`、`Tab+QWERTY`、`Caps+ASDF+Enter`、`Shift+ZXCV+⌫`、`Ctrl/Win/Alt/Space/方向键`）。
     public static let mainPageRows: [[PcKeySpec]] = [

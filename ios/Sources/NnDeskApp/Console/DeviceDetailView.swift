@@ -3,7 +3,7 @@
 import NnDeskIOSCore
 import SwiftUI
 
-/// 1:1 对照 `uu_kv_ios.png` 的独立设备详情页：
+/// iOS / iPadOS 自适应独立设备详情页：
 /// - 顶栏：`<` 返回 + `● 在线` 胶囊 + 粗体主机名 + 收藏星标 + `⋯` 菜单；
 /// - 一体化大卡片：上半 Win11 蓝色丝带流光画布悬浮 `进入桌面 ›`，下半一体动作条（iPhone 4 格 / iPad 宽视口 5 格含端口映射）；
 /// - 下方紧接 `QuickLaunchGridSection`（iPhone 4 列 / iPad 6 列）。

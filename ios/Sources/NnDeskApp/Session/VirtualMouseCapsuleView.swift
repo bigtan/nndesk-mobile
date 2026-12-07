@@ -5,7 +5,7 @@ import NnDeskIOSCore
 import SwiftUI
 import UIKit
 
-/// 自由拖拽虚拟鼠标快捷悬浮胶囊（`VirtualMouseCapsuleView`，1:1 对标 UU 远程）：
+/// 自由拖拽虚拟鼠标快捷悬浮胶囊（`VirtualMouseCapsuleView`）：
 /// - 集成拖拽握把、左键单击、左键拖拽锁定开关、高精度连续搓动滚轮、右键单击与一键收起；
 /// - **零卡键释放红线**：当胶囊隐藏、销毁、切入 `观看模式` 或会话脱离 `streaming` 时，
 ///   若左键拖拽锁处于按下态，立即强制补发左键抬起并归零锁定标志。

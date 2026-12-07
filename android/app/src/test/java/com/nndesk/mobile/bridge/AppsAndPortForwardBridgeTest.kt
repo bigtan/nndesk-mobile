@@ -10,7 +10,7 @@ import org.junit.Test
 class AppsAndPortForwardBridgeTest {
 
     @Test
-    fun `port forward presets cover all 7 UU quick templates and map SSH 22 to 10022`() {
+    fun `port forward presets cover all 7 quick templates and map SSH 22 to 10022`() {
         val labels = PortForwardPresetUi.DEFAULT_PRESETS.map { it.label }
         assertEquals(
             listOf(

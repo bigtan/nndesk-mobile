@@ -1,5 +1,5 @@
 //! 移动端本地 TCP 端口映射客户端（`MobilePortForwardClient`）：
-//! 1:1 复刻「更多 -> 端口映射」，复用 `PortForwardService` 与 Plane 3 `BulkChannelKind::PortForward`，
+//! 「更多 -> 端口映射」移动端核心实现，复用 `PortForwardService` 与 Plane 3 `BulkChannelKind::PortForward`，
 //! 提供特权/冲突端口智能检测与推荐、本地 `127.0.0.1` 监听转发、实时活跃连接回调与零残留 Socket 释放。
 //!
 //! @author kongweiguang

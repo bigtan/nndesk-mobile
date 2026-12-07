@@ -166,7 +166,7 @@ public struct TerminalGeekKeySpec: Identifiable, Equatable, Hashable, Sendable {
 
 /// 终端 VT100 / xterm 字节序列编码器与 6×10 极客键盘目录。
 public enum TerminalGeekKeyboardCatalog {
-    /// 1:1 复刻 UU 终端键盘 `terminal_keyboard_page1.json` 的 6 行 × 10 权重网格。
+    /// 6 行 × 10 权重网格的内置紧凑极客终端键盘目录。
     public static let rows: [[TerminalGeekKeySpec]] = [
         [
             TerminalGeekKeySpec(id: "esc", primaryLabel: "Esc", kind: .special, specialKeyName: "escape"),

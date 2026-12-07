@@ -60,7 +60,7 @@ import com.nndesk.mobile.bridge.PortForwardUiState
 import com.nndesk.mobile.theme.NnDeskTheme
 
 /**
- * 1:1 复刻网易 UU 远程「端口映射」独立全屏页 / 远控会话内 `380.dp` 右侧滑出抽屉：
+ * 「端口映射」独立全屏页 / 远控会话内 `380.dp` 右侧滑出抽屉：
  * - 签名严格对齐 `navigation` 与 `FileTransferScreen` 契约；
  * - 提供 `Web 5173 / 8080 / 3000 / SSH 22 / RDP 3389 / MySQL 3306 / Redis 6379` 常用服务一键模板胶囊；
  * - 支持自定义「手机本地端口 ↔ 远端目标 IP:端口（默认 `127.0.0.1`）」、特权端口与冲突智能推荐；

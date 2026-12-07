@@ -7,7 +7,7 @@ import org.junit.Test
 
 /**
  * [PcVirtualKeyboardCatalog] 与 [PcKeySpec] 的外置 JVM 单元测试：
- * 核验 1:1 UU 内置紧凑 PC 键盘的主键位页、Fn/符号扩展页、Shift 态上档符号切换与真实 `Shift+HID` 线缆指令。
+ * 核验内置紧凑 PC 键盘的主键位页、Fn/符号扩展页、Shift 态上档符号切换与真实 `Shift+HID` 线缆指令。
  */
 class PcVirtualKeyboardModelTest {
 

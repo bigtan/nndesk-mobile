@@ -2,7 +2,7 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SwiftUI
 
-/// 1:1 复刻 UU 远程 / Windows 11 Bloom 蓝色丝带流光桌面预览画布（含离线深灰态）。
+/// Windows 11 Bloom 蓝色丝带流光桌面预览画布（含离线深灰态）。
 ///
 /// 设计原因与约束：
 /// - 在线态绘制清透天空衬底 + 5 层三次贝塞尔立体折叠宝蓝花瓣丝带 + 底部暗角遮罩，

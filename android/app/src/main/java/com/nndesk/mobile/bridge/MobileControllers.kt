@@ -247,7 +247,7 @@ interface FileTransferController {
 }
 
 /**
- * 移动端本地 TCP 端口映射控制器契约（由 `@ui-uu-tools` 的 `PortForwardScreen` 消费，支持全屏独立页与会话内 `380.dp` 抽屉）。
+ * 移动端本地 TCP 端口映射控制器契约（由 `PortForwardScreen` 消费，支持全屏独立页与会话内 `380.dp` 抽屉）。
  */
 interface PortForwardController {
     val state: StateFlow<PortForwardUiState>

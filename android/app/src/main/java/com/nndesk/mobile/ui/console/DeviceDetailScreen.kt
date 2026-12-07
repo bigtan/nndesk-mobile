@@ -48,7 +48,7 @@ import com.nndesk.mobile.ui.components.ConfirmActionDialog
 import com.nndesk.mobile.ui.components.SingleInputDialog
 
 /**
- * 1:1 复刻网易 UU 远程手机端的独立设备详情页（`uu_kv_android.png`）：
+ * 移动端独立设备详情页：
  * 1. 顶栏：`<` 返回 + `[● 在线]` / `[○ 离线]` 状态胶囊 + 粗体电脑名称 + `⋮` 三点菜单；
  * 2. 一体化大圆角桌面预览卡：Windows 11 流光丝带画布 + `进入桌面 ›` + 4 格/宽屏 5 格平衡白底动作条；
  * 3. `更多(⊞)` 干净底部抽屉：端口映射、锁定远端桌面、配置 WoL MAC、重启/关机二次确认；

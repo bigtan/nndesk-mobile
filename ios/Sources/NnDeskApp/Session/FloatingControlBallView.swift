@@ -4,7 +4,7 @@ import Foundation
 import NnDeskIOSCore
 import SwiftUI
 
-/// 横屏沉浸式远控贴边磁吸悬浮球（`FloatingControlBallView`，1:1 对标 UU 远程）：
+/// 横屏沉浸式远控贴边磁吸悬浮球（`FloatingControlBallView`）：
 /// - 活跃态展示 `[2B 矢量徽标 · ● XXms]` 一体化信号微胶囊；
 /// - 连续 `3000ms` 无触碰自动收拢为紧凑圆球、降透至 `0.42` 并向吸附边微收 `10pt`；
 /// - `观看模式`（`viewOnly`）自动将徽标切换为高辨识度琥珀安全锁；

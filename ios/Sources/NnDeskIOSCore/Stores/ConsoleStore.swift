@@ -3,7 +3,7 @@
 import Foundation
 import Observation
 
-/// 三栏主控台（设备列表、1:1 UU 设备详情与快速启动、远程协助口令拆填、自建服账号与设置）状态容器。
+/// 三栏主控台（设备列表、独立设备详情与快速启动、远程协助口令拆填、自建服账号与设置）状态容器。
 @Observable
 @MainActor
 public final class ConsoleStore {

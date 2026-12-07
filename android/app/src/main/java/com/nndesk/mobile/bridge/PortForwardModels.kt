@@ -28,7 +28,7 @@ data class LocalPortCheckUi(
 )
 
 /**
- * 对标网易 UU 远程「端口映射」常用服务一键模板胶囊模型。
+ * 「端口映射」常用服务一键模板胶囊模型。
  */
 @Immutable
 data class PortForwardPresetUi(

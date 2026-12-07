@@ -5,7 +5,7 @@ import NnDeskIOSCore
 import SwiftUI
 import UIKit
 
-/// 内置 `6 × 10` 等宽极客终端全键盘（`TerminalGeekKeyboardView`，1:1 对齐 UU `terminal_keyboard_page1.json`）：
+/// 内置 `6 × 10` 等宽极客终端全键盘（`TerminalGeekKeyboardView`）：
 /// - 每行键宽权重之和恒为 `10.0`，在任意 iPhone / iPad 横竖屏宽度下严丝合缝对齐；
 /// - 零英文自动纠错、零候选词劫持，直发 VT100 / xterm 字节序列；
 /// - `Shift / Ctrl / Alt` 均支持单击单次粘滞（`Latched`）与 `300ms` 双击常驻锁定（`Locked`）；

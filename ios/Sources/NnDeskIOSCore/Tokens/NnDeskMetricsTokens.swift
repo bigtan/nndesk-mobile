@@ -78,7 +78,7 @@ public struct NnDeskMetricsTokens: Equatable, Sendable {
         isRegularHorizontalClass || viewportWidthPt >= wideActionStripBreakpointPt
     }
 
-    /// 根据视口宽度与尺寸类返回设备详情页「快速启动」应用网格列数（iPhone 4 列 / iPad 宽屏 6 列，1:1 对齐 `uu_kv_ios.png`）。
+    /// 根据视口宽度与尺寸类返回设备详情页「快速启动」应用网格列数（iPhone 4 列 / iPad 宽屏 6 列）。
     public static func quickLaunchGridColumns(
         isRegularHorizontalClass: Bool,
         viewportWidthPt: Double

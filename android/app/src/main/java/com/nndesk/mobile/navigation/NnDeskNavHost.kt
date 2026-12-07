@@ -53,7 +53,7 @@ private enum class InSessionOverlayKind {
 
 /**
  * 应用全局导航宿主：
- * 1. 串联三栏主控台（含独立 UU 设备详情页）、横屏沉浸式远控会话窗、独立远程终端、独立文件传输与独立端口映射页；
+ * 1. 串联三栏主控台（含独立设备详情页）、横屏沉浸式远控会话窗、独立远程终端、独立文件传输与独立端口映射页；
  * 2. 在远控会话内按需叠加 `FileTransferScreen`、`PortForwardScreen`（右侧 `380.dp` 抽屉）或 `RemoteTerminalScreen`，并向会话同步 `externalOverlayOpen` 消除背景 HUD 重影；
  * 3. 自动管理屏幕横竖方向切换、系统状态栏/导航栏沉浸隐藏与恢复对比度。
  */

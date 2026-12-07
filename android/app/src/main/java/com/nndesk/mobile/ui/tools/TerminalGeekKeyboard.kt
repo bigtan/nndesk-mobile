@@ -54,7 +54,7 @@ private const val REPEAT_INITIAL_DELAY_MS = 380L
 private const val REPEAT_INTERVAL_MS = 65L
 
 /**
- * 1:1 复刻网易 UU 远程手机端 `terminal_keyboard_page1.json` 的内置紧凑极客终端全键盘。
+ * 内置紧凑极客终端全键盘（6 行 × 10 单位等宽网格）。
  *
  * 设计原因与核心特性：
  * - 零英文自动纠错、零候选词劫持，敲命令、路径、管道、重定向与快捷键直通 PTY；

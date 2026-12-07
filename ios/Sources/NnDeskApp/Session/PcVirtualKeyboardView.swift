@@ -5,7 +5,7 @@ import NnDeskIOSCore
 import SwiftUI
 import UIKit
 
-/// 内置半透明紧凑 PC 虚拟全键盘（`PcVirtualKeyboardView`，1:1 对标 UU 远程）：
+/// 内置半透明紧凑 PC 虚拟全键盘（`PcVirtualKeyboardView`）：
 /// - 横屏高度严格控制在约 `36%–38%` 屏高，避免系统输入法遮挡大半远端桌面且杜绝英文命令被中文候选词劫持；
 /// - 支持 `主键盘` / `Fn · 符号` 双页秒切、数字行与符号键随 `Shift` 动态显示上档符号（未按 Shift 右上角弱标提示）、
 ///   `Win/Cmd` 与 `Alt/Opt` 随 macOS 主机自适应、三态粘滞高亮（`Idle / Latched / Locked`）与 `Caps` 锁定指示；

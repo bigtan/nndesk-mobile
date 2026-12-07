@@ -6,7 +6,7 @@ import NnDeskIOSPlatform
 import SwiftUI
 import UIKit
 
-/// 横屏右侧 `336pt` 侧滑抽屉 / 竖屏底弹控制中心主面板（`ControlCenterSheetView`，1:1 对标 UU 远程）：
+/// 横屏右侧 `336pt` 侧滑抽屉 / 竖屏底弹控制中心主面板（`ControlCenterSheetView`）：
 /// - 置顶固定非滚动连接头栏：**完整双行展示主机名、`LAN P2P · XXms · XXfps` 与 `1920×1080 · HEVC`（零省略号腰斩截断）** + 危险红 `退出远控`；
 /// - 三态操控模式分段切换（`鼠标指针 | 触屏直点 | 观看模式`）+ `虚拟鼠标快捷胶囊` 开关；
 /// - `6+1` 高频工具宫格（虚拟键盘、剪贴板同步、文件传输、远程终端、端口映射、复位视角/刷新画面、横竖屏切换）；

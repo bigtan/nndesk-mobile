@@ -39,7 +39,7 @@ import kotlinx.coroutines.launch
  * 沉浸式远程桌面会话顶层视窗（`RemoteSessionScreen`）：
  * 1. **可视区严格分栏与物理防越界裁剪**：视频画布与 0ms `CursorOverlay` 严格置于底部键盘面板上方的 `clipToBounds()` 可视区内，
  *    从布局根源杜绝远端鼠标光标越界画到虚拟键盘或抽屉按键上；
- * 2. **1:1 UU 内置紧凑 PC 虚拟全键盘 + 系统输入法双模无缝切换**：点击「虚拟键盘」默认优先呼出仅占底约 `36%` 的
+ * 2. **内置紧凑 PC 虚拟全键盘 + 系统输入法双模无缝切换**：点击「虚拟键盘」默认优先呼出仅占底约 `36%` 的
  *    半透毛玻璃 PC 全键盘（`PcVirtualKeyboard`），顶栏一键切换系统中文/语音输入法与紧凑扩展栏；
  * 3. **键盘展开自动推屏跟随与 `1.0x` 垂直拖动**：当键盘面板展开缩小可视高度时，自动根据当前光标归一化 `Y` 坐标将远端画面平滑上移聚焦，
  *    收起键盘后平滑归位；
@@ -350,7 +350,7 @@ fun RemoteSessionScreen(
                     onDismissBanner = { controller.dismissBanner() },
                 )
 
-                // 第 4 层：可选 UU 虚拟鼠标左右键 / 拖拽锁 / 滚轮悬浮小胶囊
+                // 第 4 层：可选虚拟鼠标左右键 / 拖拽锁 / 滚轮悬浮小胶囊
                 VirtualMouseFloatingPad(
                     visible = showVirtualMousePad && !anyOverlayOpen,
                     canSendRemoteInput = canSendInput,

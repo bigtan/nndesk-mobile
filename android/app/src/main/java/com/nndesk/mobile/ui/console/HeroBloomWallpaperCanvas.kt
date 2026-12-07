@@ -38,7 +38,7 @@ import com.nndesk.mobile.theme.NnDeskTheme
 import com.nndesk.mobile.ui.components.FrostedHeroButton
 
 /**
- * 1:1 复刻网易 UU 远程设备详情页顶部的 Windows 11 Bloom 流光丝带桌面预览画布：
+ * 设备详情页顶部的 Windows 11 Bloom 流光丝带桌面预览画布：
  * - 在线态：多层三次贝塞尔流光丝带叠加底部细腻暗色渐变遮罩，整卡热区与底部 `进入桌面 ›` 一触即入；
  * - 远控活跃态：居中展示醒目 `返回远控画面 ›`；
  * - 离线态：降饱和深灰画布，已配 MAC 时居中提供 `远程开机 (WoL)`，未配时提供轻量配置入口。
