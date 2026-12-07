@@ -7,6 +7,7 @@
   <p>Shared Rust + Iroh 1.5 P2P core · Native hardware decoding · Immersive touch control &amp; built-in toolbox</p>
   <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
   <p>
+    <a href="#screenshots">Screenshots</a> ·
     <a href="#core-capabilities">Core Capabilities</a> ·
     <a href="#project-structure">Project Structure</a> ·
     <a href="#platform-support">Platforms</a> ·
@@ -16,9 +17,43 @@
   </p>
 </div>
 
+![nnDesk Mobile landscape remote desktop session: live 1080p HEVC hardware-decoded viewport over LAN P2P (59 fps) and floating Control Center sheet](docs/assets/readme/session-control-center.png)
+
 **nnDesk Mobile** is the official native mobile client for the open-source remote desktop application [**nnDesk**](https://github.com/kongweiguang/nndesk). Built with **Jetpack Compose** on Android and **Swift 6 + SwiftUI** on iOS / iPadOS, both platforms share a single Rust runtime (`nndesk-mobile-core`).
 
 Designed as a **controller-only client**, nnDesk Mobile focuses on controlling desktops from phones and tablets, transferring files, running remote terminals, and managing local TCP port forwarding. Connect directly over LAN via mDNS or Quick Assist tickets without an account, or sign in to a self-hosted [**nnDesk Server**](https://github.com/kongweiguang/nndesk-server) to sync your desktop inventory and establish passwordless same-account connections.
+
+<sub>Captured from native nnDesk Mobile running on Android (Pixel 8, API 35) connected live to nnDesk Desktop over Iroh 1.5 P2P.</sub>
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/assets/readme/device-detail.png" alt="Device Detail with quick actions and quick launch" /><br />
+      <sub><b>Device Detail</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/readme/quick-assist.png" alt="Quick Assist ticket parser and LAN mDNS discovery" /><br />
+      <sub><b>Quick Assist &amp; LAN Discovery</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/readme/devices.png" alt="My Devices online list" /><br />
+      <sub><b>Devices Console</b></sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>View more screenshots (Built-In PC Virtual Keyboard / Remote Terminal &amp; Geek Keyboard)</summary>
+
+<br />
+
+![nnDesk Mobile built-in compact PC virtual full keyboard with viewport avoidance and 3ms LAN P2P stream](docs/assets/readme/session-keyboard.png)
+
+![nnDesk Mobile native multi-tab Remote Terminal with shortcut bar and built-in 6x10 geek keyboard](docs/assets/readme/remote-terminal.png)
+
+</details>
 
 ## Core Capabilities
 

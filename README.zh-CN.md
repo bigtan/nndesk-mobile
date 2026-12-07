@@ -7,6 +7,7 @@
   <p>共享 Rust + Iroh 1.5 P2P 内核 · 原生硬件解码 · 沉浸式触控远控与内置工具箱</p>
   <p><a href="README.md">English</a> · <strong>简体中文</strong></p>
   <p>
+    <a href="#界面一览">界面一览</a> ·
     <a href="#核心能力">核心能力</a> ·
     <a href="#项目结构">项目结构</a> ·
     <a href="#平台支持">平台支持</a> ·
@@ -16,9 +17,43 @@
   </p>
 </div>
 
+![nnDesk Mobile 横屏沉浸远控实机截图：局域网 P2P 59fps 实时 1080p HEVC 硬解画面与控制中心抽屉](docs/assets/readme/session-control-center.png)
+
 **nnDesk Mobile** 是开源远程桌面软件 [**nnDesk**](https://github.com/kongweiguang/nndesk) 的官方移动端客户端，面向 Android（Jetpack Compose）与 iOS / iPadOS（Swift 6 + SwiftUI）构建，底层共享同一套 Rust 内核（`nndesk-mobile-core`）。
 
 客户端定位于**纯主控端**，专注用手机和平板远程操控电脑、传输文件、操作远程终端以及配置 TCP 端口映射。无需注册账号即可通过局域网 mDNS 或协助口令直连桌面端，也可以接入自建服务端 [**nnDesk Server**](https://github.com/kongweiguang/nndesk-server)，同步同账号电脑列表并发起免密信任连接。
+
+<sub>Android（Pixel 8 / API 35）实机界面实拍，通过 Iroh 1.5 P2P 直连 nnDesk 桌面端。</sub>
+
+## 界面一览
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/assets/readme/device-detail.png" alt="设备详情页：桌面预览卡、快捷动作条与快速启动" /><br />
+      <sub><b>设备详情</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/readme/quick-assist.png" alt="远程协助页：口令自动拆填、最近连接与局域网 mDNS 自动发现" /><br />
+      <sub><b>远程协助与局域网发现</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/readme/devices.png" alt="设备主控台列表" /><br />
+      <sub><b>设备主控台</b></sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>查看更多实机截图（内置紧凑 PC 虚拟全键盘 / 远程终端与 6×10 极客键盘）</summary>
+
+<br />
+
+![nnDesk Mobile 内置紧凑 PC 虚拟全键盘、视口推屏避让与 3ms LAN P2P 实时画面](docs/assets/readme/session-keyboard.png)
+
+![nnDesk Mobile 原生多标签远程终端、快捷指令条与内置 6×10 极客全键盘](docs/assets/readme/remote-terminal.png)
+
+</details>
 
 ## 核心能力
 
