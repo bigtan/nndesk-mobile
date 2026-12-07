@@ -89,7 +89,15 @@ let package = Package(
             name: "NnDeskMobileCore",
             dependencies: ["NnDeskMobileCoreFFI"],
             path: "Sources/NnDeskMobileCore",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                // 静态库 libnndesk_mobile_core.a 中的 n0-dns-resolver 与 netdev 依赖 Apple 系统网络/DNS 库，
+                // SwiftPM 不会从 .a 自动传递这些链接参数，需通过安全声明显式链接（零 unsafeFlags）。
+                .linkedFramework("SystemConfiguration", .when(platforms: [.iOS, .macOS])),
+                .linkedFramework("CoreFoundation", .when(platforms: [.iOS, .macOS])),
+                .linkedFramework("Security", .when(platforms: [.iOS, .macOS])),
+                .linkedLibrary("resolv", .when(platforms: [.iOS, .macOS])),
+            ]
         ),
         .target(
             name: "NnDeskIOSCore",
