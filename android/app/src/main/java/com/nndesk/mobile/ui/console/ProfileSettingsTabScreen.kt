@@ -41,6 +41,7 @@ import com.nndesk.mobile.bridge.shortenEndpointId
 import com.nndesk.mobile.theme.NnDeskTheme
 import com.nndesk.mobile.theme.NnDeskThemeMode
 import com.nndesk.mobile.ui.components.ConfirmActionDialog
+import com.nndesk.mobile.ui.components.LinkDiagnosisCard
 import com.nndesk.mobile.ui.components.OutlineActionButton
 import com.nndesk.mobile.ui.components.PrimaryActionButton
 
@@ -111,10 +112,17 @@ fun ProfileSettingsTabScreen(
                         color = colors.muted,
                     )
                     Text(
-                        text = "已同步 ${account.syncedDeviceCount} 台受控电脑 · 同账号免验证码直连已就绪",
+                        text = account.displaySyncStatusLine,
                         style = NnDeskTheme.typography.xs,
-                        color = colors.success,
+                        color = if (account.isLegacyServerMode) colors.warning else colors.success,
                     )
+                    if (account.isLegacyServerMode) {
+                        Text(
+                            text = "服务端版本偏旧，暂不支持同账号免密直连；升级 nndesk-server 至 v0.1.1+ 后点击「立即同步」即可开启。",
+                            style = NnDeskTheme.typography.micro,
+                            color = colors.muted,
+                        )
+                    }
                 }
 
                 Row(
@@ -281,8 +289,9 @@ fun ProfileSettingsTabScreen(
             Text(text = "默认操控模式", style = NnDeskTheme.typography.smMedium, color = colors.muted)
             SegmentedOptionRow(
                 options = listOf(
-                    SessionInteractionMode.POINTER to "鼠标指针 (推荐)",
+                    SessionInteractionMode.POINTER to "鼠标指针",
                     SessionInteractionMode.TOUCH to "触屏直点",
+                    SessionInteractionMode.SCROLL to "单指滚屏",
                 ),
                 selected = prefs.defaultInteractionMode,
                 onSelect = { mode ->
@@ -413,6 +422,17 @@ fun ProfileSettingsTabScreen(
                     color = colors.accent,
                 )
             }
+
+            HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+            LinkDiagnosisCard(
+                diagnosis = state.localLinkDiagnosis,
+                loading = state.localLinkDiagnosing,
+                title = "本机网络环境体检",
+                onRunDiagnosis = bridge::runLocalLinkDiagnosis,
+                onCopyProxyRules = { label, text -> bridge.copyTextToClipboard(label, text) },
+                onCopyAiPrompt = { label, text -> bridge.copyTextToClipboard(label, text) },
+            )
 
             OutlineActionButton(
                 text = "导出并分享诊断日志",

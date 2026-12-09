@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,6 +57,10 @@ fun SessionTopStatusOverlay(
     onDismissBanner: () -> Unit,
     modifier: Modifier = Modifier,
     overlayOpen: Boolean = false,
+    inputElevationRequired: Boolean = false,
+    inputElevationPending: Boolean = false,
+    onRequestInputElevation: () -> Unit = {},
+    onDismissInputElevation: () -> Unit = {},
 ) {
     if (overlayOpen) return
 
@@ -195,6 +200,16 @@ fun SessionTopStatusOverlay(
                 }
             }
 
+            if (inputElevationRequired && phase == SessionLifecyclePhase.STREAMING &&
+                interactionMode != SessionInteractionMode.VIEW_ONLY
+            ) {
+                InputElevationBanner(
+                    pending = inputElevationPending,
+                    onRequest = onRequestInputElevation,
+                    onDismiss = onDismissInputElevation,
+                )
+            }
+
             if (!bannerMessage.isNullOrBlank()) {
                 Row(
                     modifier = Modifier
@@ -226,6 +241,74 @@ fun SessionTopStatusOverlay(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Windows UIPI / 高权限窗口受限横幅（对齐 iOS `RemoteSessionView` 顶缘可操作提示条）。
+ *
+ * 设计原因：被控端前台是管理员/UAC 窗口时普通用户态注入会被 UIPI 静默丢弃，用户只会感觉「点不动」，
+ * 因此用顶缘非阻塞横幅解释原因并提供一键 `[启用高权限控制]`；等待服务接管期间按钮原位变为
+ * 「等待远端确认…」并禁用，防止重复请求（30s 超时由会话控制器复位）。按钮与关闭项热区均 >= 48dp。
+ */
+@Composable
+private fun InputElevationBanner(
+    pending: Boolean,
+    onRequest: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = NnDeskTheme.colors
+    val typography = NnDeskTheme.typography
+    val shapes = NnDeskTheme.shapes
+    val metrics = NnDeskTheme.metrics
+    Row(
+        modifier = Modifier
+            .clip(shapes.pill)
+            .background(colors.hudSurface)
+            .border(metrics.hairline, colors.warning, shapes.pill)
+            .padding(start = 14.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Shield,
+            contentDescription = null,
+            tint = colors.warning,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = "远端为管理员窗口，普通权限无法操控",
+            style = typography.xs,
+            color = colors.hudForeground,
+        )
+        Box(
+            modifier = Modifier
+                .heightIn(min = metrics.minTouchTarget)
+                .clip(shapes.sm)
+                .clickable(enabled = !pending, role = Role.Button, onClick = onRequest)
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (pending) "等待远端确认…" else "启用高权限控制",
+                style = typography.smMedium,
+                color = if (pending) colors.subtle else colors.accent,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(metrics.minTouchTarget)
+                .clip(shapes.pill)
+                .clickable(role = Role.Button, onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Close,
+                contentDescription = "关闭高权限提示",
+                tint = colors.muted,
+                modifier = Modifier.size(14.dp),
+            )
         }
     }
 }

@@ -159,6 +159,9 @@ fun NnDeskNavHost(
                         session.disconnect()
                         navController.popBackStack(NnDeskRoutes.CONSOLE, inclusive = false)
                     },
+                    onMinimizeToConsole = {
+                        navController.popBackStack(NnDeskRoutes.CONSOLE, inclusive = false)
+                    },
                 )
             }
         }
@@ -245,12 +248,16 @@ fun NnDeskNavHost(
 
 /**
  * 远控会话路由宿主容器：管理沉浸式全屏横竖屏切换，并在会话画面上方按需弹出文件抽屉、端口映射抽屉或终端层。
+ *
+ * 约束：`onMinimizeToConsole` 仅弹出路由并恢复系统栏与竖屏方向，绝不断开 `sessionController`，
+ * 主控台顶部「正在远控 <设备名> · 点击返回画面」横幅可直接重返当前活跃会话。
  */
 @Composable
 private fun SessionRouteHost(
     bridge: ConsoleBridge,
     sessionController: RemoteSessionController,
     onExitToConsole: () -> Unit,
+    onMinimizeToConsole: () -> Unit,
 ) {
     val sessionState by sessionController.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -325,6 +332,7 @@ private fun SessionRouteHost(
                 overlayKind = InSessionOverlayKind.PORT_FORWARD
             },
             onExitSession = onExitToConsole,
+            onMinimizeSession = onMinimizeToConsole,
         )
 
         AnimatedVisibility(

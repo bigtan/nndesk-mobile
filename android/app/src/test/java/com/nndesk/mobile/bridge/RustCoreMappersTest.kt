@@ -138,4 +138,27 @@ class RustCoreMappersTest {
         assertTrue(tunnel.supportsBrowserPreview)
         assertEquals("http://127.0.0.1:5173", tunnel.browserPreviewUrl)
     }
+
+    @Test
+    fun accountStateUi_preservesCoreSyncSummaryAndDetectsLegacyServerMode() {
+        val legacy = AccountStateUi(
+            loggedIn = true,
+            serverUrl = "http://47.95.236.2:21116",
+            username = "kong",
+            syncedDeviceCount = 4,
+            syncSummary = "已同步 4 台电脑 · 兼容旧服只读列表",
+        )
+        assertTrue(legacy.isLegacyServerMode)
+        assertEquals("已同步 4 台电脑 · 兼容旧服只读列表", legacy.displaySyncStatusLine)
+
+        val ready = AccountStateUi(
+            loggedIn = true,
+            serverUrl = "http://47.95.236.2:21116",
+            username = "kong",
+            syncedDeviceCount = 4,
+            syncSummary = "已同步 4 台电脑 · 同账号免密已就绪",
+        )
+        assertEquals(false, ready.isLegacyServerMode)
+        assertEquals("已同步 4 台电脑 · 同账号免密已就绪", ready.displaySyncStatusLine)
+    }
 }

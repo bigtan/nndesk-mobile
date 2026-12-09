@@ -5,8 +5,6 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.nndesk.mobile.bridge.RustCoreMappers.readableError
-import com.nndesk.mobile.bridge.RustCoreMappers.resolveAuthKind
-import com.nndesk.mobile.bridge.RustCoreMappers.toCoreMode
 import com.nndesk.mobile.bridge.RustCoreMappers.toCoreOs
 import com.nndesk.mobile.bridge.RustCoreMappers.toCoreSettings
 import com.nndesk.mobile.bridge.RustCoreMappers.toUiAccount
@@ -16,10 +14,8 @@ import com.nndesk.mobile.bridge.RustCoreMappers.toUiParsed
 import com.nndesk.mobile.bridge.RustCoreMappers.toUiRecent
 import com.nndesk.mobile.bridge.RustSystemHelpers.executeOneShotPower
 import com.nndesk.mobile.bridge.RustSystemHelpers.queryScreenMaxRefreshRate
-import com.nndesk.mobile.core.MobileConnectRequest
 import com.nndesk.mobile.core.MobileCoreRuntime
 import com.nndesk.mobile.core.MobileMasterKeyProvider
-import com.nndesk.mobile.core.MobileQualityPreset
 import com.nndesk.mobile.core.MobileRuntimeConfig
 import com.nndesk.mobile.core.NnDeskNativeBridge
 import com.nndesk.mobile.service.ClipboardBridge
@@ -81,6 +77,9 @@ class RustMobileCoreBackend(
             emitBanner = ::emitBanner,
         )
         reloadSnapshotFromCore(autoSelectFirstOnline = true)
+        if (runtime.accountSnapshot().signedIn) {
+            refreshDevices()
+        }
     }
 
     override fun syncPreferences(preferences: MobilePreferencesUi) {
@@ -274,26 +273,19 @@ class RustMobileCoreBackend(
         }
         existing?.disconnect()
 
-        val savedCard = _state.value.devices.find {
-            it.deviceId == params.deviceId || it.endpointId.equals(params.targetTicketOrEndpoint, ignoreCase = true)
+        val allKnownDevices = _state.value.devices + _state.value.lanPeers
+        val savedCard = allKnownDevices.find {
+            (params.deviceId != null && it.deviceId == params.deviceId) ||
+                it.endpointId.equals(params.targetTicketOrEndpoint, ignoreCase = true)
         }
         val peerLabel = params.displayNameHint
             ?: savedCard?.name
             ?: shortenEndpointId(params.targetTicketOrEndpoint)
-        val initialMode = params.initialMode ?: preferences.defaultInteractionMode
         val maxHz = queryScreenMaxRefreshRate(appContext)
-
-        val req = MobileConnectRequest(
-            ticketOrEndpoint = params.targetTicketOrEndpoint.trim(),
-            deviceId = params.deviceId ?: savedCard?.deviceId,
-            directAddrs = listOfNotNull(savedCard?.lanAddress),
-            relayUrl = null,
-            authKind = resolveAuthKind(params.pinOrPassword),
-            credential = params.pinOrPassword.trim(),
-            initialInteractionMode = initialMode.toCoreMode(),
-            qualityPreset = MobileQualityPreset.AUTO,
-            targetFps = 60.coerceAtMost(maxHz),
-            audioEnabled = preferences.defaultAudioEnabled,
+        val req = buildMobileConnectRequest(
+            params = params,
+            matchedCard = savedCard,
+            preferences = preferences,
             maxScreenFps = maxHz,
         )
 
@@ -309,11 +301,18 @@ class RustMobileCoreBackend(
             onSessionClosed = { closedCtrl ->
                 if (activeSession === closedCtrl) {
                     activeSession = null
+                    _state.update { it.copy(activeSessionPeerName = null, activeSessionEndpointId = null) }
                     reloadSnapshotFromCore(autoSelectFirstOnline = false)
                 }
             },
         )
         activeSession = controller
+        _state.update {
+            it.copy(
+                activeSessionPeerName = peerLabel,
+                activeSessionEndpointId = req.ticketOrEndpoint,
+            )
+        }
         reloadSnapshotFromCore(autoSelectFirstOnline = false)
         return controller
     }
@@ -327,7 +326,7 @@ class RustMobileCoreBackend(
     ): TerminalController =
         RustTerminalControllerAdapter(
             runtime = runtime,
-            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, _state.value.devices),
+            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, knownDevices()),
             peerName = peerName,
             clipboardBridge = clipboardBridge,
         )
@@ -339,7 +338,7 @@ class RustMobileCoreBackend(
     ): FileTransferController =
         RustFileTransferControllerAdapter(
             runtime = runtime,
-            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, _state.value.devices),
+            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, knownDevices()),
             peerName = peerName,
             safUriBridge = safUriBridge,
         )
@@ -352,7 +351,7 @@ class RustMobileCoreBackend(
         RustPortForwardControllerAdapter(
             appContext = appContext,
             runtime = runtime,
-            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, _state.value.devices),
+            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, knownDevices()),
             peerName = peerName,
             clipboardBridge = clipboardBridge,
         )
@@ -381,10 +380,10 @@ class RustMobileCoreBackend(
                 endpointOrTicket = device.endpointId,
                 pinOrPassword = "",
                 activeSession = activeSession,
-                devices = _state.value.devices,
+                devices = knownDevices(),
             )
             runCatching {
-                runtime.listRemoteApps(target).map { it.toUiApp() }
+                runtime.listRemoteAppsV2(target).map { it.toUiApp() }
             }.onSuccess { fetchedApps ->
                 _state.update { cur ->
                     val prev = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
@@ -412,14 +411,37 @@ class RustMobileCoreBackend(
         }
     }
 
+    override fun runLocalLinkDiagnosis() {
+        if (_state.value.localLinkDiagnosing) return
+        _state.update { it.copy(localLinkDiagnosing = true) }
+        scope.launch {
+            runCatching { runtime.diagnoseLocalLink().toUiDiagnosis() }
+                .onSuccess { diag ->
+                    _state.update { it.copy(localLinkDiagnosis = diag, localLinkDiagnosing = false) }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            localLinkDiagnosing = false,
+                            bannerMessage = "本机网络体检失败：${readableError(err)}",
+                            bannerIsError = true,
+                        )
+                    }
+                }
+        }
+    }
+
     override fun disconnectAllSessions(reason: String) {
         activeSession?.disconnect()
         activeSession = null
+        _state.update { it.copy(activeSessionPeerName = null, activeSessionEndpointId = null) }
         scope.launch {
             runCatching { runtime.disconnectAllSessions(reason) }
             reloadSnapshotFromCore(autoSelectFirstOnline = false)
         }
     }
+
+    private fun knownDevices(): List<DeviceCardUi> = _state.value.devices + _state.value.lanPeers
 
     private fun reloadSnapshotFromCore(autoSelectFirstOnline: Boolean) {
         scope.launch {
@@ -428,7 +450,8 @@ class RustMobileCoreBackend(
                 val allCards = runtime.listDevices().map { it.toUiCard(activeEp) }
                 val savedOrAccount = allCards.filter { it.discoverySource != DiscoverySourceUi.LAN_MDNS }
                 val lanOnly = allCards.filter {
-                    it.discoverySource == DiscoverySourceUi.LAN_MDNS || it.lanAddress != null
+                    it.discoverySource == DiscoverySourceUi.LAN_MDNS ||
+                        it.lanAddresses.any(::isPrivateOrLocalDirectAddress)
                 }
                 val recents = runtime.listRecentPeers().map { it.toUiRecent() }
                 val acct = runtime.accountSnapshot()

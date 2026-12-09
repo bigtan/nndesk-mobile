@@ -46,6 +46,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,6 +63,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nndesk.mobile.bridge.ConnectSessionParams
 import com.nndesk.mobile.bridge.ConsoleBridge
+import com.nndesk.mobile.bridge.DiscoverySourceUi
 import com.nndesk.mobile.bridge.DeviceAppsSectionUi
 import com.nndesk.mobile.theme.NnDeskTheme
 import com.nndesk.mobile.ui.components.NnDeskBrandMark
@@ -105,6 +107,8 @@ fun ConsoleRootScreen(
     var assistTargetDraft by rememberSaveable { mutableStateOf("") }
     var assistPinDraft by rememberSaveable { mutableStateOf("") }
     var assistHintNameDraft by rememberSaveable { mutableStateOf<String?>(null) }
+    // 进程级内存凭据缓存（按 endpointId 小写索引），避免同会话反复弹窗且不落盘明文密码。
+    var cachedDeviceCredentials by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     val detailDevice = selectedDetailDeviceId?.let { targetId ->
         state.devices.find { it.deviceId == targetId }
@@ -161,12 +165,22 @@ fun ConsoleRootScreen(
                     device = activeDetail,
                     appsSection = appsSection,
                     activeSessionPeerName = state.activeSessionPeerName,
+                    activeSessionEndpointId = state.activeSessionEndpointId,
+                    cachedCredential = cachedDeviceCredentials[appsKey],
+                    legacyServerMode = state.account.isLegacyServerMode && activeDetail.discoverySource == DiscoverySourceUi.SAVED,
+                    onCacheCredential = { cred ->
+                        val cleaned = cred.trim()
+                        if (cleaned.isNotEmpty()) {
+                            cachedDeviceCredentials = cachedDeviceCredentials + (appsKey to cleaned)
+                        }
+                    },
                     bridge = bridge,
                     onBack = { selectedDetailDeviceId = null },
-                    onEnterDesktop = { mode, launchApp ->
+                    onEnterDesktop = { mode, launchApp, pinOrPassword ->
                         onNavigateToSession(
                             ConnectSessionParams(
                                 targetTicketOrEndpoint = activeDetail.endpointId,
+                                pinOrPassword = pinOrPassword,
                                 deviceId = activeDetail.deviceId,
                                 displayNameHint = activeDetail.name,
                                 initialMode = mode,
@@ -240,6 +254,14 @@ fun ConsoleRootScreen(
                                     parsedHintName = assistHintNameDraft,
                                     onParsedHintNameChange = { assistHintNameDraft = it },
                                     onConnectTarget = { target, pin, hintName ->
+                                        val cleanedPin = pin.trim()
+                                        if (cleanedPin.isNotEmpty()) {
+                                            val parsed = bridge.parseAssistInput(target)
+                                            val epKey = (parsed.endpointId ?: target).trim().lowercase()
+                                            if (epKey.isNotEmpty()) {
+                                                cachedDeviceCredentials = cachedDeviceCredentials + (epKey to cleanedPin)
+                                            }
+                                        }
                                         onNavigateToSession(
                                             ConnectSessionParams(
                                                 targetTicketOrEndpoint = target,

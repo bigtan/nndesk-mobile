@@ -54,6 +54,8 @@ internal fun ControlCenterQualityAndSecuritySections(
     controller: RemoteSessionController,
     onToggleTelemetryPill: (Boolean) -> Unit,
     onDismissSheet: () -> Unit,
+    longPressDragEnabled: Boolean = false,
+    onToggleLongPressDrag: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -221,6 +223,14 @@ internal fun ControlCenterQualityAndSecuritySections(
             subtitle = "断开本次远控时自动锁定被控电脑系统桌面",
             checked = uiState.lockOnDisconnectEnabled,
             onCheckedChange = { controller.setLockOnDisconnect(it) },
+        )
+
+        ControlSwitchRow(
+            title = "长按震动左键拖拽",
+            subtitle = "指针/滚屏模式下按住 300ms 震动后滑动即可拖窗框选",
+            checked = longPressDragEnabled,
+            enabled = uiState.interactionMode != SessionInteractionMode.VIEW_ONLY,
+            onCheckedChange = onToggleLongPressDrag,
         )
 
         ControlSwitchRow(

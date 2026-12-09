@@ -37,7 +37,7 @@ internal object RustSystemHelpers {
         }.getOrDefault(60)
 
     /**
-     * 建立短生命周期控制连接并执行一次性电源指令（锁屏/重启/关机）。
+     * 建立短生命周期控制连接并执行一次性电源指令（锁屏/重启/关机），透传完整直连地址与单设备中继提示。
      */
     suspend fun executeOneShotPower(
         runtime: MobileCoreRuntime,
@@ -47,8 +47,8 @@ internal object RustSystemHelpers {
         val req = MobileConnectRequest(
             ticketOrEndpoint = device.endpointId,
             deviceId = device.deviceId,
-            directAddrs = listOfNotNull(device.lanAddress),
-            relayUrl = null,
+            directAddrs = device.lanAddresses,
+            relayUrl = device.relayUrl?.trim()?.ifEmpty { null },
             authKind = resolveAuthKind(""),
             credential = "",
             initialInteractionMode = SessionInteractionMode.VIEW_ONLY.toCoreMode(),
@@ -74,4 +74,33 @@ internal object RustSystemHelpers {
         override fun onSystemControlAck(action: String, accepted: Boolean, detail: String?) = Unit
         override fun onSessionError(message: String) = Unit
     }
+}
+
+/**
+ * 将 UI 发起的建连参数与已匹配设备卡片组装为 Rust 内核 [MobileConnectRequest]。
+ *
+ * 设计原因：把全部候选直连地址（`directAddrs = matchedCard.lanAddresses`）与单设备中继提示（`relayUrl`）
+ * 完整透传至内核，与 iOS `AppContainer.makeDeviceConnectRequest` 保持 1:1 对齐；拆为纯函数便于 JVM 单测直接覆盖。
+ */
+internal fun buildMobileConnectRequest(
+    params: ConnectSessionParams,
+    matchedCard: DeviceCardUi?,
+    preferences: MobilePreferencesUi,
+    maxScreenFps: Int,
+): MobileConnectRequest {
+    val initialMode = params.initialMode ?: preferences.defaultInteractionMode
+    val safeMaxHz = maxScreenFps.coerceIn(30, 120)
+    return MobileConnectRequest(
+        ticketOrEndpoint = params.targetTicketOrEndpoint.trim(),
+        deviceId = params.deviceId ?: matchedCard?.deviceId,
+        directAddrs = matchedCard?.lanAddresses.orEmpty(),
+        relayUrl = matchedCard?.relayUrl?.trim()?.ifEmpty { null },
+        authKind = resolveAuthKind(params.pinOrPassword),
+        credential = params.pinOrPassword.trim(),
+        initialInteractionMode = initialMode.toCoreMode(),
+        qualityPreset = MobileQualityPreset.AUTO,
+        targetFps = 60.coerceAtMost(safeMaxHz),
+        audioEnabled = preferences.defaultAudioEnabled,
+        maxScreenFps = safeMaxHz,
+    )
 }

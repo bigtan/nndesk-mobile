@@ -70,11 +70,13 @@ fun CursorOverlay(
     val colors = NnDeskTheme.colors
     val density = LocalDensity.current
 
-    // 仅在鼠标指针模式（或触屏模式下插入了蓝牙/USB 物理鼠标且非观看模式）渲染光标
+    // 仅在鼠标指针模式（或触屏/滚屏模式下插入了蓝牙/USB 物理鼠标且非观看模式）渲染光标
     val shouldShowCursor = when (interactionMode) {
         SessionInteractionMode.VIEW_ONLY -> false
         SessionInteractionMode.POINTER -> remoteCursor.visible || remoteCursor.shapeId == 0L
-        SessionInteractionMode.TOUCH -> externalMouseActive && (remoteCursor.visible || remoteCursor.shapeId == 0L)
+        SessionInteractionMode.TOUCH,
+        SessionInteractionMode.SCROLL,
+        -> externalMouseActive && (remoteCursor.visible || remoteCursor.shapeId == 0L)
     }
 
     // 按 shapeId 与尺寸缓存远端自定义 RGBA32 光标纹理，避免滑动过程逐帧重复解码位图
@@ -107,7 +109,9 @@ fun CursorOverlay(
     }
 
     Canvas(modifier = modifier.fillMaxSize().clipToBounds()) {
-        if (touchRipple != null && interactionMode == SessionInteractionMode.TOUCH) {
+        if (touchRipple != null &&
+            (interactionMode == SessionInteractionMode.TOUCH || interactionMode == SessionInteractionMode.SCROLL)
+        ) {
             drawDirectTouchRipple(
                 ripple = touchRipple,
                 maxRadiusPx = rippleMaxRadiusPx,

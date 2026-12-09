@@ -58,6 +58,7 @@ interface MobileRuntimeBackend {
     fun openFileTransfer(endpointOrTicket: String, peerName: String, pinOrPassword: String): FileTransferController
     fun openPortForward(endpointOrTicket: String, peerName: String, pinOrPassword: String): PortForwardController
     fun refreshRemoteApps(device: DeviceCardUi)
+    fun runLocalLinkDiagnosis()
     fun disconnectAllSessions(reason: String)
 }
 
@@ -396,6 +397,8 @@ class AndroidConsoleBridge(
         customAppsCache.value = updatedMap
         _state.update { cur -> cur.copy(deviceApps = mergeCustomAndBackendApps(cur.deviceApps, updatedMap)) }
     }
+
+    override fun runLocalLinkDiagnosis() = withBackendOrRetry { it.runLocalLinkDiagnosis() }
 
     override fun disconnectAllSessions(reason: String) {
         backendRef?.disconnectAllSessions(reason)

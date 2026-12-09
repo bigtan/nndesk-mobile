@@ -49,11 +49,15 @@ enum class SessionLifecyclePhase {
 }
 
 /**
- * 移动端触控交互三态模式（鼠标指针 / 触屏直点 / 观看防误触模式）。
+ * 移动端触控交互模式（鼠标指针 / 触屏直点 / 单指滚屏 / 观看防误触模式）。
+ *
+ * 设计取舍：`SCROLL`（单指滚屏）是纯客户端手势映射——单指拖动即远端滚轮、轻点即落点左键，
+ * 对 Rust 内核仍按 `DIRECT_TOUCH` 绝对坐标语义上报，因此快照回流时需保留本地 `SCROLL` 选择。
  */
 enum class SessionInteractionMode {
     POINTER,
     TOUCH,
+    SCROLL,
     VIEW_ONLY,
 }
 
@@ -173,6 +177,10 @@ data class SessionTelemetryUi(
     val height: Int = 1080,
     val codecLabel: String = "HEVC",
     val hwAccelerated: Boolean = true,
+    val jitterMs: Int = 0,
+    val txBitrateKbps: Int = 0,
+    val hostHwEncode: Boolean? = null,
+    val captureBackend: String? = null,
 ) {
     /**
      * 返回用于悬浮球微胶囊与 HUD 的路径短标签。
@@ -236,6 +244,24 @@ data class RemoteSessionUiState(
     val capabilities: HostCapabilityUi = HostCapabilityUi(),
     val bannerMessage: String? = null,
     val errorMessage: String? = null,
+    /** 被控端键鼠注入遭遇 Windows UIPI / 高权限窗口拦截（需提权服务接管）。 */
+    val inputElevationRequired: Boolean = false,
+    /** 已发起 `requestInputElevation()`，正在等待被控端服务接管（30s 超时保护）。 */
+    val inputElevationPending: Boolean = false,
+    /** 原物理屏免驱动「单窗就地自适应」用户开关态。 */
+    val mobileWindowFitEnabled: Boolean = false,
+    /** 被控端当前是否正对活动窗口生效几何适配。 */
+    val mobileWindowFitActive: Boolean = false,
+    /** 宿主机侧有人手动拖窗后自动让出控制权标记。 */
+    val mobileWindowFitUserOverridden: Boolean = false,
+    /** 被控端回传的单窗自适应说明（如 macOS 辅助功能未授权提示）。 */
+    val mobileWindowFitDetail: String? = null,
+    /** 累计注入的远端字号缩放步数（`0` 表示 `100%`）。 */
+    val remoteFontZoomSteps: Int = 0,
+    /** 会话实时白话链路诊断结果。 */
+    val linkDiagnosis: LinkDiagnosisUi? = null,
+    /** 是否正在执行会话链路诊断。 */
+    val linkDiagnosing: Boolean = false,
 )
 
 /**

@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nndesk.mobile.bridge.DeviceCardUi
 import com.nndesk.mobile.bridge.RecentPeerUi
+import com.nndesk.mobile.bridge.isPrivateOrLocalDirectAddress
 import com.nndesk.mobile.theme.NnDeskTheme
 import com.nndesk.mobile.ui.components.AccentTagPill
 import com.nndesk.mobile.ui.components.DeviceOsBadge
@@ -181,7 +182,13 @@ internal fun LanPeerRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                AccentTagPill(text = "LAN 直连")
+                val primaryAddr = peer.lanAddress
+                val addrBadge = if (primaryAddr == null || isPrivateOrLocalDirectAddress(primaryAddr)) {
+                    "LAN 直连"
+                } else {
+                    "公网直连"
+                }
+                AccentTagPill(text = addrBadge)
             }
             Text(
                 text = peer.lanAddress ?: peer.shortEndpointLabel(),
@@ -219,7 +226,7 @@ internal fun <T> SegmentedOptionRow(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .defaultMinSize(minHeight = 42.dp)
+                    .defaultMinSize(minHeight = NnDeskTheme.spacing.minTouchTarget)
                     .clip(shapes.sm)
                     .background(if (isSelected) colors.selected else colors.surfaceSubtle)
                     .clickable(role = Role.RadioButton) { onSelect(value) }
@@ -231,6 +238,9 @@ internal fun <T> SegmentedOptionRow(
                     style = NnDeskTheme.typography.smMedium,
                     color = if (isSelected) colors.accent else colors.muted,
                     textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

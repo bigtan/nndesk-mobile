@@ -20,12 +20,13 @@ import com.nndesk.mobile.bridge.SessionInteractionMode
  * 蓝牙 / USB 物理鼠标与实体硬件键盘直通桥接器（`ExternalPeripheralBridge.kt`）：
  * 1. 检测外接鼠标悬停、五键按下抬起与滚轮滚动，精准映射至视口归一化坐标并自动通知上层收起软键盘栏；
  * 2. 识别外接实体全键盘 `KeyEvent`（排除虚拟软键盘与系统音量键），转换为 USB HID Usage Page `0x07` 成对转发；
- * 3. 在观看模式（`VIEW_ONLY`）或非推流阶段严格阻断一切远端输入注入。
+ * 3. 在观看模式（`VIEW_ONLY`）或非推流阶段仅拦截新的 `DOWN`/`MOVE`，对已在远端按下的按键/鼠标键**必须放行抬起**，
+ *    根治「按住时切入观看模式/断线 → 抬起被吞 → 远端永久卡键」。
  */
 internal fun handleExternalMousePointerEvent(
     event: PointerEvent,
     firstChange: PointerInputChange,
-    prevButtons: PointerButtons,
+    heldRemoteMask: Int,
     canSendRemote: Boolean,
     displayId: Int,
     geometry: SessionViewportGeometry,
@@ -35,7 +36,7 @@ internal fun handleExternalMousePointerEvent(
     onCursorMoved: (Float, Float) -> Unit,
     onClickCompleted: () -> Unit,
     onExternalMouseDetected: () -> Unit,
-): PointerButtons {
+): Int {
     onExternalMouseDetected()
     val pos = firstChange.position
     val mapped = geometry.containerToUnit(pos.x, pos.y, clampToBounds = true)
@@ -46,24 +47,15 @@ internal fun handleExternalMousePointerEvent(
         }
     }
 
-    if (!canSendRemote) {
-        event.changes.forEach { it.consume() }
-        return PointerButtons(0)
-    }
-
     val targetU = mapped?.first ?: fallbackCursorU
     val targetV = mapped?.second ?: fallbackCursorV
-    dispatchExternalMouseButtons(
-        prev = prevButtons,
-        curr = event.buttons,
-        displayId = displayId,
-        u = targetU,
-        v = targetV,
-        controller = controller,
-        onClickCompleted = onClickCompleted,
-    )
+    val (transitions, nextHeld) = reconcileMouseButtons(heldRemoteMask, event.buttons.toRemoteMask(), canSendRemote)
+    for ((btn, pressed) in transitions) {
+        controller.sendMouseButtonUnit(btn, pressed, displayId, targetU, targetV)
+        if (!pressed && canSendRemote) onClickCompleted()
+    }
 
-    if (event.type == PointerEventType.Scroll) {
+    if (canSendRemote && event.type == PointerEventType.Scroll) {
         val scroll = firstChange.scrollDelta
         val wx = (-scroll.x * 120f).toInt()
         val wy = (-scroll.y * 120f).toInt()
@@ -73,32 +65,79 @@ internal fun handleExternalMousePointerEvent(
     }
 
     event.changes.forEach { it.consume() }
-    return event.buttons
+    return nextHeld
+}
+
+/** 远端鼠标键在位图中的比特（按 [RemoteMouseButton.ordinal] 置位）。 */
+internal fun remoteButtonBit(button: RemoteMouseButton): Int = 1 shl button.ordinal
+
+/** 将 Compose 物理鼠标按键状态折叠为远端按键位图。 */
+internal fun PointerButtons.toRemoteMask(): Int {
+    var mask = 0
+    if (isPrimaryPressed) mask = mask or remoteButtonBit(RemoteMouseButton.LEFT)
+    if (isSecondaryPressed) mask = mask or remoteButtonBit(RemoteMouseButton.RIGHT)
+    if (isTertiaryPressed) mask = mask or remoteButtonBit(RemoteMouseButton.MIDDLE)
+    if (isBackPressed) mask = mask or remoteButtonBit(RemoteMouseButton.BACK)
+    if (isForwardPressed) mask = mask or remoteButtonBit(RemoteMouseButton.FORWARD)
+    return mask
 }
 
 /**
- * 对比外接物理鼠标前后两帧按键位图，将左/右/中/侧键按下与抬起成对转发至远端。
+ * 纯函数：对比「远端已按下位图」与「本帧物理按下位图」，给出需转发的按键迁移与新的远端位图。
+ *
+ * 约束：`canSend == true` 时按下与抬起均转发；`canSend == false` 时**只放行抬起**（仅对远端确已按下的键），
+ * 新按下一律吞掉且不计入远端位图，保证解锁后不会补发孤立的抬起。
  */
-internal fun dispatchExternalMouseButtons(
-    prev: PointerButtons,
-    curr: PointerButtons,
-    displayId: Int,
-    u: Float,
-    v: Float,
-    controller: RemoteSessionController,
-    onClickCompleted: () -> Unit,
-) {
-    fun syncBtn(was: Boolean, now: Boolean, btn: RemoteMouseButton) {
-        if (was != now) {
-            controller.sendMouseButtonUnit(btn, now, displayId, u, v)
-            if (!now) onClickCompleted()
+internal fun reconcileMouseButtons(
+    heldMask: Int,
+    currentMask: Int,
+    canSend: Boolean,
+): Pair<List<Pair<RemoteMouseButton, Boolean>>, Int> {
+    val out = ArrayList<Pair<RemoteMouseButton, Boolean>>(2)
+    var next = heldMask
+    for (btn in RemoteMouseButton.entries) {
+        val bit = remoteButtonBit(btn)
+        val wasHeld = heldMask and bit != 0
+        val nowDown = currentMask and bit != 0
+        if (wasHeld && !nowDown) {
+            out += btn to false
+            next = next and bit.inv()
+        } else if (!wasHeld && nowDown && canSend) {
+            out += btn to true
+            next = next or bit
         }
     }
-    syncBtn(prev.isPrimaryPressed, curr.isPrimaryPressed, RemoteMouseButton.LEFT)
-    syncBtn(prev.isSecondaryPressed, curr.isSecondaryPressed, RemoteMouseButton.RIGHT)
-    syncBtn(prev.isTertiaryPressed, curr.isTertiaryPressed, RemoteMouseButton.MIDDLE)
-    syncBtn(prev.isBackPressed, curr.isBackPressed, RemoteMouseButton.BACK)
-    syncBtn(prev.isForwardPressed, curr.isForwardPressed, RemoteMouseButton.FORWARD)
+    return out to next
+}
+
+/**
+ * 物理键盘远端按下态门闩：记录已发往远端且尚未抬起的 HID 键码。
+ *
+ * 设计原因：用户按住 `Shift` 时切入观看模式或断线，旧逻辑会把 `KEY_UP` 一并拦截导致远端永久卡键；
+ * 门闩保证不可发送时仅吞新 `DOWN`，已按下键的 `UP` 始终放行，并支持销毁时一次性排空补发抬起。
+ */
+internal class HardwareKeyLatch {
+    private val held = LinkedHashSet<Int>()
+
+    /** 返回本次按键事件是否应转发到远端，并同步维护按下集合。 */
+    fun shouldForward(hidUsage: Int, isDown: Boolean, canSend: Boolean): Boolean =
+        if (isDown) {
+            if (canSend) {
+                held += hidUsage
+                true
+            } else {
+                false
+            }
+        } else {
+            held.remove(hidUsage)
+        }
+
+    /** 取出并清空全部仍按下的键码（供销毁/切模式时补发抬起）。 */
+    fun drainHeld(): List<Int> {
+        val out = held.toList()
+        held.clear()
+        return out
+    }
 }
 
 /**
@@ -109,6 +148,7 @@ internal fun handleHardwareKeyEvent(
     canSend: Boolean,
     baseModifiersMask: Int,
     controller: RemoteSessionController,
+    keyLatch: HardwareKeyLatch,
     onExternalKeyboard: () -> Unit,
 ): Boolean {
     val dev = nativeEvent.device
@@ -127,13 +167,15 @@ internal fun handleHardwareKeyEvent(
     }
 
     onExternalKeyboard()
-    if (!canSend) return true
 
-    val hid = HidKeyCatalog.androidKeyCodeToHid(nativeEvent.keyCode) ?: return false
+    val hid = HidKeyCatalog.androidKeyCodeToHid(nativeEvent.keyCode) ?: return !canSend
     val action = nativeEvent.action
     if (action != AndroidKeyEvent.ACTION_DOWN && action != AndroidKeyEvent.ACTION_UP) {
-        return false
+        return !canSend
     }
+    val isDown = action == AndroidKeyEvent.ACTION_DOWN
+    // 不可发送时仅吞新 DOWN；已按下键的 UP 必须放行，防止远端卡键
+    if (!keyLatch.shouldForward(hid, isDown, canSend)) return true
     var mask = baseModifiersMask
     if (nativeEvent.isShiftPressed) mask = mask or SessionModifierKey.Shift.flagBit
     if (nativeEvent.isCtrlPressed) mask = mask or SessionModifierKey.Ctrl.flagBit
@@ -142,7 +184,7 @@ internal fun handleHardwareKeyEvent(
 
     controller.sendKeyHid(
         hidUsage = hid,
-        pressed = action == AndroidKeyEvent.ACTION_DOWN,
+        pressed = isDown,
         modifiersMask = mask,
     )
     return true
@@ -152,6 +194,7 @@ internal fun SessionInteractionMode.toPureMode(): SessionControlMode =
     when (this) {
         SessionInteractionMode.POINTER -> SessionControlMode.Trackpad
         SessionInteractionMode.TOUCH -> SessionControlMode.DirectTouch
+        SessionInteractionMode.SCROLL -> SessionControlMode.SnugScroll
         SessionInteractionMode.VIEW_ONLY -> SessionControlMode.ViewOnly
     }
 

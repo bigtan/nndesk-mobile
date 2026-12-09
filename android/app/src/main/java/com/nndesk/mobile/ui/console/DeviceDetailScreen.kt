@@ -42,6 +42,7 @@ import com.nndesk.mobile.bridge.DeviceReachability
 import com.nndesk.mobile.bridge.RemoteAppItemUi
 import com.nndesk.mobile.bridge.RemotePowerCommand
 import com.nndesk.mobile.bridge.SessionInteractionMode
+import com.nndesk.mobile.bridge.requiresCredentialForQuickLaunch
 import com.nndesk.mobile.theme.NnDeskTheme
 import com.nndesk.mobile.ui.components.ActionStripCell
 import com.nndesk.mobile.ui.components.ConfirmActionDialog
@@ -52,7 +53,8 @@ import com.nndesk.mobile.ui.components.SingleInputDialog
  * 1. 顶栏：`<` 返回 + `[● 在线]` / `[○ 离线]` 状态胶囊 + 粗体电脑名称 + `⋮` 三点菜单；
  * 2. 一体化大圆角桌面预览卡：Windows 11 流光丝带画布 + `进入桌面 ›` + 4 格/宽屏 5 格平衡白底动作条；
  * 3. `更多(⊞)` 干净底部抽屉：端口映射、锁定远端桌面、配置 WoL MAC、重启/关机二次确认；
- * 4. 下方「快速启动」4 列/宽屏 5 列远端已安装应用网格与自定义启动路径添加。
+ * 4. 下方「快速启动」4 列/宽屏 5 列远端已安装应用网格与自定义启动路径添加：非同账号且无缓存凭据/活跃会话时
+ *    先弹出 [QuickLaunchCredentialSheet] 收集验证码或密码后再建连启动，同账号或已缓存凭据设备保持直启。
  */
 @Composable
 internal fun DeviceDetailScreen(
@@ -61,22 +63,41 @@ internal fun DeviceDetailScreen(
     activeSessionPeerName: String?,
     bridge: ConsoleBridge,
     onBack: () -> Unit,
-    onEnterDesktop: (mode: SessionInteractionMode?, launchApp: RemoteAppItemUi?) -> Unit,
+    onEnterDesktop: (mode: SessionInteractionMode?, launchApp: RemoteAppItemUi?, pinOrPassword: String) -> Unit,
     onReturnActiveSession: () -> Unit,
     onOpenFileTransfer: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenPortForward: () -> Unit,
     modifier: Modifier = Modifier,
+    activeSessionEndpointId: String? = null,
+    cachedCredential: String? = null,
+    legacyServerMode: Boolean = false,
+    onCacheCredential: (String) -> Unit = {},
 ) {
     val colors = NnDeskTheme.colors
     val shapes = NnDeskTheme.shapes
     val isOnline = device.reachability == DeviceReachability.ONLINE
+    val activeSessionForThisPeer = device.activeSessionOpen ||
+        (activeSessionEndpointId != null && activeSessionEndpointId.equals(device.endpointId, ignoreCase = true))
+    val needsQuickLaunchCredential = requiresCredentialForQuickLaunch(
+        device = device,
+        cachedCredential = cachedCredential,
+        hasActiveSession = activeSessionForThisPeer,
+    )
+    val reusableCredential = if (device.isSameAccountTrusted || activeSessionForThisPeer) {
+        ""
+    } else {
+        cachedCredential.orEmpty().trim()
+    }
 
     var showMoreDrawer by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showWolDialog by remember { mutableStateOf(false) }
     var pendingPowerConfirm by remember { mutableStateOf<RemotePowerCommand?>(null) }
+    var pendingCredentialLaunch by remember(device.endpointId) {
+        mutableStateOf<Pair<SessionInteractionMode?, RemoteAppItemUi?>?>(null)
+    }
     var offlineHint by remember { mutableStateOf<String?>(null) }
 
     fun requireOnlineOrHint(featureName: String, action: () -> Unit) {
@@ -157,7 +178,13 @@ internal fun DeviceDetailScreen(
                         isOnline = isOnline,
                         previewHeight = heroHeight,
                         topCornerRadius = 12.dp,
-                        onEnterDesktop = { onEnterDesktop(null, null) },
+                        onEnterDesktop = {
+                            if (needsQuickLaunchCredential) {
+                                pendingCredentialLaunch = null to null
+                            } else {
+                                onEnterDesktop(null, null, reusableCredential)
+                            }
+                        },
                         onReturnActiveSession = onReturnActiveSession,
                         onWakeDevice = { bridge.wakeDevice(device.deviceId) },
                         onConfigureWol = { showWolDialog = true },
@@ -185,7 +212,11 @@ internal fun DeviceDetailScreen(
                             dimmed = !isOnline,
                             onClick = {
                                 requireOnlineOrHint("观看模式") {
-                                    onEnterDesktop(SessionInteractionMode.VIEW_ONLY, null)
+                                    if (needsQuickLaunchCredential) {
+                                        pendingCredentialLaunch = SessionInteractionMode.VIEW_ONLY to null
+                                    } else {
+                                        onEnterDesktop(SessionInteractionMode.VIEW_ONLY, null, reusableCredential)
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f),
@@ -225,6 +256,7 @@ internal fun DeviceDetailScreen(
                     isOnline = isOnline,
                     columns = appGridCols,
                     section = appsSection,
+                    autoRefreshOnAppear = !needsQuickLaunchCredential,
                     onRefreshApps = {
                         if (isOnline) {
                             bridge.refreshRemoteApps(device)
@@ -234,7 +266,11 @@ internal fun DeviceDetailScreen(
                     },
                     onLaunchApp = { app ->
                         requireOnlineOrHint("应用「${app.name}」") {
-                            onEnterDesktop(null, app)
+                            if (needsQuickLaunchCredential) {
+                                pendingCredentialLaunch = null to app
+                            } else {
+                                onEnterDesktop(null, app, reusableCredential)
+                            }
                         }
                     },
                     onAddCustomApp = { name, path, args ->
@@ -321,6 +357,27 @@ internal fun DeviceDetailScreen(
                 showWolDialog = false
             },
             onDismiss = { showWolDialog = false },
+        )
+    }
+
+    pendingCredentialLaunch?.let { (targetMode, targetApp) ->
+        val actionTitle = when {
+            targetApp != null -> "连接并启动"
+            targetMode == SessionInteractionMode.VIEW_ONLY -> "进入观看模式"
+            else -> "进入远程桌面"
+        }
+        QuickLaunchCredentialSheet(
+            deviceName = device.name,
+            appName = targetApp?.name.orEmpty(),
+            initialCredential = cachedCredential.orEmpty(),
+            actionTitle = actionTitle,
+            legacyServerMode = legacyServerMode,
+            onDismiss = { pendingCredentialLaunch = null },
+            onConfirm = { enteredCredential ->
+                onCacheCredential(enteredCredential)
+                pendingCredentialLaunch = null
+                onEnterDesktop(targetMode, targetApp, enteredCredential)
+            },
         )
     }
 

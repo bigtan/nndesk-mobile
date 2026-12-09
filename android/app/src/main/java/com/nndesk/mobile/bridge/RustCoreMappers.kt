@@ -91,6 +91,11 @@ internal object RustCoreMappers {
             DeviceOsKind.UNKNOWN -> MobileDeviceOs.UNKNOWN
         }
 
+    /**
+     * 将内核设备条目映射为主控台设备卡片，完整保留全部候选直连地址（`lanAddresses`）、单设备 `relayUrl` 与同账号免密标记。
+     *
+     * 设计原因：避免此前只取 `firstOrNull()` 丢弃多网卡或公网候选地址及中继提示导致跨网建连退化。
+     */
     fun MobileDeviceItem.toUiCard(activeEndpointId: String?): DeviceCardUi =
         DeviceCardUi(
             deviceId = deviceId,
@@ -109,7 +114,9 @@ internal object RustCoreMappers {
                 MobileDiscoverySource.LAN_MDNS -> DiscoverySourceUi.LAN_MDNS
                 MobileDiscoverySource.QUICK_ASSIST -> DiscoverySourceUi.QUICK_ASSIST
             },
-            lanAddress = lanAddresses.firstOrNull(),
+            lanAddresses = lanAddresses.map(String::trim).filter(String::isNotEmpty),
+            relayUrl = relayUrl?.trim()?.ifEmpty { null },
+            sameAccountTrusted = sameAccountTrusted,
             macAddress = wolMac,
             broadcastAddr = wolBroadcast,
             wolPort = wolPort ?: 9,
@@ -143,6 +150,7 @@ internal object RustCoreMappers {
             serverUrl = serverUrl.ifBlank { prev.serverUrl },
             username = username.orEmpty(),
             syncedDeviceCount = syncedHostCount,
+            syncSummary = syncSummary,
             lastSyncEpochSecs = lastSyncedUnixSecs,
             authenticating = false,
             syncing = false,
@@ -153,8 +161,18 @@ internal object RustCoreMappers {
         when (this) {
             SessionInteractionMode.POINTER -> MobileInteractionMode.MOUSE_POINTER
             SessionInteractionMode.TOUCH -> MobileInteractionMode.DIRECT_TOUCH
+            SessionInteractionMode.SCROLL -> MobileInteractionMode.DIRECT_TOUCH
             SessionInteractionMode.VIEW_ONLY -> MobileInteractionMode.VIEW_ONLY
         }
+
+    /**
+     * 将内核回流的交互模式与本地当前选择合并：内核无 `SCROLL` 概念（按 `DIRECT_TOUCH` 上报），
+     * 本地已选单指滚屏时保留 `SCROLL`，避免每次快照刷新把用户选择打回触屏直点。
+     */
+    fun MobileInteractionMode.mergeUiMode(prev: SessionInteractionMode): SessionInteractionMode {
+        val core = toUiMode()
+        return if (prev == SessionInteractionMode.SCROLL && core == SessionInteractionMode.TOUCH) prev else core
+    }
 
     fun MobileInteractionMode.toUiMode(): SessionInteractionMode =
         when (this) {
@@ -241,7 +259,7 @@ internal object RustCoreMappers {
                 MobileSessionPhase.FAILED -> SessionLifecyclePhase.FAILED
             },
             reconnectAttempt = reconnectAttempt,
-            interactionMode = interactionMode.toUiMode(),
+            interactionMode = interactionMode.mergeUiMode(prev.interactionMode),
             qualityTier = qualityPreset.toUiTier(),
             targetFps = targetFps,
             forceRelay = forceRelay,
@@ -271,7 +289,16 @@ internal object RustCoreMappers {
                 height = videoHeight.coerceAtLeast(1),
                 codecLabel = telemetry.codecName,
                 hwAccelerated = telemetry.hwAccelerated,
+                jitterMs = telemetry.jitterMs,
+                txBitrateKbps = telemetry.txBitrateKbps,
+                hostHwEncode = telemetry.hostHwEncode,
+                captureBackend = telemetry.captureBackend,
             ),
+            mobileWindowFitEnabled = mobileWindowFitEnabled,
+            mobileWindowFitActive = mobileWindowFitActive,
+            mobileWindowFitUserOverridden = mobileWindowFitUserOverridden,
+            mobileWindowFitDetail = mobileWindowFitDetail,
+            remoteFontZoomSteps = remoteFontZoomSteps,
             capabilities = HostCapabilityUi(
                 supportsVirtualDisplay = capabilities.supportsVirtualDisplay,
                 supportsPrivacyScreen = capabilities.supportsPrivacyScreen,
@@ -415,6 +442,9 @@ internal object RustCoreMappers {
             iconKey = iconKey,
             args = args,
             isCustom = false,
+            englishName = englishName,
+            isRunning = isRunning,
+            windowTitles = windowTitles,
         )
 
     fun RemoteAppItemUi.toCoreApp(): MobileRemoteAppItem =
@@ -423,6 +453,9 @@ internal object RustCoreMappers {
             executablePath = executablePath,
             iconKey = iconKey,
             args = args,
+            englishName = englishName,
+            isRunning = isRunning,
+            windowTitles = windowTitles,
         )
 
     fun MobileLocalPortCheck.toUiCheck(): LocalPortCheckUi =

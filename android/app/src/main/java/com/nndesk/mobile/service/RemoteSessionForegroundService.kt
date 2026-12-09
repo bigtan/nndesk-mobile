@@ -81,12 +81,14 @@ class RemoteSessionForegroundService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // 用户从系统多任务卡片划掉进程时，同步触发底层断开以防被控端卡键或残留虚拟屏
+        // 用户从系统多任务卡片划掉进程时，同步触发底层断开以防被控端卡键或残留虚拟屏；
+        // 再给后台关闭协程预留 <= 350ms 有界冲刷窗口，确保 `SessionClosing` 发出后才 `stopSelf()`。
         runCatching {
             NnDeskApplication.from(this)
                 .consoleBridge
                 .disconnectAllSessions("android_task_removed")
         }
+        runCatching { SessionCloseFlush.awaitAllBlocking(SessionCloseFlush.TASK_REMOVED_FLUSH_MS) }
         stopForegroundAndResetState()
         super.onTaskRemoved(rootIntent)
     }
@@ -111,12 +113,19 @@ class RemoteSessionForegroundService : Service() {
 
     /**
      * 创建通知渠道并调用 `startForeground` 进入或更新前台保活状态。
+     *
+     * 约束：所有前台类型均被系统拒绝时不闪退，退化为普通远控通知并保持 `promotedInThisInstance = false`。
      */
     private fun promoteOrUpdateForeground(peerName: String, micActive: Boolean) {
         ensureNotificationChannel()
         val notification = buildSessionNotification(peerName)
-        startForegroundCompat(notification, micActive)
-        promotedInThisInstance = true
+        promotedInThisInstance = startForegroundCompat(notification, micActive)
+        if (!promotedInThisInstance) {
+            runCatching {
+                (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+                    ?.notify(NOTIFICATION_ID, notification)
+            }
+        }
     }
 
     /**
@@ -126,6 +135,10 @@ class RemoteSessionForegroundService : Service() {
         if (promotedInThisInstance) {
             stopForegroundCompat()
             promotedInThisInstance = false
+        } else {
+            runCatching {
+                (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(NOTIFICATION_ID)
+            }
         }
         synchronized(stateLock) {
             pendingStopAfterPromote = false
@@ -134,25 +147,44 @@ class RemoteSessionForegroundService : Service() {
         stopSelf()
     }
 
-    private fun startForegroundCompat(notification: Notification, micActive: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            if (
-                micActive &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            }
-            startForeground(NOTIFICATION_ID, notification, serviceType)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+    /**
+     * 按「媒体播放 + 麦克风 → 纯媒体播放」顺序尝试提升前台，返回是否成功。
+     *
+     * 设计原因：Android 14+ 应用处于后台（如锁屏后开启麦克风、会话重连触发更新）时，
+     * 以 `microphone` 类型启动前台服务会抛 `SecurityException`；此时优雅回退到不含麦克风的基础远控前台，
+     * 麦克风对讲可能被系统静音但远控主流程不闪退；仍失败（`ForegroundServiceStartNotAllowedException`）则返回 `false`。
+     */
+    private fun startForegroundCompat(notification: Notification, micActive: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return runCatching { startForeground(NOTIFICATION_ID, notification) }.isSuccess
         }
+        val base = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        val micAllowed = micActive &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val candidates = if (micAllowed) {
+            listOf(base or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE, base)
+        } else {
+            listOf(base)
+        }
+        for (type in candidates) {
+            try {
+                startForeground(NOTIFICATION_ID, notification, type)
+                return true
+            } catch (_: SecurityException) {
+                // Android 14+ 后台不允许以麦克风类型启动，降级尝试下一个类型
+            } catch (_: IllegalStateException) {
+                // ForegroundServiceStartNotAllowedException 等后台启动限制
+            } catch (_: IllegalArgumentException) {
+                // 类型未在清单声明（防御性兜底）
+            }
+        }
+        return false
     }
 
     private fun stopForegroundCompat() {
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
     }
 
     private fun ensureNotificationChannel() {

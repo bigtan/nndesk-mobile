@@ -1,14 +1,17 @@
 // @author kongweiguang
 package com.nndesk.mobile.ui.session
 
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [PointerAccelerationCurve]、[WheelScrollAccumulator]、[TwoFingerGestureArbiter]
- * 与 [TrackpadSingleFingerMachine] 的外置 JVM 单元测试。
+ * [PointerAccelerationCurve]、[WheelScrollAccumulator]、[TwoFingerGestureArbiter]、
+ * [TrackpadSingleFingerMachine]、[ScrollVelocityTracker] 与 [InertialScrollEngine] 的外置 JVM 单元测试。
  */
 class PointerPhysicsTest {
 
@@ -23,7 +26,6 @@ class PointerPhysicsTest {
         assertTrue(fastGain > midGain)
         assertEquals(PointerAccelerationCurve.MAX_GAIN, fastGain, 0.001f)
 
-        // 连续极微弱低速滑动（每次仅 0.35px @ density=3.0）应经由余数累积精准推进若干像素而不被截断归零
         val curve = PointerAccelerationCurve()
         var u = 0.5f
         var v = 0.5f
@@ -48,41 +50,33 @@ class PointerPhysicsTest {
     }
 
     @Test
-    fun `trackpad single tap and double tap emit exact click counts`() {
+    fun `trackpad single tap fires immediately at 0ms and second tap completes native double click`() {
         val machine = TrackpadSingleFingerMachine()
 
-        // 单击 -> 等待超时兑现 1 次左键单击
+        // 首击抬手瞬间 0ms 即发左键单击，零 175ms 粘滞延迟
         assertTrue(machine.onDown(100f, 100f, nowMs = 1_000L).isEmpty())
-        assertTrue(machine.onUp(nowMs = 1_060L).isEmpty())
-        assertTrue(machine.hasPendingSingleTap)
-        val singleActions = machine.flushPendingSingleTap(nowMs = 1_260L)
+        val firstTap = machine.onUp(nowMs = 1_055L)
+        assertFalse(machine.hasPendingSingleTap)
         assertEquals(
             listOf(TrackpadAction.ClickButton(SessionMouseButton.Left, count = 1)),
-            singleActions,
+            firstTap,
         )
 
-        // 双击（第二下未拖动直接抬起）-> 立即下发双击，不滞留
-        machine.onDown(200f, 200f, nowMs = 2_000L)
-        machine.onUp(nowMs = 2_050L)
-        machine.onDown(202f, 201f, nowMs = 2_140L)
-        val doubleActions = machine.onUp(nowMs = 2_190L)
+        // 240ms 内第二击轻点再发 1 次单击，在远端自然构成标准双击
+        assertTrue(machine.onDown(102f, 101f, nowMs = 1_140L).isEmpty())
+        val secondTap = machine.onUp(nowMs = 1_190L)
         assertEquals(
-            listOf(TrackpadAction.ClickButton(SessionMouseButton.Left, count = 2)),
-            doubleActions,
+            listOf(TrackpadAction.ClickButton(SessionMouseButton.Left, count = 1)),
+            secondTap,
         )
     }
 
     @Test
-    fun `trackpad double tap hold and drag presses left button once without premature click`() {
+    fun `trackpad double tap hold drag and optional long press haptic drag work cleanly`() {
         val machine = TrackpadSingleFingerMachine()
-
-        // 第 1 击轻点抬起
         machine.onDown(300f, 300f, nowMs = 5_000L)
         machine.onUp(nowMs = 5_050L)
-
-        // 第 2 击按下并拖动：必须只触发震动 + Left Pressed(true) + MoveCursor，绝不能先发单击导致窗口最大化
-        val down2 = machine.onDown(301f, 300f, nowMs = 5_130L)
-        assertTrue(down2.isEmpty())
+        assertTrue(machine.onDown(301f, 300f, nowMs = 5_130L).isEmpty())
 
         val dragStart = machine.onMove(
             x = 345f,
@@ -98,11 +92,40 @@ class PointerPhysicsTest {
         assertEquals(TrackpadAction.TriggerLongPressHaptic, dragStart[0])
         assertEquals(TrackpadAction.SetLeftButtonPressed(true), dragStart[1])
         assertTrue(dragStart[2] is TrackpadAction.MoveCursor)
-
-        // 松手立即释放左键
-        val up2 = machine.onUp(nowMs = 5_300L)
+        assertEquals(listOf(TrackpadAction.SetLeftButtonPressed(false)), machine.onUp(nowMs = 5_300L))
         assertFalse(machine.isLeftButtonHeld)
-        assertEquals(listOf(TrackpadAction.SetLeftButtonPressed(false)), up2)
+
+        // 开启可选长按震动左键拖拽：300ms 预备震动 -> 拖动立即锁入左键拖拽 -> 松手释放
+        val lpDrag = TrackpadSingleFingerMachine(longPressDragEnabled = true)
+        lpDrag.onDown(100f, 100f, nowMs = 6_000L)
+        assertEquals(listOf(TrackpadAction.TriggerLongPressHaptic), lpDrag.onHoldTimeoutCheck(nowMs = 6_310L))
+        val armedMove = lpDrag.onMove(140f, 100f, 6_340L, 2.5f, 0.5f, 0.5f, 1920, 1080)
+        assertTrue(lpDrag.isLeftButtonHeld)
+        assertEquals(TrackpadAction.SetLeftButtonPressed(true), armedMove[0])
+        assertEquals(listOf(TrackpadAction.SetLeftButtonPressed(false)), lpDrag.onUp(nowMs = 6_500L))
+    }
+
+    @Test
+    fun `momentum brake swallows tap without double click and lets drag resume`() {
+        val brake = MomentumBrakeState()
+        assertTrue(brake.onFirstDown(wasCoasting = true))
+        assertTrue(brake.shouldSwallowTap())
+        assertFalse(brake.allowsDoubleTap())
+
+        val machine = TrackpadSingleFingerMachine()
+        // 先完成一次普通点击使双击窗口打开
+        machine.onDown(200f, 200f, nowMs = 1_000L)
+        machine.onUp(nowMs = 1_040L)
+
+        // 紧接着在惯性滑行中落下急停并抬手：既不能误判双击，也不能触发误点链接
+        assertTrue(machine.onDown(200f, 200f, nowMs = 1_120L, brakedMomentum = true).isEmpty())
+        assertTrue(machine.onUp(nowMs = 1_160L).isEmpty())
+
+        // 急停后若不抬手直接滑动，则正常移动光标
+        machine.onDown(200f, 200f, nowMs = 2_000L, brakedMomentum = true)
+        val moved = machine.onMove(250f, 200f, 2_030L, 2.5f, 0.5f, 0.5f, 1920, 1080)
+        assertTrue(moved.any { it is TrackpadAction.MoveCursor })
+        assertTrue(machine.onUp(nowMs = 2_080L).isEmpty())
     }
 
     @Test
@@ -117,62 +140,81 @@ class PointerPhysicsTest {
             ),
             longPress,
         )
-        // 长按消费后松手不应补发左键点击
         assertTrue(machine.onUp(nowMs = 8_600L).isEmpty())
 
-        // 模拟双击按住锁入拖拽后突遇多指打断或退后台取消 -> 必须补发释放左键
         machine.onDown(100f, 100f, nowMs = 9_000L)
         machine.onUp(nowMs = 9_040L)
         machine.onDown(100f, 100f, nowMs = 9_110L)
-        val holdLock = machine.onHoldTimeoutCheck(nowMs = 9_280L)
-        assertTrue(holdLock.contains(TrackpadAction.SetLeftButtonPressed(true)))
+        assertTrue(machine.onHoldTimeoutCheck(nowMs = 9_280L).contains(TrackpadAction.SetLeftButtonPressed(true)))
         assertTrue(machine.isLeftButtonHeld)
-
-        val cancelActions = machine.cancel()
+        assertEquals(listOf(TrackpadAction.SetLeftButtonPressed(false)), machine.cancel())
         assertFalse(machine.isLeftButtonHeld)
-        assertEquals(listOf(TrackpadAction.SetLeftButtonPressed(false)), cancelActions)
     }
 
     @Test
-    fun `two finger arbiter and wheel accumulator isolate scroll from pinch and view only`() {
+    fun `two finger arbiter handles diagonal thumb pinch zoomed snug pan and parallel scroll`() {
         // 平行同向滑动 -> 滚轮
         assertEquals(
             TwoFingerIntent.WheelScroll,
-            TwoFingerGestureArbiter.resolve(
-                mode = SessionControlMode.Trackpad,
-                initialSpanPx = 260f,
-                currentSpanPx = 266f,
-                centroidTravelPx = 42f,
-                density = 2.75f,
-            ),
+            TwoFingerGestureArbiter.resolve(SessionControlMode.Trackpad, 260f, 266f, 42f, 2.75f),
         )
-
-        // 张合距离显著增大 -> 画布缩放
+        // 单手拇指锚定斜向捏合（spanDelta=28px 虽小于 12dp=33px，但 >= 0.55*travel 且 >= 7dp）-> 缩放而非滚轮
         assertEquals(
             TwoFingerIntent.CanvasZoomPan,
-            TwoFingerGestureArbiter.resolve(
-                mode = SessionControlMode.DirectTouch,
-                initialSpanPx = 220f,
-                currentSpanPx = 310f,
-                centroidTravelPx = 30f,
-                density = 2.75f,
-            ),
+            TwoFingerGestureArbiter.resolve(SessionControlMode.Trackpad, 400f, 428f, 32f, 2.75f),
         )
-
-        // 观看模式下任何双指移动均归属本地画布缩放平移，严禁产生滚轮意图
+        // 单指滚屏模式放大态（>1.03x）自然分工：双指一律平移/缩放本地视口
         assertEquals(
             TwoFingerIntent.CanvasZoomPan,
-            TwoFingerGestureArbiter.resolve(
-                mode = SessionControlMode.ViewOnly,
-                initialSpanPx = 260f,
-                currentSpanPx = 262f,
-                centroidTravelPx = 80f,
-                density = 2.75f,
-            ),
+            TwoFingerGestureArbiter.resolve(SessionControlMode.SnugScroll, 260f, 262f, 60f, 2.75f, currentZoom = 1.45f),
+        )
+        // 观看模式始终本地缩放平移
+        assertEquals(
+            TwoFingerIntent.CanvasZoomPan,
+            TwoFingerGestureArbiter.resolve(SessionControlMode.ViewOnly, 260f, 262f, 80f, 2.75f),
         )
 
         val wheel = WheelScrollAccumulator(dpPerWheelNotch = 34f)
-        val step = wheel.consumePanDelta(dxPx = 0f, dyPx = 34f * 2.75f, density = 2.75f)
-        assertEquals(0 to 120, step)
+        assertEquals(0 to 120, wheel.consumePanDelta(0f, 34f * 2.75f, 2.75f))
+    }
+
+    @Test
+    fun `scroll velocity tracker enforces 68ms stall cutoff 105ms window and 2_6x axis lock`() {
+        val tracker = ScrollVelocityTracker()
+        val density = 3.0f
+        // 纵向为主（轻微横向抖动 < 1/2.6）应在 105ms 窗内锁定纯纵轴
+        tracker.addSample(1_000L, dxPx = 6f, dyPx = -90f, density = density)
+        tracker.addSample(1_020L, dxPx = 6f, dyPx = -90f, density = density)
+        tracker.addSample(1_040L, dxPx = 6f, dyPx = -90f, density = density)
+        val vel = tracker.computeLaunchVelocity(releaseTimeMs = 1_055L)
+        assertNotNull(vel)
+        assertEquals(0.0, vel!!.vxDpPerSec, 0.001)
+        assertTrue(vel.vyDpPerSec < -1_000.0)
+
+        // 停顿超过 68ms 才松手 -> 不起滑
+        assertNull(tracker.computeLaunchVelocity(releaseTimeMs = 1_120L))
+    }
+
+    @Test
+    fun `inertial scroll engine decays identically across 60Hz and 120Hz frame rates`() {
+        val initial = ScrollMomentumVelocity(vxDpPerSec = 0.0, vyDpPerSec = -1_400.0)
+        val eng60 = InertialScrollEngine().apply { start(initial) }
+        val eng120 = InertialScrollEngine().apply { start(initial) }
+
+        var total60 = 0
+        repeat(60) { eng60.step(1.0 / 60.0, 2.75f)?.let { total60 += it.second } }
+
+        var total120 = 0
+        repeat(120) { eng120.step(1.0 / 120.0, 2.75f)?.let { total120 += it.second } }
+
+        // 相同 1 秒物理时间后，60Hz 与 120Hz 剩余速度完全等价，总滚动微步误差 < 3%
+        assertEquals(eng60.currentSpeedDpPerSec, eng120.currentSpeedDpPerSec, 0.5)
+        val relDiff = abs(total60 - total120).toDouble() / abs(total60).coerceAtLeast(1)
+        assertTrue("60Hz=$total60 vs 120Hz=$total120 误差过大: $relDiff", relDiff < 0.03)
+
+        // 首毫秒急停立即返回 true 并清零滑行态，再次调用返回 false
+        assertTrue(eng60.brake())
+        assertFalse(eng60.isCoasting)
+        assertFalse(eng60.brake())
     }
 }

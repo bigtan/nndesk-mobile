@@ -2,9 +2,12 @@
 package com.nndesk.mobile.ui.session
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,7 +49,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,12 +67,13 @@ import com.nndesk.mobile.bridge.RemoteSessionController
 import com.nndesk.mobile.bridge.RemoteSessionUiState
 import com.nndesk.mobile.bridge.SessionInteractionMode
 import com.nndesk.mobile.theme.NnDeskTheme
+import com.nndesk.mobile.ui.components.LinkDiagnosisCard
 import kotlin.math.roundToInt
 
 /**
  * 毛玻璃控制中心抽屉容器与高频工具头栏（`ControlCenterSheet`）：
- * - 头部主机名、链路指标与「退出远控」置顶固定，下方主体配置区独立垂直滚动并预留充足底部安全内距，消除边缘半截文字裁切；
- * - 新增可选 **虚拟鼠标左右键/拖拽锁/滚轮快捷悬浮小胶囊** 开关；
+ * - 头部主机名、链路指标与「最小化 / 退出远控」置顶固定，最小化收起抽屉返回主控台但不断开会话；
+ * - 操控模式分段条支持 4 档（鼠标指针 | 触屏直点 | 单指滚屏 | 观看模式）；
  * - 全部交互项严格满足 `>= 48.dp × 48.dp` 最小触控热区，零硬编码色值，零无效假开关。
  */
 @Composable
@@ -89,6 +98,9 @@ fun ControlCenterSheet(
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenPortForward: (() -> Unit)? = null,
+    onMinimize: (() -> Unit)? = null,
+    longPressDragEnabled: Boolean = false,
+    onToggleLongPressDrag: (Boolean) -> Unit = {},
 ) {
     val colors = NnDeskTheme.colors
     val shapes = NnDeskTheme.shapes
@@ -98,6 +110,7 @@ fun ControlCenterSheet(
     val isLandscape = containerWidthPx >= containerHeightPx
     val maxSheetHeightDp = with(density) { (containerHeightPx * 0.84f).coerceAtLeast(240f).toDp() }
     val cutout = WindowInsets.displayCutout.asPaddingValues()
+    var diagExpanded by rememberSaveable { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize()) {
         AnimatedVisibility(
@@ -109,11 +122,7 @@ fun ControlCenterSheet(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(colors.scrim)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss,
-                    ),
+                    .clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss),
             )
         }
 
@@ -161,25 +170,25 @@ fun ControlCenterSheet(
                     .clip(panelShape)
                     .background(colors.popupSurface)
                     .border(metrics.hairline, colors.popupBorder, panelShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    ),
+                    .clickable(remember { MutableInteractionSource() }, null, onClick = {}),
             ) {
                 // 置顶固定头栏（不随下方设置项滚走，且此时外部悬浮 HUD 已自动隐藏零重影）
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(
-                            start = metrics.lg,
-                            end = metrics.lg,
-                            top = metrics.lg,
-                            bottom = metrics.md,
-                        ),
+                        .padding(start = metrics.lg, end = metrics.lg, top = metrics.lg, bottom = metrics.md),
                 ) {
                     ControlCenterHeader(
                         uiState = uiState,
+                        diagExpanded = diagExpanded,
+                        onToggleDiag = {
+                            val next = !diagExpanded
+                            diagExpanded = next
+                            if (next && uiState.linkDiagnosis == null && !uiState.linkDiagnosing) {
+                                controller.runLinkDiagnosis()
+                            }
+                        },
+                        onMinimize = onMinimize?.let { minimize -> { onDismiss(); minimize() } },
                         onExitSession = onExitSession,
                     )
                 }
@@ -193,14 +202,23 @@ fun ControlCenterSheet(
                         .weight(1f, fill = false)
                         .clipToBounds()
                         .verticalScroll(rememberScrollState())
-                        .padding(
-                            start = metrics.lg,
-                            end = metrics.lg,
-                            top = metrics.md,
-                            bottom = metrics.xxl,
-                        ),
+                        .padding(start = metrics.lg, end = metrics.lg, top = metrics.md, bottom = metrics.xxl),
                     verticalArrangement = Arrangement.spacedBy(metrics.md),
                 ) {
+                    AnimatedVisibility(
+                        visible = diagExpanded,
+                        enter = expandVertically(tween(transitionMs, easing = FastOutSlowInEasing)) + fadeIn(tween(transitionMs)),
+                        exit = shrinkVertically(tween(transitionMs, easing = FastOutSlowInEasing)) + fadeOut(tween(transitionMs)),
+                    ) {
+                        LinkDiagnosisCard(
+                            diagnosis = uiState.linkDiagnosis,
+                            loading = uiState.linkDiagnosing,
+                            title = "会话链路诊断",
+                            onRunDiagnosis = controller::runLinkDiagnosis,
+                            onCopyProxyRules = controller::copyTextToClipboard,
+                            onCopyAiPrompt = controller::copyTextToClipboard,
+                        )
+                    }
                     ControlModeSegmentedSelector(
                         currentMode = uiState.interactionMode,
                         onSelectMode = { mode -> controller.setInteractionMode(mode) },
@@ -218,39 +236,14 @@ fun ControlCenterSheet(
                         landscapeLocked = uiState.landscapeLocked,
                         isCanvasZoomed = isCanvasZoomed,
                         supportsTerminal = uiState.capabilities.supportsRemoteTerminal,
-                        onVirtualKeyboard = {
-                            onDismiss()
-                            onOpenVirtualKeyboard()
-                        },
-                        onSyncClipboard = {
-                            controller.syncClipboardToRemote()
-                            onDismiss()
-                        },
-                        onOpenFileTransfer = {
-                            onDismiss()
-                            onOpenFileTransfer()
-                        },
-                        onOpenTerminal = {
-                            onDismiss()
-                            onOpenTerminal()
-                        },
-                        onToggleOrientation = {
-                            controller.setLandscapeLocked(!uiState.landscapeLocked)
-                        },
-                        onRefreshIdr = {
-                            controller.requestIdr()
-                            onDismiss()
-                        },
-                        onResetZoom = {
-                            onResetCanvasZoom()
-                            onDismiss()
-                        },
-                        onOpenPortForward = onOpenPortForward?.let { openPf ->
-                            {
-                                onDismiss()
-                                openPf()
-                            }
-                        },
+                        onVirtualKeyboard = { onDismiss(); onOpenVirtualKeyboard() },
+                        onSyncClipboard = { controller.syncClipboardToRemote(); onDismiss() },
+                        onOpenFileTransfer = { onDismiss(); onOpenFileTransfer() },
+                        onOpenTerminal = { onDismiss(); onOpenTerminal() },
+                        onToggleOrientation = { controller.setLandscapeLocked(!uiState.landscapeLocked) },
+                        onRefreshIdr = { controller.requestIdr(); onDismiss() },
+                        onResetZoom = { onResetCanvasZoom(); onDismiss() },
+                        onOpenPortForward = onOpenPortForward?.let { openPf -> { onDismiss(); openPf() } },
                     )
 
                     HorizontalDivider(color = colors.border)
@@ -272,6 +265,8 @@ fun ControlCenterSheet(
                         controller = controller,
                         onToggleTelemetryPill = onToggleTelemetryPill,
                         onDismissSheet = onDismiss,
+                        longPressDragEnabled = longPressDragEnabled,
+                        onToggleLongPressDrag = onToggleLongPressDrag,
                     )
                 }
             }
@@ -279,9 +274,17 @@ fun ControlCenterSheet(
     }
 }
 
+/**
+ * 控制中心置顶连接头栏：左侧展示主机名与实时链路/分辨率指标，右侧提供次级轮廓「最小化」与危险态「退出远控」按钮。
+ *
+ * 约束：两个动作按钮均保证 `>= 48.dp × 48.dp` 触控热区，避免在窄抽屉（336dp）中误触断开会话。
+ */
 @Composable
 private fun ControlCenterHeader(
     uiState: RemoteSessionUiState,
+    diagExpanded: Boolean,
+    onToggleDiag: () -> Unit,
+    onMinimize: (() -> Unit)?,
     onExitSession: () -> Unit,
 ) {
     val colors = NnDeskTheme.colors
@@ -297,51 +300,66 @@ private fun ControlCenterHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = metrics.minTouchTarget)
+                .clip(shapes.sm)
+                .clickable(role = Role.Button, onClick = onToggleDiag),
+            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
         ) {
+            Text(uiState.peerName, style = typography.heading, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${tel.pathBadgeText()} · ${tel.rttMs}ms · ${fps}fps", style = typography.monoXs, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                text = uiState.peerName,
-                style = typography.heading,
-                color = colors.foreground,
+                text = "${uiState.videoWidth}×${uiState.videoHeight} · ${tel.codecLabel} · ${if (diagExpanded) "收起诊断 ▴" else "链路诊断 ▾"}",
+                style = typography.monoXs,
+                color = colors.accent,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "${tel.pathBadgeText()} · ${tel.rttMs}ms · ${fps}fps",
-                style = typography.monoXs,
-                color = colors.muted,
-                maxLines = 1,
-            )
-            Text(
-                text = "${uiState.videoWidth}×${uiState.videoHeight} · ${tel.codecLabel}",
-                style = typography.monoXs,
-                color = colors.subtle,
-                maxLines = 1,
             )
         }
 
         Spacer(modifier = Modifier.width(metrics.sm))
 
-        Box(
-            modifier = Modifier
-                .heightIn(min = metrics.minTouchTarget)
-                .clip(shapes.ctrl)
-                .background(colors.dangerSoft)
-                .border(metrics.hairline, colors.danger.copy(alpha = 0.45f), shapes.ctrl)
-                .clickable(role = Role.Button, onClick = onExitSession)
-                .padding(horizontal = 14.dp),
-            contentAlignment = Alignment.Center,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = "退出远控",
-                style = typography.smMedium,
-                color = colors.danger,
-            )
+            if (onMinimize != null) {
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = metrics.minTouchTarget, minHeight = metrics.minTouchTarget)
+                        .clip(shapes.ctrl)
+                        .background(colors.surfaceSubtle)
+                        .border(metrics.hairline, colors.borderStrong, shapes.ctrl)
+                        .clickable(role = Role.Button, onClick = onMinimize)
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = "最小化", style = typography.xs, color = colors.foreground, maxLines = 1)
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = metrics.minTouchTarget, minHeight = metrics.minTouchTarget)
+                    .clip(shapes.ctrl)
+                    .background(colors.dangerSoft)
+                    .border(metrics.hairline, colors.danger.copy(alpha = 0.45f), shapes.ctrl)
+                    .clickable(role = Role.Button, onClick = onExitSession)
+                    .padding(horizontal = 11.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "退出远控", style = typography.xs, color = colors.danger, maxLines = 1)
+            }
         }
     }
 }
 
+/**
+ * 四态操控模式分段选择器：鼠标指针 | 触屏直点 | 单指滚屏 | 观看模式。
+ *
+ * 取舍：四项均分 336dp 抽屉宽度时每项约 72dp，采用 `typography.xs` 单行不折行以防止中文词条断行。
+ */
 @Composable
 private fun ControlModeSegmentedSelector(
     currentMode: SessionInteractionMode,
@@ -355,6 +373,7 @@ private fun ControlModeSegmentedSelector(
     val options = listOf(
         SessionInteractionMode.POINTER to "鼠标指针",
         SessionInteractionMode.TOUCH to "触屏直点",
+        SessionInteractionMode.SCROLL to "单指滚屏",
         SessionInteractionMode.VIEW_ONLY to "观看模式",
     )
 
@@ -375,13 +394,17 @@ private fun ControlModeSegmentedSelector(
                     .heightIn(min = metrics.minTouchTarget)
                     .clip(shapes.sm)
                     .background(if (selected) colors.accent else colors.surfaceSubtle)
-                    .clickable(role = Role.Tab) { onSelectMode(mode) },
+                    .clickable(role = Role.Tab) { onSelectMode(mode) }
+                    .padding(horizontal = 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = title,
-                    style = typography.smMedium,
+                    style = typography.xs,
                     color = if (selected) colors.primaryForeground else colors.foreground,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -403,25 +426,13 @@ private fun QuickActionMatrixSection(
     onOpenPortForward: (() -> Unit)? = null,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             QuickToolTile(Icons.Outlined.Keyboard, "虚拟键盘", Modifier.weight(1f), onClick = onVirtualKeyboard)
             QuickToolTile(Icons.Outlined.ContentPaste, "剪贴板同步", Modifier.weight(1f), onClick = onSyncClipboard)
             QuickToolTile(Icons.Outlined.FolderOpen, "文件传输", Modifier.weight(1f), onClick = onOpenFileTransfer)
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            QuickToolTile(
-                icon = Icons.Outlined.Terminal,
-                label = "远程终端",
-                modifier = Modifier.weight(1f),
-                enabled = supportsTerminal,
-                onClick = onOpenTerminal,
-            )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QuickToolTile(Icons.Outlined.Terminal, "远程终端", Modifier.weight(1f), supportsTerminal, onOpenTerminal)
             if (onOpenPortForward != null) {
                 QuickToolTile(Icons.Outlined.SwapHoriz, "端口映射", Modifier.weight(1f), onClick = onOpenPortForward)
             } else {

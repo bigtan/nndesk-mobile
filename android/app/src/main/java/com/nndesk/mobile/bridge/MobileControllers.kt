@@ -137,6 +137,36 @@ interface RemoteSessionController {
     /** 手动立即触发断线重连。 */
     fun reconnect()
 
+    /**
+     * 请求被控端启用高权限系统服务以解除 Windows UIPI / UAC 高权限窗口拦截（30s 超时自动复位）。
+     * 默认空实现：预览/假控制器无需关心提权。
+     */
+    fun requestInputElevation() {}
+
+    /** 关闭 UIPI 高权限受限横幅（不影响会话与已发出的提权请求）。 */
+    fun dismissInputElevationBanner() {}
+
+    /** 开启/关闭跨平台免驱动「单窗就地自适应」（原物理屏活动窗口贴合当前画布尺寸）。 */
+    fun setMobileWindowFit(
+        enabled: Boolean,
+        canvasWidthPt: Int,
+        canvasHeightPt: Int,
+        devicePixelRatioX100: Int,
+        isTablet: Boolean,
+    ) {}
+
+    /** 调整远端活动窗口字号缩放：`A-` 传 `-1`，`A+` 传 `1`，`100%` 传 `0` 归零。 */
+    fun adjustRemoteFontZoom(delta: Int) {}
+
+    /** 一键强制还原被控端全部经单窗自适应调整过的窗口几何与字号。 */
+    fun restoreAllRemoteWindows() {}
+
+    /** 对当前活跃远控会话执行白话链路诊断并生成代理规则与 AI 排障提示词。 */
+    fun runLinkDiagnosis() {}
+
+    /** 在远控会话内将诊断生成的代理规则或 AI 排障提示词写入手机剪贴板并弹出轻提示。 */
+    fun copyTextToClipboard(label: String, text: String) {}
+
     /** 幂等断开当前远控会话（自动释放修饰键、还原自适应虚拟屏并停止前台保活服务）。 */
     fun disconnect()
 }
@@ -387,6 +417,9 @@ interface ConsoleBridge {
 
     /** 导出脱敏诊断日志并通过系统 `FileProvider` 调起分享面板。 */
     fun exportAndShareDiagnostics()
+
+    /** 在「我的」页免凭据执行本机网络环境体检（NAT/IPv6/TUN/代理检测 + 规则与提示词）。 */
+    fun runLocalLinkDiagnosis() {}
 
     /** 关闭主控台顶部提示条。 */
     fun dismissBanner()

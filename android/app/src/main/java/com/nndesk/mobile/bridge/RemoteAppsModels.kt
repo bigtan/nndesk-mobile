@@ -2,6 +2,9 @@
 package com.nndesk.mobile.bridge
 
 import androidx.compose.runtime.Immutable
+import com.nndesk.mobile.bridge.RustCoreMappers.toCoreApp
+import com.nndesk.mobile.bridge.RustCoreMappers.toUiApp
+import com.nndesk.mobile.core.filterRemoteAppsQuery
 
 /**
  * 远端应用分类图标枚举，供设备详情页「快速启动」网格渲染高辨识度主题化矢量图标。
@@ -29,6 +32,9 @@ data class RemoteAppItemUi(
     val iconKey: String? = null,
     val args: List<String> = emptyList(),
     val isCustom: Boolean = false,
+    val englishName: String? = null,
+    val isRunning: Boolean = false,
+    val windowTitles: List<String> = emptyList(),
 ) {
     /** 稳定去重键（忽略大小写与首尾空白）。 */
     val stableKey: String
@@ -54,7 +60,7 @@ data class DeviceAppsSectionUi(
     val errorMessage: String? = null,
 ) {
     /**
-     * 合并用户自定义启动项与远端自动发现的已安装应用（自定义项置前并按可执行路径去重）。
+     * 合并用户自定义启动项与远端自动发现的已安装应用：去重后将「运行中」应用稳定置顶，其余保留原序。
      */
     val mergedApps: List<RemoteAppItemUi>
         get() {
@@ -66,9 +72,67 @@ data class DeviceAppsSectionUi(
             for (item in remoteApps) {
                 if (seen.add(item.stableKey)) result.add(item)
             }
-            return result
+            return result.sortedByDescending { it.isRunning }
         }
 }
+
+/**
+ * 过滤并排序快速启动应用列表（支持中文全拼如 `weixin`、首字母如 `wx`、英文名与窗口标题检索并保持运行中置顶）。
+ *
+ * 设计原因：真机运行时优先调用 Rust `nndesk-domain` 20,924 字多音字拼音引擎（[filterRemoteAppsQuery]），
+ * 在纯 JVM 单测或未加载本地 `.so` 时自动平滑降级到轻量本地子串/常用首字母回退，避免 `UnsatisfiedLinkError`。
+ */
+fun filterQuickLaunchApps(
+    apps: List<RemoteAppItemUi>,
+    query: String,
+    coreFilter: ((List<RemoteAppItemUi>, String) -> List<RemoteAppItemUi>)? = null,
+): List<RemoteAppItemUi> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return apps.sortedByDescending { it.isRunning }
+    val customKeys = apps.filter { it.isCustom }.mapTo(HashSet()) { it.stableKey }
+    val matchedByCore = runCatching {
+        if (coreFilter != null) {
+            coreFilter(apps, trimmed)
+        } else {
+            filterRemoteAppsQuery(apps.map { it.toCoreApp() }, trimmed)
+                .map { item -> item.toUiApp().copy(isCustom = item.executablePath.trim().lowercase() in customKeys) }
+        }
+    }.getOrNull()
+    if (matchedByCore != null) {
+        return matchedByCore.sortedByDescending { it.isRunning }
+    }
+    val needle = trimmed.lowercase().replace(" ", "")
+    return apps
+        .filter { app -> matchesAppQueryFallback(app, needle) }
+        .sortedByDescending { it.isRunning }
+}
+
+private fun matchesAppQueryFallback(app: RemoteAppItemUi, needle: String): Boolean {
+    val directCandidates = buildList {
+        add(app.name)
+        app.englishName?.let(::add)
+        add(app.executablePath.substringAfterLast('\\').substringAfterLast('/'))
+        addAll(app.windowTitles)
+    }
+    if (directCandidates.any { it.lowercase().replace(" ", "").contains(needle) }) return true
+    // 兜底常用中文应用全拼与首字母（无 native .so 的纯 JVM 预览/单测场景）
+    val aliases = FALLBACK_CN_ALIASES.entries
+        .filter { (cn, _) -> app.name.contains(cn) }
+        .flatMap { it.value }
+    return aliases.any { it.contains(needle) }
+}
+
+private val FALLBACK_CN_ALIASES: Map<String, List<String>> = mapOf(
+    "微信" to listOf("weixin", "wx", "wechat"),
+    "钉钉" to listOf("dingding", "dd", "dingtalk"),
+    "飞书" to listOf("feishu", "fs", "lark"),
+    "网易云" to listOf("wangyiyun", "wyy", "cloudmusic"),
+    "记事本" to listOf("jishiben", "jsb", "notepad"),
+    "浏览器" to listOf("liulanqi", "llq", "browser"),
+    "终端" to listOf("zhongduan", "zd", "terminal"),
+    "计算器" to listOf("jisuanqi", "jsq", "calc"),
+    "任务管理器" to listOf("renwuguanliqi", "rwglq", "taskmgr"),
+)
 
 /**
  * 依据 `iconKey`、显示名称与可执行路径后缀推导远端应用视觉分类（纯函数便于单元测试覆盖）。

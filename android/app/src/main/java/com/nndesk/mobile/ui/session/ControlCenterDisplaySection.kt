@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,6 +54,7 @@ internal fun DisplayManagementSection(
     val typography = NnDeskTheme.typography
     val shapes = NnDeskTheme.shapes
     val metrics = NnDeskTheme.metrics
+    val density = LocalDensity.current.density.coerceAtLeast(1f)
     val activeDisplay = uiState.displays.find { it.id == uiState.activeDisplayId }
         ?: uiState.displays.firstOrNull()
 
@@ -99,6 +101,69 @@ internal fun DisplayManagementSection(
                     )
                     Text(text = "虚拟屏", style = typography.smMedium, color = colors.accent)
                 }
+            }
+        }
+
+        ControlSwitchRow(
+            title = "单窗就地自适应（免驱动）",
+            subtitle = when {
+                uiState.mobileWindowFitUserOverridden -> "检测到远端手动拖窗，已自动让出控制权"
+                !uiState.mobileWindowFitDetail.isNullOrBlank() -> uiState.mobileWindowFitDetail
+                uiState.mobileWindowFitActive -> "正将远端活动窗口贴合至手机画布比例"
+                else -> "跨平台在原物理屏就地缩放活动窗口，无需安装虚拟屏驱动"
+            },
+            checked = uiState.mobileWindowFitEnabled,
+            onCheckedChange = { enable ->
+                val widthPt = (containerWidthPx / density).roundToInt().coerceAtLeast(320)
+                val heightPt = (containerHeightPx / density).roundToInt().coerceAtLeast(240)
+                val dprX100 = (density * 100f).roundToInt().coerceIn(100, 500)
+                val isTablet = minOf(widthPt, heightPt) >= 600
+                controller.setMobileWindowFit(
+                    enabled = enable,
+                    canvasWidthPt = widthPt,
+                    canvasHeightPt = heightPt,
+                    devicePixelRatioX100 = dprX100,
+                    isTablet = isTablet,
+                )
+            },
+        )
+
+        // 远端活动窗口字号缩放快捷条（A- / 100% / A+）与一键还原
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SelectableChipButton(
+                text = "A-",
+                selected = false,
+                modifier = Modifier.weight(1f),
+                onClick = { controller.adjustRemoteFontZoom(-1) },
+            )
+            val zoomResetLabel = when {
+                uiState.remoteFontZoomSteps > 0 -> "100% (+${uiState.remoteFontZoomSteps})"
+                uiState.remoteFontZoomSteps < 0 -> "100% (${uiState.remoteFontZoomSteps})"
+                else -> "100%"
+            }
+            SelectableChipButton(
+                text = zoomResetLabel,
+                selected = uiState.remoteFontZoomSteps == 0,
+                modifier = Modifier.weight(1.3f),
+                onClick = { controller.adjustRemoteFontZoom(0) },
+            )
+            SelectableChipButton(
+                text = "A+",
+                selected = false,
+                modifier = Modifier.weight(1f),
+                onClick = { controller.adjustRemoteFontZoom(1) },
+            )
+            if (uiState.mobileWindowFitEnabled || uiState.mobileWindowFitActive || uiState.remoteFontZoomSteps != 0) {
+                SelectableChipButton(
+                    text = "还原",
+                    selected = false,
+                    modifier = Modifier.weight(0.9f),
+                    onClick = { controller.restoreAllRemoteWindows() },
+                )
             }
         }
 

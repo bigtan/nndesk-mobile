@@ -1,0 +1,263 @@
+// @author kongweiguang
+package com.nndesk.mobile.ui.session
+
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import com.nndesk.mobile.bridge.RemoteMouseButton
+import com.nndesk.mobile.bridge.RemoteSessionController
+import com.nndesk.mobile.bridge.SessionInteractionMode
+import kotlin.math.hypot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * 触控与外设引擎运行时状态容器及零卡键/急停清理守卫（`TouchGestureSafety.kt`）。
+ *
+ * 设计原因：把惯性滑行协程、左键拖拽态、外设按键门闩与双指手势会话集中托管到单一辅助文件，
+ * 使 `.pointerInput` 的 `try/finally` 与 `DisposableEffect.onDispose` 共用同一份幂等清理逻辑，
+ * 同时保证 [TouchGestureEngine] 单文件体积受控且职责清晰。
+ */
+internal class TouchGestureRuntimeRefs {
+    val trackpadMachine = TrackpadSingleFingerMachine()
+    val wheelAccumulator = WheelScrollAccumulator()
+    val scrollVelocityTracker = ScrollVelocityTracker()
+    val inertialEngine = InertialScrollEngine()
+    val momentumBrake = MomentumBrakeState()
+    val hardwareKeyLatch = HardwareKeyLatch()
+
+    var directTouchDragging: Boolean = false
+    var heldExternalMouseMask: Int = 0
+    var momentumJob: Job? = null
+
+    /** 首毫秒急停：立即取消正在运行的 60/120Hz 惯性协程并清空衰减器，返回调用前是否处于滑行态。 */
+    fun brakeMomentum(): Boolean {
+        val wasJobActive = momentumJob?.isActive == true
+        momentumJob?.cancel()
+        momentumJob = null
+        val wasEngineCoasting = inertialEngine.brake()
+        return wasJobActive || wasEngineCoasting
+    }
+
+    /**
+     * 启动帧率无关 `60/120Hz` VSync 驱动的滚轮惯性滑行协程。
+     *
+     * 约束：依赖 `withFrameNanos` 实测真实物理帧间隔 `dtSec`，经 [InertialScrollEngine] 按
+     * `0.95^(dt * 60)` 指数衰减并经高精度微步累积器输出；发送权限失效则立即终止。
+     */
+    fun launchMomentum(
+        scope: CoroutineScope,
+        velocity: ScrollMomentumVelocity,
+        density: Float,
+        canSend: () -> Boolean,
+        onWheelStep: (Int, Int) -> Unit,
+    ) {
+        brakeMomentum()
+        inertialEngine.start(velocity)
+        if (!inertialEngine.isCoasting) return
+        momentumJob = scope.launch {
+            var lastNanos = 0L
+            try {
+                while (isActive && inertialEngine.isCoasting && canSend()) {
+                    val nowNanos = withFrameNanos { it }
+                    val dtSec = if (lastNanos == 0L) 1.0 / 60.0 else (nowNanos - lastNanos) / 1_000_000_000.0
+                    lastNanos = nowNanos
+                    inertialEngine.step(dtSec, density)?.let { (dx, dy) ->
+                        if (canSend()) onWheelStep(dx, dy)
+                    }
+                }
+            } finally {
+                inertialEngine.brake()
+            }
+        }
+    }
+
+    /** 离手时若采样速度达标且允许发送，启动惯性滚轮滑行。 */
+    fun maybeLaunchWheelMomentum(
+        scope: CoroutineScope,
+        nowMs: Long,
+        density: Float,
+        canSend: () -> Boolean,
+        onWheelStep: (Int, Int) -> Unit,
+    ) {
+        val vel = scrollVelocityTracker.computeLaunchVelocity(nowMs)
+        scrollVelocityTracker.reset()
+        if (vel != null && canSend()) {
+            launchMomentum(scope, vel, density, canSend, onWheelStep)
+        }
+    }
+
+    /**
+     * 幂等释放全部活跃拖拽左键、外接物理鼠标按键与实体键盘按键，并停止惯性滚轮。
+     *
+     * 约束：先清除本地状态再补发抬起，确保 `finally` 与 `onDispose` 连续调用时绝不重复补发。
+     */
+    fun releaseAllHeldInputs(
+        controller: RemoteSessionController,
+        displayId: Int,
+        cursorU: Float,
+        cursorV: Float,
+    ) {
+        brakeMomentum()
+        momentumBrake.reset()
+        wheelAccumulator.reset()
+        scrollVelocityTracker.reset()
+
+        for (act in trackpadMachine.cancel()) {
+            if (act is TrackpadAction.SetLeftButtonPressed && !act.pressed) {
+                controller.sendMouseButtonUnit(RemoteMouseButton.LEFT, false, displayId, cursorU, cursorV)
+            }
+        }
+        if (directTouchDragging) {
+            directTouchDragging = false
+            controller.sendMouseButtonUnit(RemoteMouseButton.LEFT, false, displayId, cursorU, cursorV)
+        }
+        val mouseMask = heldExternalMouseMask
+        if (mouseMask != 0) {
+            heldExternalMouseMask = 0
+            val (ups, _) = reconcileMouseButtons(mouseMask, currentMask = 0, canSend = false)
+            for ((btn, pressed) in ups) {
+                controller.sendMouseButtonUnit(btn, pressed, displayId, cursorU, cursorV)
+            }
+        }
+        for (hid in hardwareKeyLatch.drainHeld()) {
+            controller.sendKeyHid(hidUsage = hid, pressed = false, modifiersMask = 0)
+        }
+    }
+}
+
+/**
+ * 双指手势会话追踪器（缩放/平移 vs 双指惯性滚轮 vs 双指轻点右键）。
+ */
+internal class TwoFingerGestureTracker {
+    var active: Boolean = false
+    var downTimeMs: Long = 0L
+    var initialSpanPx: Float = 0f
+    var prevSpanPx: Float = 0f
+    var initialCentroidX: Float = 0f
+    var initialCentroidY: Float = 0f
+    var prevCentroidX: Float = 0f
+    var prevCentroidY: Float = 0f
+    var intent: TwoFingerIntent = TwoFingerIntent.Undecided
+
+    /** 处理一帧双指（或多指取前两指）坐标更新，完成仲裁并派发缩放或滚轮事件。 */
+    fun onFrame(
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        nowMs: Long,
+        mode: SessionInteractionMode,
+        geo: SessionViewportGeometry,
+        density: Float,
+        allowRemote: Boolean,
+        dispId: Int,
+        ctrl: RemoteSessionController,
+        refs: TouchGestureRuntimeRefs,
+        onTransformChanged: (ViewportTransform) -> Unit,
+    ) {
+        val span = hypot(x1 - x0, y1 - y0)
+        val cx = (x0 + x1) * 0.5f
+        val cy = (y0 + y1) * 0.5f
+        if (!active) {
+            active = true
+            downTimeMs = nowMs
+            initialSpanPx = span
+            prevSpanPx = span
+            initialCentroidX = cx
+            initialCentroidY = cy
+            prevCentroidX = cx
+            prevCentroidY = cy
+            intent = TwoFingerIntent.Undecided
+            refs.wheelAccumulator.reset()
+            refs.scrollVelocityTracker.reset()
+            return
+        }
+        val travel = hypot(cx - initialCentroidX, cy - initialCentroidY)
+        if (intent == TwoFingerIntent.Undecided) {
+            intent = TwoFingerGestureArbiter.resolve(
+                mode = mode.toPureMode(),
+                initialSpanPx = initialSpanPx,
+                currentSpanPx = span,
+                centroidTravelPx = travel,
+                density = density,
+                currentZoom = geo.transform.zoom,
+            )
+        }
+        val dx = cx - prevCentroidX
+        val dy = cy - prevCentroidY
+        when (intent) {
+            TwoFingerIntent.CanvasZoomPan -> {
+                val zoomMul = if (prevSpanPx > 4f && span > 4f) span / prevSpanPx else 1f
+                onTransformChanged(geo.applyPinchAndPan(cx, cy, zoomMul, dx, dy))
+            }
+            TwoFingerIntent.WheelScroll -> if (allowRemote) {
+                if (mode == SessionInteractionMode.TOUCH || mode == SessionInteractionMode.SCROLL) {
+                    geo.containerToNormalized(cx, cy, true)?.let { ctrl.sendMouseMove(dispId, it.x, it.y) }
+                }
+                refs.scrollVelocityTracker.addSample(nowMs, dx, dy, density)
+                refs.wheelAccumulator.consumePanDelta(dx, dy, density)?.let { (wx, wy) ->
+                    ctrl.sendMouseWheel(wx, wy, highRes = true)
+                }
+            }
+            TwoFingerIntent.Undecided -> Unit
+        }
+        prevSpanPx = span
+        prevCentroidX = cx
+        prevCentroidY = cy
+    }
+
+    /** 清空双指手势状态。 */
+    fun reset() {
+        active = false
+        intent = TwoFingerIntent.Undecided
+    }
+}
+
+/**
+ * 将 [TrackpadSingleFingerMachine] 输出的确定性动作批量派发至远端会话、本地光标与震动反馈。
+ */
+internal fun dispatchTrackpadActions(
+    actions: List<TrackpadAction>,
+    ctrl: RemoteSessionController,
+    dispId: Int,
+    allowRemote: Boolean,
+    geo: SessionViewportGeometry,
+    cursorU: Float,
+    cursorV: Float,
+    haptics: HapticFeedback,
+    onCursorMoved: (Float, Float) -> Unit,
+    onTransformChanged: (ViewportTransform) -> Unit,
+    onRemoteClickCompleted: () -> Unit,
+) {
+    if (actions.isEmpty()) return
+    for (act in actions) {
+        when (act) {
+            is TrackpadAction.MoveCursor -> {
+                onCursorMoved(act.u, act.v)
+                if (geo.canPanViewport) {
+                    val nextTf = geo.followCursorInVisibleViewport(act.u, act.v)
+                    if (nextTf != geo.transform) onTransformChanged(nextTf)
+                }
+                if (allowRemote) ctrl.sendMouseMoveUnit(dispId, act.u, act.v)
+            }
+            is TrackpadAction.ClickButton -> if (allowRemote) {
+                val remoteBtn = act.button.toBridgeButton()
+                repeat(act.count) {
+                    ctrl.sendMouseButtonUnit(remoteBtn, true, dispId, cursorU, cursorV)
+                    ctrl.sendMouseButtonUnit(remoteBtn, false, dispId, cursorU, cursorV)
+                }
+                onRemoteClickCompleted()
+            }
+            is TrackpadAction.SetLeftButtonPressed -> if (allowRemote || !act.pressed) {
+                ctrl.sendMouseButtonUnit(RemoteMouseButton.LEFT, act.pressed, dispId, cursorU, cursorV)
+                if (!act.pressed && allowRemote) onRemoteClickCompleted()
+            }
+            TrackpadAction.TriggerLongPressHaptic -> {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+        }
+    }
+}

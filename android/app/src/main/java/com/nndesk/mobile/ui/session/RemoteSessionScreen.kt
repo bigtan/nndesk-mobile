@@ -54,6 +54,7 @@ fun RemoteSessionScreen(
     modifier: Modifier = Modifier,
     externalOverlayOpen: Boolean = false,
     onOpenPortForward: (() -> Unit)? = null,
+    onMinimizeSession: (() -> Unit)? = null,
 ) {
     val uiState by controller.state.collectAsStateWithLifecycle()
     val density = LocalDensity.current
@@ -88,6 +89,7 @@ fun RemoteSessionScreen(
     var keyboardMode by rememberSaveable { mutableStateOf(SessionKeyboardMode.HIDDEN) }
     var showTelemetryPill by rememberSaveable { mutableStateOf(true) }
     var showVirtualMousePad by rememberSaveable { mutableStateOf(false) }
+    var longPressDragEnabled by rememberSaveable { mutableStateOf(false) }
     var externalMouseActive by remember { mutableStateOf(false) }
 
     val rippleAnim = remember { Animatable(1f) }
@@ -309,6 +311,7 @@ fun RemoteSessionScreen(
                             keyboardMode = SessionKeyboardMode.HIDDEN
                         }
                     },
+                    longPressDragEnabled = longPressDragEnabled,
                 ) {
                     VideoSurfaceCanvas(
                         controller = controller,
@@ -348,6 +351,10 @@ fun RemoteSessionScreen(
                     onRetryReconnect = { controller.reconnect() },
                     onExitSession = ::gracefulExitSession,
                     onDismissBanner = { controller.dismissBanner() },
+                    inputElevationRequired = uiState.inputElevationRequired,
+                    inputElevationPending = uiState.inputElevationPending,
+                    onRequestInputElevation = { controller.requestInputElevation() },
+                    onDismissInputElevation = { controller.dismissInputElevationBanner() },
                 )
 
                 // 第 4 层：可选虚拟鼠标左右键 / 拖拽锁 / 滚轮悬浮小胶囊
@@ -439,6 +446,8 @@ fun RemoteSessionScreen(
             },
             onToggleTelemetryPill = { showTelemetryPill = it },
             onToggleVirtualMousePad = { showVirtualMousePad = it },
+            longPressDragEnabled = longPressDragEnabled,
+            onToggleLongPressDrag = { longPressDragEnabled = it },
             onOpenFileTransfer = {
                 resetAndReleaseModifiers()
                 keyboardMode = SessionKeyboardMode.HIDDEN
@@ -457,6 +466,15 @@ fun RemoteSessionScreen(
                 }
             },
             onExitSession = ::gracefulExitSession,
+            // 最小化：先释放粘滞键并收起键盘/抽屉，再交由导航回主控台；绝不调用 disconnect，会话保持在线。
+            onMinimize = onMinimizeSession?.let { minimize ->
+                {
+                    resetAndReleaseModifiers()
+                    keyboardMode = SessionKeyboardMode.HIDDEN
+                    controlCenterOpen = false
+                    minimize()
+                }
+            },
         )
     }
 }

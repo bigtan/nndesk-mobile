@@ -384,6 +384,27 @@ class FakeConsoleBridge(
         }
     }
 
+    override fun runLocalLinkDiagnosis() {
+        _state.update {
+            it.copy(
+                localLinkDiagnosing = false,
+                localLinkDiagnosis = LinkDiagnosisUi(
+                    level = LinkDiagHealthUi.GOOD,
+                    pathLabel = "本机网络环境体检",
+                    headline = "本机网络环境正常，具备直连条件",
+                    detail = "未检测到本机代理 TUN 网卡劫持，支持 P2P 直连打洞。",
+                    localEnv = PeerNetEnvUi(natLabelZh = "锥型 NAT", hasGlobalIpv6 = true),
+                    clashMihomoRules = "  - PROCESS-NAME,nndesk-desktop.exe,DIRECT",
+                    clashFakeIpFilter = "  - '*.nndesk.local'",
+                    surgeRules = "PROCESS-NAME,nndesk-desktop,DIRECT",
+                    singBoxRules = "{\"process_name\":[\"nndesk-desktop\"],\"outbound\":\"direct\"}",
+                    aiAgentPrompt = "请帮我核对本机代理规则，确保 nnDesk 走 DIRECT。",
+                    aiChatPrompt = "请帮我排查手机与电脑跨网直连的 NAT 穿透问题。",
+                ),
+            )
+        }
+    }
+
     override fun disconnectAllSessions(reason: String) {
         activeSession?.disconnect()
         activeSession = null
@@ -411,7 +432,9 @@ class FakeConsoleBridge(
                         os = DeviceOsKind.WINDOWS,
                         reachability = DeviceReachability.ONLINE,
                         favorite = true,
-                        lanAddress = "192.168.31.18",
+                        discoverySource = DiscoverySourceUi.ACCOUNT_SYNC,
+                        lanAddresses = listOf("192.168.31.18"),
+                        sameAccountTrusted = true,
                         lastSeenEpochSecs = 1_733_400_000L,
                     ),
                     DeviceCardUi(

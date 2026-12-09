@@ -38,6 +38,7 @@ import com.nndesk.mobile.bridge.ConsoleUiState
 import com.nndesk.mobile.bridge.DeviceCardUi
 import com.nndesk.mobile.bridge.DeviceReachability
 import com.nndesk.mobile.bridge.DiscoverySourceUi
+import com.nndesk.mobile.bridge.formatDeviceAddressLabel
 import com.nndesk.mobile.theme.NnDeskTheme
 import com.nndesk.mobile.ui.components.AccentTagPill
 import com.nndesk.mobile.ui.components.DeviceOsBadge
@@ -168,7 +169,7 @@ private fun DeviceSummaryCard(
 
             val metaText = when {
                 device.activeSessionOpen -> "远控会话进行中 · 点击管理或进入"
-                !device.lanAddress.isNullOrBlank() -> "LAN ${device.lanAddress}"
+                !device.lanAddress.isNullOrBlank() -> formatDeviceAddressLabel(device.lanAddress.orEmpty())
                 else -> device.shortEndpointLabel()
             }
             Text(

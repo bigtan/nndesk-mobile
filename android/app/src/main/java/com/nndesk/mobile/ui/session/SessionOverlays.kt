@@ -243,7 +243,8 @@ fun VirtualMouseFloatingPad(
                         onDragStart = { wheelAccumulator.reset() },
                         onVerticalDrag = { change, dragAmountY ->
                             change.consume()
-                            wheelAccumulator.consumePanDelta(0f, -dragAmountY, density.density)?.let { step ->
+                            // 统一自然滚轮极性（与画布双指/单指滚屏一致：手指上滑 dy<0 向下滚，手指下滑 dy>0 向上滚）
+                            wheelAccumulator.consumePanDelta(0f, dragAmountY, density.density)?.let { step ->
                                 latestController.value.sendMouseWheel(step.first, step.second, highRes = true)
                             }
                         },

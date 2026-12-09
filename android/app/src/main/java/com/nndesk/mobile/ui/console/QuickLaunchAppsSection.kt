@@ -7,11 +7,9 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,26 +20,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SportsEsports
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,15 +39,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nndesk.mobile.bridge.DeviceAppsSectionUi
-import com.nndesk.mobile.bridge.RemoteAppCategoryUi
 import com.nndesk.mobile.bridge.RemoteAppItemUi
+import com.nndesk.mobile.bridge.filterQuickLaunchApps
 import com.nndesk.mobile.theme.NnDeskTheme
 import com.nndesk.mobile.ui.components.ConfirmActionDialog
 
@@ -76,8 +58,8 @@ private sealed interface QuickLaunchGridSlot {
 /**
  * 设备详情页下方的「快速启动」应用网格模块：
  * - 顶栏：左侧 `快速启动` 粗体标题 + 右侧 `[⊞ 刷新应用]` 胶囊按钮；
- * - 手机默认 4 列、平板宽屏自动扩为 5 列，展示远端已安装桌面应用及末尾 `+ 添加应用`；
- * - 点击任意应用即调用 `launchRemoteApp` 并进入远程桌面；长按自定义应用支持移除。
+ * - 顶部搜索框：直连 Rust 20,924 字拼音引擎（支持全拼 `weixin` / 首字母 `wx` / 英文名 / 窗口标题）并保持「运行中」应用置顶；
+ * - 手机默认 4 列、平板宽屏自动扩为 5 列，点击应用即调用 `launchRemoteApp` 并进入远程桌面；长按自定义应用支持移除。
  */
 @Composable
 internal fun QuickLaunchAppsSection(
@@ -90,17 +72,25 @@ internal fun QuickLaunchAppsSection(
     onAddCustomApp: (name: String, executablePath: String, args: List<String>) -> Unit,
     onRemoveCustomApp: (RemoteAppItemUi) -> Unit,
     modifier: Modifier = Modifier,
+    autoRefreshOnAppear: Boolean = true,
 ) {
     val colors = NnDeskTheme.colors
     val spacing = NnDeskTheme.spacing
     val motionAllowed = NnDeskTheme.motionAllowed
 
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(endpointId) { mutableStateOf("") }
     var pendingDeleteCustom by remember { mutableStateOf<RemoteAppItemUi?>(null) }
 
     val normalizedEndpoint = endpointId.trim().lowercase()
-    LaunchedEffect(normalizedEndpoint, isOnline) {
-        if (isOnline && normalizedEndpoint.isNotEmpty() && !section.hasLoadedOnce && !section.loading) {
+    LaunchedEffect(normalizedEndpoint, isOnline, autoRefreshOnAppear) {
+        if (
+            autoRefreshOnAppear &&
+            isOnline &&
+            normalizedEndpoint.isNotEmpty() &&
+            !section.hasLoadedOnce &&
+            !section.loading
+        ) {
             onRefreshApps()
         }
     }
@@ -122,9 +112,13 @@ internal fun QuickLaunchAppsSection(
     }
 
     val mergedApps = section.mergedApps
+    val filteredApps = remember(mergedApps, searchQuery) {
+        filterQuickLaunchApps(mergedApps, searchQuery)
+    }
     val safeCols = columns.coerceIn(3, 6)
-    val slots = remember(mergedApps) {
-        mergedApps.map { QuickLaunchGridSlot.App(it) } + QuickLaunchGridSlot.AddCustom
+    val slots = remember(filteredApps, searchQuery) {
+        val base = filteredApps.map { QuickLaunchGridSlot.App(it) }
+        if (searchQuery.isBlank()) base + QuickLaunchGridSlot.AddCustom else base
     }
 
     Column(
@@ -177,7 +171,54 @@ internal fun QuickLaunchAppsSection(
             }
         }
 
-        // 未加载出任何应用时的安静轻引导（绝不喧宾夺主）
+        // 顶部拼音/首字母搜索框（存在任意应用时展示）
+        if (mergedApps.isNotEmpty()) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = "搜索应用（支持全拼/首字母，如 wx 搜微信）",
+                        style = NnDeskTheme.typography.xs,
+                        color = colors.subtle,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = colors.muted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = spacing.minTouchTarget, minHeight = spacing.minTouchTarget)
+                                .clip(NnDeskTheme.shapes.pill)
+                                .clickable(role = Role.Button) { searchQuery = "" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "清空搜索",
+                                tint = colors.muted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+                textStyle = NnDeskTheme.typography.sm.copy(color = colors.foreground),
+                shape = NnDeskTheme.shapes.ctrl,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        // 空态或搜索无结果提示
         if (mergedApps.isEmpty()) {
             val guideText = when {
                 section.loading -> "正在同步电脑已安装应用列表…"
@@ -187,6 +228,18 @@ internal fun QuickLaunchAppsSection(
             }
             Text(
                 text = guideText,
+                style = NnDeskTheme.typography.xs,
+                color = colors.muted,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(NnDeskTheme.shapes.ctrl)
+                    .background(colors.surface)
+                    .border(1.dp, colors.border, NnDeskTheme.shapes.ctrl)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+            )
+        } else if (filteredApps.isEmpty()) {
+            Text(
+                text = "未找到匹配「${searchQuery.trim()}」的应用，请尝试其他关键字或拼音首字母。",
                 style = NnDeskTheme.typography.xs,
                 color = colors.muted,
                 modifier = Modifier
@@ -229,8 +282,7 @@ internal fun QuickLaunchAppsSection(
                             )
                         }
                     }
-                    val remainder = safeCols - rowSlots.size
-                    repeat(remainder) {
+                    repeat(safeCols - rowSlots.size) {
                         Spacer(modifier = Modifier.weight(1f))
                     }
                 }
@@ -261,202 +313,3 @@ internal fun QuickLaunchAppsSection(
         )
     }
 }
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun QuickLaunchAppTile(
-    app: RemoteAppItemUi,
-    dimmed: Boolean,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val colors = NnDeskTheme.colors
-    val (tileBg, iconFg) = colors.remoteAppIconColors(app.category)
-    val effectiveAlpha = if (dimmed) 0.55f else 1f
-    val squircle = RoundedCornerShape(14.dp)
-
-    Column(
-        modifier = modifier
-            .defaultMinSize(minWidth = NnDeskTheme.spacing.minTouchTarget, minHeight = 76.dp)
-            .clip(NnDeskTheme.shapes.ctrl)
-            .combinedClickable(
-                role = Role.Button,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
-            .padding(vertical = 4.dp, horizontal = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(50.dp)
-                .clip(squircle)
-                .background(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            tileBg.copy(alpha = 0.88f * effectiveAlpha),
-                            tileBg.copy(alpha = effectiveAlpha),
-                        ),
-                    ),
-                )
-                .border(1.dp, colors.primaryForeground.copy(alpha = 0.16f), squircle),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = resolveCategoryVector(app.category),
-                contentDescription = app.name,
-                tint = iconFg.copy(alpha = effectiveAlpha),
-                modifier = Modifier.size(25.dp),
-            )
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = app.name,
-            style = NnDeskTheme.typography.xs,
-            color = colors.foreground.copy(alpha = effectiveAlpha),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
-
-@Composable
-private fun AddCustomAppTile(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = NnDeskTheme.colors
-    val squircle = RoundedCornerShape(25.dp)
-
-    Column(
-        modifier = modifier
-            .defaultMinSize(minWidth = NnDeskTheme.spacing.minTouchTarget, minHeight = 76.dp)
-            .clip(NnDeskTheme.shapes.ctrl)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 4.dp, horizontal = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(50.dp)
-                .clip(squircle)
-                .background(colors.hover)
-                .border(1.dp, colors.borderStrong, squircle),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "添加应用",
-                tint = colors.muted,
-                modifier = Modifier.size(24.dp),
-            )
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = "添加应用",
-            style = NnDeskTheme.typography.xs,
-            color = colors.muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
-
-@Composable
-private fun AddCustomRemoteAppDialog(
-    onConfirm: (name: String, path: String, args: List<String>) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = NnDeskTheme.colors
-    var appName by rememberSaveable { mutableStateOf("") }
-    var exePath by rememberSaveable { mutableStateOf("") }
-    var rawArgs by rememberSaveable { mutableStateOf("") }
-
-    val canSubmit = appName.isNotBlank() && exePath.isNotBlank()
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        shape = NnDeskTheme.shapes.card,
-        title = {
-            Text("添加自定义快速启动", style = NnDeskTheme.typography.heading, color = colors.foreground)
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "输入远端电脑上的程序名称与可执行路径，点击图标即可一键拉起并进入桌面。",
-                    style = NnDeskTheme.typography.xs,
-                    color = colors.muted,
-                )
-                OutlinedTextField(
-                    value = appName,
-                    onValueChange = { appName = it },
-                    singleLine = true,
-                    label = { Text("应用显示名称") },
-                    placeholder = { Text("例如：VS Code / Steam") },
-                    textStyle = NnDeskTheme.typography.body.copy(color = colors.foreground),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = exePath,
-                    onValueChange = { exePath = it },
-                    singleLine = true,
-                    label = { Text("远端可执行文件路径") },
-                    placeholder = { Text("C:\\Windows\\notepad.exe") },
-                    textStyle = NnDeskTheme.typography.monoSm.copy(color = colors.foreground),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = rawArgs,
-                    onValueChange = { rawArgs = it },
-                    singleLine = true,
-                    label = { Text("启动参数（可选，空格分隔）") },
-                    placeholder = { Text("留空则默认无参启动") },
-                    textStyle = NnDeskTheme.typography.monoSm.copy(color = colors.foreground),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = canSubmit,
-                onClick = {
-                    val parsedArgs = rawArgs.trim()
-                        .split(Regex("\\s+"))
-                        .filter { it.isNotEmpty() }
-                    onConfirm(appName.trim(), exePath.trim(), parsedArgs)
-                },
-            ) {
-                Text(
-                    text = "添加",
-                    style = NnDeskTheme.typography.bodyMedium,
-                    color = if (canSubmit) colors.accent else colors.subtle,
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", style = NnDeskTheme.typography.bodyMedium, color = colors.muted)
-            }
-        },
-    )
-}
-
-private fun resolveCategoryVector(category: RemoteAppCategoryUi): ImageVector =
-    when (category) {
-        RemoteAppCategoryUi.BROWSER -> Icons.Rounded.Language
-        RemoteAppCategoryUi.TERMINAL -> Icons.Rounded.Terminal
-        RemoteAppCategoryUi.CODE_IDE -> Icons.Rounded.Code
-        RemoteAppCategoryUi.GAME -> Icons.Rounded.SportsEsports
-        RemoteAppCategoryUi.FILE_EXPLORER -> Icons.Rounded.Folder
-        RemoteAppCategoryUi.OFFICE_DOC -> Icons.Rounded.Description
-        RemoteAppCategoryUi.MEDIA_CREATIVE -> Icons.Rounded.PlayCircle
-        RemoteAppCategoryUi.CHAT_SOCIAL -> Icons.Rounded.Forum
-        RemoteAppCategoryUi.SYSTEM_TOOL -> Icons.Rounded.Tune
-        RemoteAppCategoryUi.GENERIC_APP -> Icons.Rounded.Apps
-    }

@@ -257,6 +257,71 @@ class FakeRemoteSessionController(
         _state.update { it.copy(bannerMessage = null, errorMessage = null) }
     }
 
+    override fun setMobileWindowFit(
+        enabled: Boolean,
+        canvasWidthPt: Int,
+        canvasHeightPt: Int,
+        devicePixelRatioX100: Int,
+        isTablet: Boolean,
+    ) {
+        _state.update {
+            it.copy(
+                mobileWindowFitEnabled = enabled,
+                mobileWindowFitActive = enabled,
+                mobileWindowFitUserOverridden = false,
+                mobileWindowFitDetail = if (enabled) "活动窗口已贴合 ${canvasWidthPt}×${canvasHeightPt}pt" else null,
+            )
+        }
+    }
+
+    override fun adjustRemoteFontZoom(delta: Int) {
+        _state.update {
+            val next = if (delta == 0) 0 else (it.remoteFontZoomSteps + delta).coerceIn(-4, 6)
+            it.copy(remoteFontZoomSteps = next)
+        }
+    }
+
+    override fun restoreAllRemoteWindows() {
+        _state.update {
+            it.copy(
+                mobileWindowFitEnabled = false,
+                mobileWindowFitActive = false,
+                remoteFontZoomSteps = 0,
+                bannerMessage = "已还原远端全部窗口几何与字号",
+            )
+        }
+    }
+
+    override fun runLinkDiagnosis() {
+        _state.update {
+            it.copy(
+                linkDiagnosing = false,
+                linkDiagnosis = LinkDiagnosisUi(
+                    level = LinkDiagHealthUi.GOOD,
+                    pathLabel = "局域网直连 (LAN)",
+                    headline = "当前链路流畅，已直连至被控端",
+                    detail = "本机与被控端通过局域网低延迟直连，无需经过中继。",
+                    rttAvgMs = 8,
+                    rttMinMs = 6,
+                    rttMaxMs = 11,
+                    jitterMs = 2,
+                    uplinkMbps = 85.0f,
+                    downlinkMbps = 120.0f,
+                    clashMihomoRules = "  - PROCESS-NAME,nndesk-desktop.exe,DIRECT",
+                    clashFakeIpFilter = "  - '*.nndesk.local'",
+                    surgeRules = "PROCESS-NAME,nndesk-desktop,DIRECT",
+                    singBoxRules = "{\"process_name\":[\"nndesk-desktop\"],\"outbound\":\"direct\"}",
+                    aiAgentPrompt = "请帮我检查代理配置并放行 nnDesk 直连。",
+                    aiChatPrompt = "我的 nnDesk 当前为局域网直连，请给出保持低延迟的建议。",
+                ),
+            )
+        }
+    }
+
+    override fun copyTextToClipboard(label: String, text: String) {
+        _state.update { it.copy(bannerMessage = "已复制$label") }
+    }
+
     override fun reconnect() {
         releaseAllModifiers()
         _state.update {
