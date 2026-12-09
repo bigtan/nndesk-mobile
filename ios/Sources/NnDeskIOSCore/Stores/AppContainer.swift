@@ -202,6 +202,18 @@ public final class AppContainer {
 
             startNetworkObservation(with: initializedBackend)
             await consoleStore.refreshDevices()
+            // Rust 后台任务可能在冷启动瞬间尚未完成历史登录态恢复，延迟复核一次确保已登录用户首屏自动同步。
+            if !consoleStore.account.signedIn {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard let self, let liveBackend = self.backend else { return }
+                    let latestAccount = liveBackend.accountSnapshot()
+                    if latestAccount.signedIn && !self.consoleStore.account.signedIn {
+                        self.consoleStore.refreshAccountSnapshot()
+                        await self.consoleStore.refreshDevices()
+                    }
+                }
+            }
         } catch {
             let reason = LiveRustTypeMappers.describeError(error)
             self.bootstrapState = .failed(message: reason)
@@ -223,8 +235,10 @@ public final class AppContainer {
         toast = msg
         toastDismissTask?.cancel()
         let msgId = msg.id
+        // 与 StableToastBanner 规范对齐：错误态展示 4000ms，常规提示 2800ms。
+        let durationMs = (style == .error) ? 4_000 : 2_800
         toastDismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(2_800))
+            try? await Task.sleep(for: .milliseconds(durationMs))
             if !Task.isCancelled, self?.toast?.id == msgId { self?.toast = nil }
         }
     }

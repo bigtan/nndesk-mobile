@@ -16,7 +16,14 @@ public struct DeviceDetailView: View {
     @Bindable private var container: AppContainer
     private let deviceId: String
 
+    /// 等待「更多」底部弹层完全退场后再顺次拉起的二级弹层动作（避免双 Sheet 同时呈现被 SwiftUI 静默吞掉）。
+    private enum PendingSheetAfterMoreDismiss {
+        case wol(DeviceItem)
+        case auth(PendingAuthenticatedDeviceAction)
+    }
+
     @State private var showMoreSheet: Bool = false
+    @State private var pendingSheetAfterMoreDismiss: PendingSheetAfterMoreDismiss?
     @State private var showRenameAlert: Bool = false
     @State private var showWolSheet: Bool = false
     @State private var showDeleteConfirm: Bool = false
@@ -177,7 +184,17 @@ public struct DeviceDetailView: View {
             }
         }
         .background(colors.sidebar.ignoresSafeArea())
-        .sheet(isPresented: $showMoreSheet) {
+        .sheet(isPresented: $showMoreSheet, onDismiss: {
+            guard let pending = pendingSheetAfterMoreDismiss else { return }
+            pendingSheetAfterMoreDismiss = nil
+            switch pending {
+            case .wol(let target):
+                prepareWolSheet(for: target)
+            case .auth(let action):
+                credentialDraft = sessionCachedCredential
+                pendingAuthAction = action
+            }
+        }) {
             DeviceMoreActionsSheet(
                 device: device,
                 onDismiss: { showMoreSheet = false },
@@ -198,8 +215,8 @@ public struct DeviceDetailView: View {
                     triggerWakeOnLan(for: device)
                 },
                 onConfigureWol: {
+                    pendingSheetAfterMoreDismiss = .wol(device)
                     showMoreSheet = false
-                    prepareWolSheet(for: device)
                 },
                 onConfirmRestart: {
                     showMoreSheet = false
@@ -445,13 +462,10 @@ public struct DeviceDetailView: View {
             executeAuthorizedAction(action, on: device, credential: "")
             return
         }
-        credentialDraft = sessionCachedCredential
         if afterSheetDismiss {
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(220))
-                pendingAuthAction = action
-            }
+            pendingSheetAfterMoreDismiss = .auth(action)
         } else {
+            credentialDraft = sessionCachedCredential
             pendingAuthAction = action
         }
     }

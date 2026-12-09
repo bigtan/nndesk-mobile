@@ -29,6 +29,9 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
     private var awaitingKeyframe: Bool = true
     private var countRendered: UInt64 = 0
     private var converter = AnnexBNalConverter()
+    private var keyframeRequestHandler: (@Sendable () -> Void)?
+    private var lastKeyframeRequestUptime: TimeInterval = 0
+    private static let keyframeRequestThrottleSec: TimeInterval = 0.35
 
     /// 最近一次在任意平台（含 Linux 测试）成功转换出的 AVCC/HVCC 结果摘要，便于集成测试零侵入观测。
     private var latestConvertedOutput: AnnexBConversionOutput?
@@ -51,6 +54,28 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         stateLock.lock()
         defer { stateLock.unlock() }
         return latestConvertedOutput
+    }
+
+    /// 注册渲染器需要新关键帧（队列溢出丢 P 帧或解码层进入 `.failed` / `requiresFlushToResumeDecoding`）时的回调。
+    public func setKeyframeRequestHandler(_ handler: (@Sendable () -> Void)?) {
+        stateLock.lock()
+        keyframeRequestHandler = handler
+        stateLock.unlock()
+    }
+
+    /// 节流通知上层请求远端立即补发 IDR 关键帧，根除渲染器丢帧或失效后永久冻屏。
+    private func notifyKeyframeNeeded() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let handler: (@Sendable () -> Void)?
+        stateLock.lock()
+        if now - lastKeyframeRequestUptime >= Self.keyframeRequestThrottleSec {
+            lastKeyframeRequestUptime = now
+            handler = keyframeRequestHandler
+        } else {
+            handler = nil
+        }
+        stateLock.unlock()
+        handler?()
     }
 
     #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
@@ -93,6 +118,7 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
     /// 非阻塞入队编码视频帧（由 Rust 锁外回调线程直接调用）。
     public func enqueueEncodedFrame(_ frame: EncodedVideoFramePacket) {
         var shouldSchedule = false
+        var shouldRequestIdr = false
         stateLock.lock()
         if isSuspended {
             stateLock.unlock()
@@ -107,6 +133,7 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
             if let dropIdx = pendingFrames.firstIndex(where: { !$0.isKeyframe }) {
                 pendingFrames.remove(at: dropIdx)
                 awaitingKeyframe = true
+                shouldRequestIdr = true
             } else {
                 pendingFrames.removeFirst()
             }
@@ -119,6 +146,9 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         }
         stateLock.unlock()
 
+        if shouldRequestIdr {
+            notifyKeyframeNeeded()
+        }
         if shouldSchedule {
             decodeQueue.async { [weak self] in
                 self?.drainPendingFramesOnSerialQueue()
@@ -135,22 +165,26 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         stateLock.unlock()
     }
 
-    /// 重回前台时检查硬件渲染器失效标志，按需保留最后一帧执行 `flush` 并返回是否需要补请求 IDR。
+    /// 重回前台时检查硬件渲染器失效标志，在锁外按需保留最后一帧执行 `flush` 并返回需要补请求 IDR。
     public func prepareForForegroundResume() -> Bool {
-        var needsFlush = false
+        #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
+        let activeRenderer: AVSampleBufferVideoRenderer?
+        #endif
         stateLock.lock()
         isSuspended = false
         awaitingKeyframe = true
         #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
-        if let renderer = videoRenderer {
-            if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
-                renderer.flush(removingDisplayedImage: false, completionHandler: nil)
-                needsFlush = true
-            }
-        }
+        activeRenderer = videoRenderer
         #endif
         stateLock.unlock()
-        return needsFlush || true
+
+        #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
+        if let renderer = activeRenderer,
+           renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+            renderer.flush(removingDisplayedImage: false, completionHandler: nil)
+        }
+        #endif
+        return true
     }
 
     /// 会话断开或切换设备时重置全部解码上下文与参数集缓存。
@@ -212,6 +246,9 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
                 awaitingKeyframe = true
             }
             stateLock.unlock()
+            if !submitted {
+                notifyKeyframeNeeded()
+            }
             #else
             stateLock.lock()
             latestConvertedOutput = converted
@@ -258,9 +295,13 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
             return true
         }
 
-        if renderer.status == .failed {
+        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
             renderer.flush(removingDisplayedImage: false, completionHandler: nil)
-            return false
+            // 若当前帧本身就是关键帧且 flush 后渲染器立刻恢复可收帧，直接送显避免丢掉救命 IDR。
+            let isSync = converted.containsKeyframeNal || frame.isKeyframe
+            guard isSync, renderer.status != .failed, renderer.isReadyForMoreMediaData else {
+                return false
+            }
         }
         guard renderer.isReadyForMoreMediaData else {
             return false

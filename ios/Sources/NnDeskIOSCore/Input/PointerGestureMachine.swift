@@ -242,9 +242,10 @@ public struct PointerGestureMachine: Sendable {
                 let dtFromFirst = nowMs - firstTapUpTimeMs
                 let distFromFirst = hypot(point.x - firstTapUpPoint.x, point.y - firstTapUpPoint.y)
                 if dtFromFirst <= Self.doubleTapWindowMs && distFromFirst <= Self.doubleTapSlopPts {
+                    // 第一次轻点已发出第 1 击，此处仅补发第 2 击（由被控端按双击时间窗识别为标准双击），根除误发 3 击。
                     firstTapUpTimeMs = -10_000
                     phase = .idle
-                    return [.doubleClick(point: point)]
+                    return [.click(button: .left, point: point)]
                 }
                 firstTapUpPoint = point
                 firstTapUpTimeMs = nowMs
@@ -296,9 +297,11 @@ public struct PointerGestureMachine: Sendable {
         let pinchMagnitude = abs(scaleDelta - 1.0)
         let panMagnitude = hypot(centroidDeltaX, centroidDeltaY)
 
-        // 当捏合张合幅度明显（> 1.8%）时优先缩放远端画布；观看模式下永远只允许缩放/平移，绝不注入滚轮。
-        if pinchMagnitude >= 0.018 || mode == .viewOnly {
-            if pinchMagnitude > 0.002 {
+        // 兼容 120Hz ProMotion（单帧 8.3ms 微幅缩放）：
+        // 只要存在可观测缩放变化且缩放趋势占优（`pinchMagnitude >= 0.006` 或 `pinchMagnitude * 180 >= panMagnitude`）即优先画布缩放，
+        // 避免平滑捏合时被 8.3ms 小帧误判成远端滚轮。
+        if mode == .viewOnly || pinchMagnitude >= 0.012 || (pinchMagnitude >= 0.005 && pinchMagnitude * 180.0 >= panMagnitude) {
+            if pinchMagnitude > 0.0015 {
                 outputs.append(.pinchZoom(scaleDelta: scaleDelta, focalPoint: focalPoint))
             }
             if mode == .viewOnly && panMagnitude > 1.0 {

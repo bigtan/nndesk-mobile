@@ -18,6 +18,7 @@ public struct RemoteAssistTabView: View {
     @State private var parseHintMessage: String?
     @State private var showClearRecentsConfirm: Bool = false
     @FocusState private var ticketFieldFocused: Bool
+    @FocusState private var credentialFieldFocused: Bool
     @State private var checkedClipboardOnFocusOnce: Bool = false
 
     public init(container: AppContainer) {
@@ -163,6 +164,7 @@ public struct RemoteAssistTabView: View {
                             )
                         }
                     }
+                    .focused($credentialFieldFocused)
                     .font(.system(size: 15, design: .monospaced))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -377,11 +379,17 @@ public struct RemoteAssistTabView: View {
 
                         Button {
                             store.updateAssistTicketDraft(peer.endpointId)
+                            let trimmedCred = store.assistCredentialDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !peer.sameAccountTrusted && trimmedCred.isEmpty {
+                                parseHintMessage = "已选中局域网电脑「\(peer.name)」，请输入 6 位验证码或无人值守密码后点击发起连接"
+                                credentialFieldFocused = true
+                                return
+                            }
                             Task {
                                 await container.startDeviceSession(
                                     peer,
                                     viewOnly: false,
-                                    credential: store.assistCredentialDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    credential: trimmedCred
                                 )
                             }
                         } label: {

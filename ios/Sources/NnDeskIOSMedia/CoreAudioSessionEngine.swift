@@ -21,6 +21,9 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
     public static let playbackChannels: UInt32 = 2
 
     let lock = NSLock()
+    /// 控制面互斥锁：串行化 `start`/`stop`/`enableMic`/`disableMic`/路由重置/测试探针，
+    /// 彻底根除持锁外操作 `AVAudioEngine` 与 `stopSessionAudio()` 释放 Rust 句柄并发导致的 UAF。
+    let controlLock = NSRecursiveLock()
     var retainedAudioHandle: UnsafeMutableRawPointer?
     var muted: Bool = false
     var micActive: Bool = false
@@ -30,6 +33,7 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
     private var playbackSourceNode: AVAudioSourceNode?
     private var micTapInstalled: Bool = false
     private var notificationTokens: [NSObjectProtocol] = []
+    private var isConfiguringSession: Bool = false
     #endif
 
     public init() {}
@@ -51,7 +55,10 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
 
     /// 绑定活跃会话媒体句柄并拉起 `48kHz` 双声道非交错平面浮点播放管线。
     public func startSessionAudio(sessionMediaHandle: UInt64, playbackMuted: Bool) {
-        stopSessionAudio()
+        controlLock.lock()
+        defer { controlLock.unlock() }
+
+        stopSessionAudioLocked()
 
         guard sessionMediaHandle != 0,
               let rawPtr = nndesk_session_retain_audio_handle(sessionMediaHandle)
@@ -65,12 +72,15 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         lock.unlock()
 
         #if canImport(AVFoundation)
-        setupAndStartAppleAudioEngine(rawAudioPtr: rawPtr, initialMuted: playbackMuted)
+        setupAndStartAppleAudioEngineLocked(rawAudioPtr: rawPtr, initialMuted: playbackMuted)
         #endif
     }
 
     /// 动态调节本地播放静音。
     public func setPlaybackMuted(_ isMuted: Bool) {
+        controlLock.lock()
+        defer { controlLock.unlock() }
+
         lock.lock()
         muted = isMuted
         #if canImport(AVFoundation)
@@ -86,22 +96,33 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
     /// 动态启停麦克风 48kHz 单声道重采样采集上行。
     public func setMicrophoneCaptureEnabled(_ enabled: Bool) async -> Bool {
         if !enabled {
-            disableMicrophoneTap()
+            controlLock.withLock {
+                disableMicrophoneTapLocked()
+            }
             return false
         }
 
         let permitted = await Self.requestMicrophonePermission()
         guard permitted else { return false }
 
-        #if canImport(AVFoundation)
-        return enableMicrophoneTap()
-        #else
-        return markHostMicActiveIfRetained()
-        #endif
+        return controlLock.withLock {
+            #if canImport(AVFoundation)
+            return enableMicrophoneTapLocked()
+            #else
+            return markHostMicActiveIfRetained()
+            #endif
+        }
     }
 
     /// 严格按防 UAF 顺序停止音频引擎、摘除节点并归还底层 Rust 引用计数句柄。
     public func stopSessionAudio() {
+        controlLock.lock()
+        stopSessionAudioLocked()
+        controlLock.unlock()
+    }
+
+    /// 需在持有 `controlLock` 下调用，确保所有路由重构与启麦操作完全退出后再释放 Rust 音频句柄。
+    private func stopSessionAudioLocked() {
         #if canImport(AVFoundation)
         lock.lock()
         let tokens = notificationTokens
@@ -165,7 +186,7 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         }
     }
 
-    private func setupAndStartAppleAudioEngine(rawAudioPtr: UnsafeMutableRawPointer, initialMuted: Bool) {
+    private func setupAndStartAppleAudioEngineLocked(rawAudioPtr: UnsafeMutableRawPointer, initialMuted: Bool) {
         configureIosAudioSession(requireMic: false)
 
         guard let renderFormat = Self.makePlaybackRenderFormat() else { return }
@@ -189,19 +210,14 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         audioEngine.mainMixerNode.outputVolume = initialMuted ? 0.0 : 1.0
         audioEngine.prepare()
 
-        do {
-            try audioEngine.start()
-        } catch {
-            audioEngine.detach(sourceNode)
-            return
-        }
-
+        // 即使首启因来电中断/后台限制暂时失败，也先保存引擎并注册中断/路由通知，保证通话结束后可自动恢复出声。
         lock.lock()
         self.engine = audioEngine
         self.playbackSourceNode = sourceNode
         lock.unlock()
 
         registerAudioEngineAndSessionNotifications(for: audioEngine)
+        try? audioEngine.start()
     }
 
     private static func makePlaybackRenderFormat() -> AVAudioFormat? {
@@ -213,8 +229,8 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         )
     }
 
-    /// 启用麦克风上行采集：必须先 `stop()` 引擎再切换 `AVAudioSession` 与挂载 `inputNode` Tap，杜绝运行态改 IO 图触发 `NSException`。
-    private func enableMicrophoneTap() -> Bool {
+    /// 启用麦克风上行采集（持有 `controlLock`）：先 `stop()` 再切 `AVAudioSession` 与挂载 `inputNode` Tap，杜绝竞态 UAF 与 `NSException`。
+    private func enableMicrophoneTapLocked() -> Bool {
         lock.lock()
         guard let currentEngine = engine, let rawPtr = retainedAudioHandle else {
             lock.unlock()
@@ -264,8 +280,8 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         return true
     }
 
-    /// 关闭麦克风上行采集：必须先 `stop()` 引擎再卸除 Tap 与切回 `.playback` 会话，随后 `prepare()` + `start()` 恢复远端播放。
-    private func disableMicrophoneTap() {
+    /// 关闭麦克风上行采集（持有 `controlLock`）：先 `stop()` 再卸除 Tap 与切回 `.playback` 会话，随后恢复远端播放。
+    private func disableMicrophoneTapLocked() {
         lock.lock()
         let currentEngine = engine
         let hadTap = micTapInstalled
@@ -355,6 +371,8 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
 
     private func configureIosAudioSession(requireMic: Bool) {
         #if os(iOS)
+        isConfiguringSession = true
+        defer { isConfiguringSession = false }
         let session = AVAudioSession.sharedInstance()
         do {
             if requireMic {
@@ -399,8 +417,17 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
                   let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: typeVal)
             else { return }
-            if type == .ended {
-                self.resumeEngineAfterInterruption()
+            switch type {
+            case .began:
+                self.pauseEngineForInterruption()
+            case .ended:
+                let optVal = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+                let opts = AVAudioSession.InterruptionOptions(rawValue: optVal)
+                if opts.contains(.shouldResume) {
+                    self.resumeEngineAfterInterruption()
+                }
+            @unknown default:
+                break
             }
         }
 
@@ -408,8 +435,15 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(),
             queue: .main
-        ) { [weak self] _ in
-            self?.handleEngineConfigurationChange()
+        ) { [weak self] note in
+            guard let self else { return }
+            // 过滤因本引擎自身切换 `.playback`/`.playAndRecord` 类别触发的 `.categoryChange` 通知，消除自激递归重配。
+            if let reasonVal = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+               let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal),
+               reason == .categoryChange || reason == .override {
+                return
+            }
+            self.handleEngineConfigurationChange()
         }
         addedTokens.append(contentsOf: [interruptToken, routeToken])
         #endif
@@ -419,8 +453,24 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         lock.unlock()
     }
 
-    /// 响应 `.AVAudioEngineConfigurationChange` 与外设路由切换：安全停止重置引擎，并在 `micActive` 时按最新硬件输入格式重建转换器与 Tap。
+    /// 响应系统音频中断开始（如来电/Siri）：在控制锁内暂停引擎防止无效缓冲报错。
+    private func pauseEngineForInterruption() {
+        controlLock.lock()
+        defer { controlLock.unlock() }
+        lock.lock()
+        let currentEngine = engine
+        lock.unlock()
+        currentEngine?.pause()
+    }
+
+    /// 响应 `.AVAudioEngineConfigurationChange` 与外设路由切换：在 `controlLock` 内安全停止重置引擎，杜绝与停机并发 UAF。
     private func handleEngineConfigurationChange() {
+        controlLock.lock()
+        defer { controlLock.unlock() }
+        if isConfiguringSession {
+            return
+        }
+
         lock.lock()
         guard let currentEngine = engine, let rawPtr = retainedAudioHandle else {
             lock.unlock()
@@ -463,6 +513,9 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
     }
 
     private func resumeEngineAfterInterruption() {
+        controlLock.lock()
+        defer { controlLock.unlock() }
+
         lock.lock()
         let needMic = micActive
         let currentEngine = engine

@@ -55,6 +55,9 @@ public struct AnnexBNalConverter: Sendable {
     private var cachedHevcPps: Data?
     private var activeCodec: EncodedVideoCodec?
     private var emittedFormatOnce: Bool = false
+    /// 持久参数集脏标志：当独立参数集包（无 VCL）更新了 SPS/PPS/VPS 时跨包保留脏态，
+    /// 确保紧随其后的 IDR 帧必然触发 `formatDescriptionChanged = true` 重建 `CMVideoFormatDescription`。
+    private var parameterSetsDirty: Bool = false
 
     public init() {}
 
@@ -67,6 +70,7 @@ public struct AnnexBNalConverter: Sendable {
         cachedHevcPps = nil
         activeCodec = nil
         emittedFormatOnce = false
+        parameterSetsDirty = false
     }
 
     /// 扫描单帧 Annex-B 数据中的全部 NAL 单元，兼容 3 字节与 4 字节起始码，完整保留 `00 00 03` 防竞争字节。
@@ -145,7 +149,6 @@ public struct AnnexBNalConverter: Sendable {
     }
 
     private mutating func convertH264(annexBData: Data, nalRanges: [Range<Int>]) -> AnnexBConversionOutput? {
-        var parameterChanged = false
         var hasVcl = false
         var hasIdr = false
         var vclAndSeiCount = 0
@@ -161,12 +164,12 @@ public struct AnnexBNalConverter: Sendable {
             case 7: // SPS
                 if cachedH264Sps != nalSlice {
                     cachedH264Sps = nalSlice
-                    parameterChanged = true
+                    parameterSetsDirty = true
                 }
             case 8: // PPS
                 if cachedH264Pps != nalSlice {
                     cachedH264Pps = nalSlice
-                    parameterChanged = true
+                    parameterSetsDirty = true
                 }
             case 9, 10, 11, 12:
                 // 剥离 AUD / End of Sequence / End of Stream / Filler Data，避免部分硬解器报格式错误。
@@ -190,8 +193,9 @@ public struct AnnexBNalConverter: Sendable {
             return nil
         }
 
-        let formatChanged = !emittedFormatOnce || parameterChanged
+        let formatChanged = !emittedFormatOnce || parameterSetsDirty
         emittedFormatOnce = true
+        parameterSetsDirty = false
         return AnnexBConversionOutput(
             codec: .h264,
             lengthPrefixedPayload: outPayload,
@@ -203,7 +207,6 @@ public struct AnnexBNalConverter: Sendable {
     }
 
     private mutating func convertHevc(annexBData: Data, nalRanges: [Range<Int>]) -> AnnexBConversionOutput? {
-        var parameterChanged = false
         var hasVcl = false
         var hasIrap = false
         var vclAndSeiCount = 0
@@ -220,17 +223,17 @@ public struct AnnexBNalConverter: Sendable {
             case 32: // VPS
                 if cachedHevcVps != nalSlice {
                     cachedHevcVps = nalSlice
-                    parameterChanged = true
+                    parameterSetsDirty = true
                 }
             case 33: // SPS
                 if cachedHevcSps != nalSlice {
                     cachedHevcSps = nalSlice
-                    parameterChanged = true
+                    parameterSetsDirty = true
                 }
             case 34: // PPS
                 if cachedHevcPps != nalSlice {
                     cachedHevcPps = nalSlice
-                    parameterChanged = true
+                    parameterSetsDirty = true
                 }
             case 35, 36, 37, 38:
                 // 剥离 AUD / EOS / EOB / Filler Data。
@@ -255,8 +258,9 @@ public struct AnnexBNalConverter: Sendable {
             return nil
         }
 
-        let formatChanged = !emittedFormatOnce || parameterChanged
+        let formatChanged = !emittedFormatOnce || parameterSetsDirty
         emittedFormatOnce = true
+        parameterSetsDirty = false
         return AnnexBConversionOutput(
             codec: .hevc,
             lengthPrefixedPayload: outPayload,

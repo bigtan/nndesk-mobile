@@ -219,6 +219,7 @@ public final class MockMobileBackend: MobileBackendProtocol, @unchecked Sendable
     public var simulateInitialDownloadFailure: Bool = false
     public var failNextSessionConnectError: String?
     public var nextSessionGrantedFullControl: Bool = true
+    public var connectSessionDelayMs: Int = 0
 
     public init(
         endpointId: String = "nndesk-ios-mock-endpoint-0001",
@@ -354,6 +355,10 @@ public final class MockMobileBackend: MobileBackendProtocol, @unchecked Sendable
     public func exportDiagnosticLogs() -> String { "nnDesk iOS Diagnostic Report (Mock)" }
 
     public func connectSession(request: SessionConnectRequest, callbacks: RemoteSessionCallbacks) async throws -> any RemoteSessionClientProtocol {
+        let delayMs = lock.withLock { connectSessionDelayMs }
+        if delayMs > 0 {
+            try? await Task.sleep(for: .milliseconds(delayMs))
+        }
         try lock.withLock {
             sessionConnectCallCount += 1
             lastConnectRequest = request

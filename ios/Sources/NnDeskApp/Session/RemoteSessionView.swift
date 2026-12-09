@@ -31,6 +31,8 @@ public struct RemoteSessionView: View {
     @State private var externalMouseActive: Bool = false
     @State private var touchRipple: DirectTouchRippleSnapshot?
     @State private var rippleTask: Task<Void, Never>?
+    /// 经外层未忽略安全区的透明探针实时采集的真实灵动岛 / 刘海 / Home Indicator 安全边距。
+    @State private var observedSafeAreaInsets: EdgeInsets = EdgeInsets()
 
     public init(
         store: RemoteSessionStore,
@@ -61,116 +63,131 @@ public struct RemoteSessionView: View {
     }
 
     public var body: some View {
-        GeometryReader { proxy in
-            let fullSize = proxy.size
-            let insets = proxy.safeAreaInsets
-            let bottomOccluded = computeBottomOccludedHeight(fullSize: fullSize, safeAreaInsets: insets)
-            let visibleHeight = max(fullSize.height - bottomOccluded, 1.0)
+        ZStack {
+            GeometryReader { proxy in
+                let fullSize = proxy.size
+                let insets = observedSafeAreaInsets
+                let bottomOccluded = computeBottomOccludedHeight(fullSize: fullSize, safeAreaInsets: insets)
+                let visibleHeight = max(fullSize.height - bottomOccluded, 1.0)
 
-            ZStack(alignment: .topLeading) {
-                colors.videoCanvasBackdrop
-                    .ignoresSafeArea()
+                ZStack(alignment: .topLeading) {
+                    colors.videoCanvasBackdrop
+                        .ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    // 上层独立物理裁切视口：视频硬解层 + 0ms 本地光标 + 触控/键鼠直通层严格同域裁剪
-                    ZStack(alignment: .topLeading) {
-                        SampleBufferVideoView(
-                            viewport: store.viewport,
-                            videoRenderer: store.videoRenderer
-                        )
-                        .frame(width: fullSize.width, height: visibleHeight)
+                    VStack(spacing: 0) {
+                        // 上层独立物理裁切视口：视频硬解层 + 0ms 本地光标 + 触控/键鼠直通层严格同域裁剪
+                        ZStack(alignment: .topLeading) {
+                            SampleBufferVideoView(
+                                viewport: store.viewport,
+                                videoRenderer: store.videoRenderer
+                            )
+                            .frame(width: fullSize.width, height: visibleHeight)
 
-                        CursorOverlayCanvas(
-                            interactionMode: store.snapshot.interactionMode,
-                            externalMouseActive: externalMouseActive,
-                            cursorNormalized: store.localCursorNormalized,
-                            remoteCursor: store.cursor,
-                            viewport: store.viewport,
-                            touchRipple: touchRipple
-                        )
-                        .frame(width: fullSize.width, height: visibleHeight)
+                            CursorOverlayCanvas(
+                                interactionMode: store.snapshot.interactionMode,
+                                externalMouseActive: externalMouseActive,
+                                cursorNormalized: store.localCursorNormalized,
+                                remoteCursor: store.cursor,
+                                viewport: store.viewport,
+                                touchRipple: touchRipple
+                            )
+                            .frame(width: fullSize.width, height: visibleHeight)
 
-                        TouchGestureOverlay(
-                            store: store,
-                            isCanvasFirstResponderDesired: effectiveKeyboardMode != .systemIme && !anyOverlayOpen,
-                            onDirectTouchRipple: { point in
-                                triggerTapRipple(at: point)
-                            },
-                            onExternalMouseDetected: {
-                                externalMouseActive = true
-                            },
-                            onExternalKeyboardDetected: {
-                                if store.keyboardMode == .builtinPc {
-                                    store.setKeyboardMode(.hidden)
+                            TouchGestureOverlay(
+                                store: store,
+                                isCanvasFirstResponderDesired: effectiveKeyboardMode != .systemIme && !anyOverlayOpen,
+                                onDirectTouchRipple: { point in
+                                    triggerTapRipple(at: point)
+                                },
+                                onExternalMouseDetected: {
+                                    externalMouseActive = true
+                                },
+                                onExternalKeyboardDetected: {
+                                    if store.keyboardMode == .builtinPc {
+                                        store.setKeyboardMode(.hidden)
+                                    }
                                 }
-                            }
-                        )
-                        .frame(width: fullSize.width, height: visibleHeight)
+                            )
+                            .frame(width: fullSize.width, height: visibleHeight)
 
-                        if !anyOverlayOpen {
-                            topTelemetryAndStatusOverlay(safeAreaInsets: insets)
+                            if !anyOverlayOpen {
+                                topTelemetryAndStatusOverlay(safeAreaInsets: insets)
+                            }
+
+                            VirtualMouseCapsuleView(
+                                store: store,
+                                containerSize: CGSize(width: fullSize.width, height: visibleHeight),
+                                safeAreaInsets: insets,
+                                hiddenByOverlay: anyOverlayOpen
+                            )
+
+                            FloatingControlBallView(
+                                store: store,
+                                containerSize: CGSize(width: fullSize.width, height: visibleHeight),
+                                safeAreaInsets: insets,
+                                hiddenByOverlay: externalOverlayOpen,
+                                onTapOpenControlCenter: {
+                                    store.activeDrawer = .controlCenter
+                                }
+                            )
                         }
+                        .frame(width: fullSize.width, height: visibleHeight)
+                        .clipped()
+                        .coordinateSpace(name: "sessionUpperViewport")
 
-                        VirtualMouseCapsuleView(
-                            store: store,
-                            containerSize: CGSize(width: fullSize.width, height: visibleHeight),
-                            safeAreaInsets: insets,
-                            hiddenByOverlay: anyOverlayOpen
-                        )
+                        // 下层虚拟键盘停靠坞（完全位于 `.clipped()` 裁切区之外，零光标越界）
+                        bottomKeyboardDock(fullSize: fullSize, safeAreaInsets: insets)
+                    }
 
-                        FloatingControlBallView(
+                    // 建连多阶段握手或失败恢复居中轻卡片（随时可取消，绝不死锁）
+                    lifecycleStateCardOverlay
+
+                    // 毛玻璃控制中心抽屉
+                    if store.activeDrawer == .controlCenter {
+                        ControlCenterSheetView(
                             store: store,
-                            containerSize: CGSize(width: fullSize.width, height: visibleHeight),
+                            containerSize: fullSize,
                             safeAreaInsets: insets,
-                            hiddenByOverlay: externalOverlayOpen,
-                            onTapOpenControlCenter: {
-                                store.activeDrawer = .controlCenter
-                            }
+                            onDismiss: {
+                                store.activeDrawer = .none
+                            },
+                            onToggleLandscape: onToggleLandscape,
+                            onMinimizeSession: onMinimizeSession,
+                            onOpenFileTransfer: onOpenFileTransfer,
+                            onOpenTerminal: onOpenTerminal,
+                            onOpenPortForward: onOpenPortForward,
+                            onExitSession: onExitSession
                         )
                     }
-                    .frame(width: fullSize.width, height: visibleHeight)
-                    .clipped()
-                    .coordinateSpace(name: "sessionUpperViewport")
-
-                    // 下层虚拟键盘停靠坞（完全位于 `.clipped()` 裁切区之外，零光标越界）
-                    bottomKeyboardDock(fullSize: fullSize, safeAreaInsets: insets)
                 }
-
-                // 建连多阶段握手或失败恢复居中轻卡片（随时可取消，绝不死锁）
-                lifecycleStateCardOverlay
-
-                // 毛玻璃控制中心抽屉
-                if store.activeDrawer == .controlCenter {
-                    ControlCenterSheetView(
-                        store: store,
-                        containerSize: fullSize,
-                        safeAreaInsets: insets,
-                        onDismiss: {
-                            store.activeDrawer = .none
-                        },
-                        onToggleLandscape: onToggleLandscape,
-                        onMinimizeSession: onMinimizeSession,
-                        onOpenFileTransfer: onOpenFileTransfer,
-                        onOpenTerminal: onOpenTerminal,
-                        onOpenPortForward: onOpenPortForward,
-                        onExitSession: onExitSession
-                    )
+                .onAppear {
+                    refreshDeviceMaxFps()
+                    syncViewport(fullSize: fullSize, bottomOccluded: bottomOccluded)
+                }
+                .onChange(of: fullSize) { _, nextSize in
+                    let nextOccluded = computeBottomOccludedHeight(fullSize: nextSize, safeAreaInsets: insets)
+                    syncViewport(fullSize: nextSize, bottomOccluded: nextOccluded)
+                }
+                .onChange(of: bottomOccluded) { _, nextOccluded in
+                    syncViewport(fullSize: fullSize, bottomOccluded: nextOccluded)
                 }
             }
-            .onAppear {
-                refreshDeviceMaxFps()
-                syncViewport(fullSize: fullSize, bottomOccluded: bottomOccluded)
-            }
-            .onChange(of: fullSize) { _, nextSize in
-                let nextOccluded = computeBottomOccludedHeight(fullSize: nextSize, safeAreaInsets: insets)
-                syncViewport(fullSize: nextSize, bottomOccluded: nextOccluded)
-            }
-            .onChange(of: bottomOccluded) { _, nextOccluded in
-                syncViewport(fullSize: fullSize, bottomOccluded: nextOccluded)
-            }
+            .ignoresSafeArea(.container)
+            .ignoresSafeArea(.keyboard)
         }
-        .ignoresSafeArea(.container)
-        .ignoresSafeArea(.keyboard)
+        .overlay {
+            // 位于 `.ignoresSafeArea` 之外的透明几何探针，确保实时读取真实灵动岛 / 刘海 / Home Indicator 安全边距而非归零。
+            GeometryReader { safeProxy in
+                NnDeskPalette.clear
+                    .onAppear {
+                        observedSafeAreaInsets = safeProxy.safeAreaInsets
+                    }
+                    .onChange(of: safeProxy.safeAreaInsets) { _, nextInsets in
+                        observedSafeAreaInsets = nextInsets
+                    }
+            }
+            .allowsHitTesting(false)
+        }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onChange(of: store.snapshot.interactionMode) { _, nextMode in

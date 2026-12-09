@@ -7,7 +7,7 @@ import NnDeskMobileCoreFFI
 
 extension CoreAudioSessionEngine {
     #if !canImport(AVFoundation)
-    func disableMicrophoneTap() {
+    func disableMicrophoneTapLocked() {
         lock.lock()
         micActive = false
         lock.unlock()
@@ -22,12 +22,14 @@ extension CoreAudioSessionEngine {
     }
     #endif
 
-    /// 供跨语言集成测试直接验证无锁 C-ABI 平面浮点拉取接口。
+    /// 供跨语言集成测试直接验证无锁 C-ABI 平面浮点拉取接口（持有 `controlLock` 防止与停机并发 UAF）。
     public func pullPlanarFramesForTesting(frameCount: Int) -> (popped: Int, left: [Float], right: [Float]) {
         let safeFrames = max(frameCount, 1)
         var left = Array(repeating: Float(0.0), count: safeFrames)
         var right = Array(repeating: Float(0.0), count: safeFrames)
 
+        controlLock.lock()
+        defer { controlLock.unlock() }
         lock.lock()
         let rawPtr = retainedAudioHandle
         lock.unlock()
@@ -46,9 +48,11 @@ extension CoreAudioSessionEngine {
         return (popped, left, right)
     }
 
-    /// 供跨语言集成测试直接验证 48kHz 单声道 PCM16 麦克风推流接口。
+    /// 供跨语言集成测试直接验证 48kHz 单声道 PCM16 麦克风推流接口（持有 `controlLock` 防止与停机并发 UAF）。
     public func pushMonoPcm16ForTesting(_ samples: [Int16]) -> Bool {
         guard !samples.isEmpty else { return false }
+        controlLock.lock()
+        defer { controlLock.unlock() }
         lock.lock()
         let rawPtr = retainedAudioHandle
         lock.unlock()

@@ -61,6 +61,9 @@ public struct DevicesTabView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
         }
+        .refreshable {
+            await store.refreshDevices()
+        }
     }
 
     // MARK: - 受控电脑摘要卡片

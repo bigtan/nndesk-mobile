@@ -27,14 +27,22 @@ public final class RemoteSessionStore {
     public var floatingBallVerticalRatio: Double = 0.42
     public internal(set) var floatingBallIdle: Bool = false
     public var maxScreenFps: Int32 = 120
+    /// 会话是否处于最小化回主控台状态（最小化期间退/回前台不误拉起后台视频硬解）。
+    public internal(set) var isMinimized: Bool = false
+    /// 最近一次从远端电脑同步到达的剪贴板文本。
+    public internal(set) var lastRemoteClipboardText: String?
 
     public let videoRenderer: any VideoRendererEngineProtocol
     public let audioEngine: any AudioSessionEngineProtocol
 
     var onToast: ((String, ToastStyle) -> Void)?
+    /// 远端电脑推送剪贴板文本时的写入协调回调（写入系统粘贴板不触发 iOS 粘贴隐私横幅）。
+    public var onRemoteClipboardReceived: ((String) -> Void)?
     var backend: (any MobileBackendProtocol)?
     var client: (any RemoteSessionClientProtocol)?
     var lastConnectRequest: SessionConnectRequest?
+    /// 单调递增的连接代次守卫：防止建连握手期间用户点击「取消」或切换设备后迟到成功结果劫持会话状态与音频。
+    private var connectGeneration: UInt64 = 0
 
     var gestureMachine = PointerGestureMachine()
     var stickyMachine = StickyModifierMachine()
@@ -71,6 +79,9 @@ public final class RemoteSessionStore {
             await disconnect(reason: "switch_session")
         }
 
+        connectGeneration &+= 1
+        let activeGeneration = connectGeneration
+        isMinimized = false
         lastConnectRequest = req
         videoRenderer.reset()
         snapshot = SessionSnapshot(
@@ -87,32 +98,40 @@ public final class RemoteSessionStore {
         let callbacks = RemoteSessionCallbacks(
             onSnapshotChanged: { [weak self] nextSnap in
                 Task { @MainActor [weak self] in
-                    self?.applyIncomingSnapshot(nextSnap)
+                    guard let self, self.connectGeneration == activeGeneration else { return }
+                    self.applyIncomingSnapshot(nextSnap)
                 }
             },
             onVideoSizeChanged: { [weak self] _, w, h in
                 Task { @MainActor [weak self] in
-                    self?.updateVideoDimensions(width: w, height: h)
+                    guard let self, self.connectGeneration == activeGeneration else { return }
+                    self.updateVideoDimensions(width: w, height: h)
                 }
             },
             onCursorUpdated: { [weak self] nextCursor in
                 Task { @MainActor [weak self] in
-                    self?.cursor = nextCursor
+                    guard let self, self.connectGeneration == activeGeneration else { return }
+                    self.cursor = nextCursor
                 }
             },
-            onRemoteClipboardText: { _ in
-                // 收到远端剪贴板同步通知时不静默轮询读取系统粘贴板，按需写入或交由控制中心协调。
+            onRemoteClipboardText: { [weak self] text in
+                Task { @MainActor [weak self] in
+                    guard let self, self.connectGeneration == activeGeneration else { return }
+                    self.handleIncomingRemoteClipboardText(text)
+                }
             },
             onSystemControlAck: { [weak self] _, accepted, detail in
                 guard !accepted, let detail else { return }
                 Task { @MainActor [weak self] in
-                    self?.onToast?(detail, .warning)
+                    guard let self, self.connectGeneration == activeGeneration else { return }
+                    self.onToast?(detail, .warning)
                 }
             },
             onSessionError: { [weak self] message in
                 Task { @MainActor [weak self] in
-                    self?.snapshot.lastError = message
-                    self?.onToast?(message, .warning)
+                    guard let self, self.connectGeneration == activeGeneration else { return }
+                    self.snapshot.lastError = message
+                    self.onToast?(message, .warning)
                 }
             },
             onEncodedVideoFrame: { frame in
@@ -123,8 +142,24 @@ public final class RemoteSessionStore {
 
         do {
             let connectedClient = try await backend.connectSession(request: req, callbacks: callbacks)
+            // 校验代次：若在握手期间用户已点击「取消连接」或切换了目标设备，立刻销毁幽灵连接，绝不覆写状态或出声！
+            guard connectGeneration == activeGeneration else {
+                connectedClient.detachVideoSink()
+                try? await connectedClient.disconnect(reason: "cancelled_during_connect")
+                return false
+            }
             self.client = connectedClient
             applyIncomingSnapshot(connectedClient.snapshot())
+            videoRenderer.setKeyframeRequestHandler { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.connectGeneration == activeGeneration,
+                          let activeClient = self.client,
+                          !self.isMinimized
+                    else { return }
+                    try? await activeClient.requestIdr()
+                }
+            }
             connectedClient.attachVideoSink()
             audioEngine.startSessionAudio(
                 sessionMediaHandle: connectedClient.sessionMediaHandle(),
@@ -132,6 +167,9 @@ public final class RemoteSessionStore {
             )
             return true
         } catch {
+            guard connectGeneration == activeGeneration else {
+                return false
+            }
             let reason = LiveRustTypeMappers.describeError(error)
             snapshot.phase = .failed
             snapshot.lastError = reason
@@ -160,6 +198,9 @@ public final class RemoteSessionStore {
     }
 
     public func disconnect(reason: String = "user_exit") async {
+        // 递增连接代次，立即作废仍在握手途中的任何 `connect()` 异步任务。
+        connectGeneration &+= 1
+        isMinimized = false
         releaseAllModifiersAndLocks()
         keyboardMode = .hidden
         activeDrawer = .none
@@ -167,6 +208,7 @@ public final class RemoteSessionStore {
 
         let oldClient = client
         client = nil
+        videoRenderer.setKeyframeRequestHandler(nil)
         oldClient?.detachVideoSink()
         audioEngine.stopSessionAudio()
         videoRenderer.reset()
@@ -188,10 +230,10 @@ public final class RemoteSessionStore {
     }
 
     /// 回到前台后执行自愈恢复：
-    /// 检查 `AVSampleBufferVideoRenderer` 状态并按需 `flush(removingDisplayedImage: false)`，
+    /// 仅当会话未处于最小化退回主控台态时，检查 `AVSampleBufferVideoRenderer` 状态并按需 `flush`，
     /// 随后重新 `attachVideoSink()` 触发免 350ms 节流的即时 `DecoderReset` IDR 关键帧！
     public func handleDidBecomeActive() {
-        guard let client, snapshot.phase.isActiveOrConnecting else { return }
+        guard let client, snapshot.phase.isActiveOrConnecting, !isMinimized else { return }
         let needsExplicitIdr = videoRenderer.prepareForForegroundResume()
         client.attachVideoSink()
         if needsExplicitIdr {
@@ -201,6 +243,7 @@ public final class RemoteSessionStore {
 
     /// 最小化远控会话退回主控台：收起软键盘、释放修饰键并解绑视频渲染器，避免后台持续解码。
     public func suspendVideoForMinimize() {
+        isMinimized = true
         releaseAllModifiersAndLocks()
         setKeyboardMode(.hidden)
         activeDrawer = .none
@@ -210,10 +253,18 @@ public final class RemoteSessionStore {
 
     /// 从主控台重返活跃远控会话：重新绑定 `videoSink` 并主动请求 IDR 关键帧，杜绝重返黑屏。
     public func resumeVideoAfterMinimize() {
+        isMinimized = false
         guard let client, snapshot.phase.isActiveOrConnecting else { return }
         _ = videoRenderer.prepareForForegroundResume()
         client.attachVideoSink()
         Task { try? await client.requestIdr() }
+    }
+
+    /// 接收远端电脑推送的剪贴板文本：当会话活跃且能力支持剪贴板同步时安全写入本地粘贴板并记录最新文本。
+    private func handleIncomingRemoteClipboardText(_ text: String) {
+        guard !text.isEmpty, snapshot.phase.isActiveOrConnecting, snapshot.capabilities.supportsClipboard else { return }
+        lastRemoteClipboardText = text
+        onRemoteClipboardReceived?(text)
     }
 
     /// 构造复用当前活跃会话句柄的专业工具连接目标。
@@ -288,11 +339,21 @@ public final class RemoteSessionStore {
     public func movePointerRelative(dxPts: Double, dyPts: Double, dtMs: Double) {
         guard snapshot.interactionMode != .viewOnly else { return }
         let accel = PointerAccelerationCurve.accelerate(dxPts: dxPts, dyPts: dyPts, dtMs: dtMs)
+        applyRelativePointerDelta(dxPts: accel.dx, dyPts: accel.dy)
+    }
+
+    /// 消费已由 `PointerGestureMachine` 完成速度加速度曲线增益后的相对位移，严格 1:1 透传不二次倍增。
+    public func movePointerRelativePreAccelerated(dxPts: Double, dyPts: Double) {
+        guard snapshot.interactionMode != .viewOnly else { return }
+        applyRelativePointerDelta(dxPts: dxPts, dyPts: dyPts)
+    }
+
+    private func applyRelativePointerDelta(dxPts: Double, dyPts: Double) {
         let rect = SessionViewportMath.transformedVideoRect(state: viewport)
         guard rect.width > 1.0, rect.height > 1.0 else { return }
 
-        let du = Float(accel.dx / rect.width)
-        let dv = Float(accel.dy / rect.height)
+        let du = Float(dxPts / rect.width)
+        let dv = Float(dyPts / rect.height)
         localCursorNormalized = NormalizedPoint(
             x: localCursorNormalized.x + du,
             y: localCursorNormalized.y + dv
@@ -377,7 +438,15 @@ public final class RemoteSessionStore {
             sanitized.interactionMode = .viewOnly
         }
         snapshot = sanitized
-        if !sanitized.grantedFullControl {
+        if sanitized.phase == .closed {
+            // 即便会话已最小化退回主控台（RemoteSessionView 未挂载），远端主动关闭时也立即停播音频并释放渲染器。
+            releaseAllModifiersAndLocks()
+            keyboardMode = .hidden
+            isMinimized = false
+            client?.detachVideoSink()
+            audioEngine.stopSessionAudio()
+            videoRenderer.reset()
+        } else if !sanitized.grantedFullControl {
             releaseAllModifiersAndLocks()
             keyboardMode = .hidden
         }

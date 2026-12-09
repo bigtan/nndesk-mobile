@@ -252,7 +252,13 @@ public final class FileTransferStore {
             let fallbackCache = URL(fileURLWithPath: backend.cacheDirPath(), isDirectory: true)
             let destDir = try destinationDirURL ?? fileStreamBridge.defaultDownloadsDirectory(fallbackCacheDir: fallbackCache)
             try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
-            let destFile = destDir.appendingPathComponent(entry.name)
+            // 仅取最后一级安全文件名并拦截 `.` / `..` 路径穿越段，确保落盘严格限定在下载目录内。
+            let safeFileName = URL(fileURLWithPath: entry.name).lastPathComponent
+            guard !safeFileName.isEmpty, safeFileName != ".", safeFileName != ".." else {
+                errorMessage = "远端文件名非法，已拦截下载"
+                return nil
+            }
+            let destFile = destDir.appendingPathComponent(safeFileName)
             let tid = try await client.enqueueDownload(
                 remoteFilePath: entry.path,
                 localDestPath: destFile.path

@@ -81,8 +81,10 @@ public struct FloatingControlBallView: View {
     }
 
     private var ballContent: some View {
-        let hitWidth = max(measuredPillWidth, CGFloat(metrics.minTouchTarget))
-        let hitHeight = CGFloat(metrics.minTouchTarget)
+        let minTouch = CGFloat(metrics.minTouchTarget)
+        let activePillWidth = max(measuredPillWidth, minTouch)
+        let hitWidth = showLatencyTail ? activePillWidth : minTouch
+        let hitHeight = minTouch
         let minX = max(safeAreaInsets.leading + 6, 8)
         let maxX = max(containerSize.width - max(safeAreaInsets.trailing + 6, 8) - hitWidth, minX)
         let minY = max(safeAreaInsets.top + 8, 10)
@@ -150,22 +152,22 @@ public struct FloatingControlBallView: View {
                     .padding(2)
             }
         }
-        .frame(minWidth: hitWidth, minHeight: hitHeight)
         .background(
             GeometryReader { proxy in
                 NnDeskPalette.clear
                     .onAppear {
-                        if proxy.size.width > 0 {
+                        if showLatencyTail && proxy.size.width > 0 {
                             measuredPillWidth = proxy.size.width
                         }
                     }
                     .onChange(of: proxy.size.width) { _, nextW in
-                        if nextW > 0 {
+                        if showLatencyTail && nextW > 0 {
                             measuredPillWidth = nextW
                         }
                     }
             }
         )
+        .frame(width: hitWidth, height: hitHeight)
         .contentShape(Rectangle())
         .opacity(opacityValue)
         .position(

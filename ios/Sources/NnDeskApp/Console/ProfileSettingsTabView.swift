@@ -3,6 +3,20 @@
 import NnDeskIOSCore
 import NnDeskIOSPlatform
 import SwiftUI
+import UniformTypeIdentifiers
+
+/// 惰性诊断日志分享载荷：仅在用户点击 `ShareLink` 时才在主线程按需导出脱敏日志，
+/// 彻底避免 SwiftUI 每次表单输入重绘 `body` 时重复跨 FFI 抓取并拷贝整段诊断日志。
+private struct LazyDiagnosticLogPayload: Transferable {
+    let exportLog: @MainActor @Sendable () -> String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .plainText) { payload in
+            let text = await MainActor.run { payload.exportLog() }
+            return Data(text.utf8)
+        }
+    }
+}
 
 /// Tab 3「我的」与设置页：
 /// - 自建 `nndesk-server` 登录/注册/连通测速/一键同步/二次确认登出吊销凭证；
@@ -16,6 +30,7 @@ public struct ProfileSettingsTabView: View {
 
     @State private var isRegisterMode: Bool = false
     @State private var showLogoutConfirm: Bool = false
+    @State private var customRelayDraft: String = ""
 
     public init(container: AppContainer) {
         self.container = container
@@ -25,16 +40,22 @@ public struct ProfileSettingsTabView: View {
         container.consoleStore
     }
 
-    private var customRelayTextBinding: Binding<String> {
-        Binding(
-            get: { store.settings.customRelayUrls.first ?? "" },
-            set: { nextUrl in
-                let trimmed = nextUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-                store.updateSettings { prefs in
-                    prefs.customRelayUrls = trimmed.isEmpty ? [] : [trimmed]
-                }
+    /// 仅在提交/失焦/离开页面时将自定义中继地址落盘并触发底层节点配置更新，避免逐字输入触发高频 FFI 阻塞主线程。
+    private func commitCustomRelayDraft(showFeedback: Bool = false) {
+        let trimmed = customRelayDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let desired = trimmed.isEmpty ? [] : [trimmed]
+        guard store.settings.customRelayUrls != desired else {
+            if showFeedback {
+                container.showToast("私有中继地址已生效", style: .info)
             }
-        )
+            return
+        }
+        store.updateSettings { prefs in
+            prefs.customRelayUrls = desired
+        }
+        if showFeedback {
+            container.showToast(desired.isEmpty ? "已清除私有中继地址" : "已保存私有中继地址", style: .success)
+        }
     }
 
     public var body: some View {
@@ -52,6 +73,18 @@ public struct ProfileSettingsTabView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
+        }
+        .onAppear {
+            customRelayDraft = store.settings.customRelayUrls.first ?? ""
+        }
+        .onDisappear {
+            commitCustomRelayDraft()
+        }
+        .onChange(of: store.settings.customRelayUrls) { _, urls in
+            let persisted = urls.first ?? ""
+            if persisted != customRelayDraft {
+                customRelayDraft = persisted
+            }
         }
         .alert("退出登录并吊销凭证", isPresented: $showLogoutConfirm) {
             Button("取消", role: .cancel) {}
@@ -367,16 +400,36 @@ public struct ProfileSettingsTabView: View {
             }
 
             if store.settings.relayMode == .customServer {
-                TextField("自定义 iroh-relay 地址（https://relay.example.com）", text: customRelayTextBinding)
-                    .font(.system(size: 13, design: .monospaced))
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .foregroundStyle(colors.foreground)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 48)
-                    .background(fieldShape.fill(colors.surfaceSubtle))
-                    .overlay(fieldShape.strokeBorder(colors.borderStrong, lineWidth: 1))
+                HStack(spacing: 8) {
+                    TextField("自定义 iroh-relay 地址（https://relay.example.com）", text: $customRelayDraft)
+                        .font(.system(size: 13, design: .monospaced))
+                        .keyboardType(.URL)
+                        .submitLabel(.done)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(colors.foreground)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 48)
+                        .background(fieldShape.fill(colors.surfaceSubtle))
+                        .overlay(fieldShape.strokeBorder(colors.borderStrong, lineWidth: 1))
+                        .onSubmit {
+                            commitCustomRelayDraft(showFeedback: true)
+                        }
+
+                    Button {
+                        commitCustomRelayDraft(showFeedback: true)
+                    } label: {
+                        Text("保存")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(colors.accent)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 48)
+                            .background(fieldShape.fill(colors.surface))
+                            .overlay(fieldShape.strokeBorder(colors.borderStrong, lineWidth: 1))
+                            .contentShape(fieldShape)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
             Rectangle()
@@ -413,9 +466,11 @@ public struct ProfileSettingsTabView: View {
             .buttonStyle(.plain)
             .disabled(!endpointReady)
 
-            // 原生 ShareLink 导出脱敏诊断日志
+            // 原生 ShareLink 惰性导出脱敏诊断日志（点击时按需抓取，避免表单输入重绘期间重复跨 FFI 导出）
             ShareLink(
-                item: store.exportDiagnosticLogs(),
+                item: LazyDiagnosticLogPayload { [weak store] in
+                    store?.exportDiagnosticLogs() ?? ""
+                },
                 preview: SharePreview("nnDesk iOS 诊断日志")
             ) {
                 HStack(spacing: 6) {

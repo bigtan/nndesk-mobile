@@ -86,6 +86,16 @@ public struct ConsoleRootView: View {
         .onChange(of: shouldEnableLanDiscovery) { _, enabled in
             consoleStore.setLanDiscoveryEnabled(enabled)
         }
+        // 开启局域网自动发现期间每 2.5 秒轻量同步一次本地发现列表，确保同网段新上线主机实时可见。
+        .task(id: shouldEnableLanDiscovery) {
+            guard shouldEnableLanDiscovery else { return }
+            consoleStore.refreshLocalDevicesOnly()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(2500))
+                guard !Task.isCancelled else { break }
+                consoleStore.refreshLocalDevicesOnly()
+            }
+        }
     }
 
     // MARK: - 56pt 极简品牌顶栏
@@ -200,7 +210,7 @@ public struct ConsoleRootView: View {
     private func tabSymbolName(for tab: ConsoleTab, selected: Bool) -> String {
         switch tab {
         case .devices:
-            selected ? "desktopcomputer" : "desktopcomputer"
+            "desktopcomputer"
         case .remoteAssist:
             selected ? "arrow.left.arrow.right.circle.fill" : "arrow.left.arrow.right.circle"
         case .profile:

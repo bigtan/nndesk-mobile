@@ -101,9 +101,9 @@ final class AnnexBAndMediaEngineTests: XCTestCase {
     func testSampleBufferRendererEngineQueueAndBackgroundLifecycle() async throws {
         let engine = SampleBufferVideoRendererEngine()
 
-        // 构造合法的 H.264 SPS + PPS + IDR 测试帧
+        // 构造合法的 H.264 Constrained Baseline 1280x720 SPS + PPS + IDR 测试帧（确保真实 Apple CMVideoFormatDescription 解析通过）
         let h264IdrAnnexB = Data([
-            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E, 0x9A, 0x74,
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x1F, 0xDA, 0x01, 0x40, 0x16, 0xE4,
             0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80,
             0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21, 0xA0,
         ])
@@ -148,5 +148,42 @@ final class AnnexBAndMediaEngineTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(15))
         }
         XCTAssertEqual(engine.renderedFrameCount, 3)
+    }
+
+    /// 验证跨包独立发送的新 SPS/PPS（首包仅含参数集返回 nil，次包 IDR 必须保留 `formatDescriptionChanged == true`）。
+    func testAnnexBCrossPacketParameterSetUpdateStaysDirtyUntilNextVclFrame() {
+        var converter = AnnexBNalConverter()
+        let sps1 = Data([0x67, 0x42, 0xC0, 0x1F, 0xDA, 0x01, 0x40, 0x16, 0xE4])
+        let sps2 = Data([0x67, 0x42, 0xC0, 0x1F, 0xDA, 0x02, 0x80, 0x2D, 0xC8])
+        let pps = Data([0x68, 0xCE, 0x3C, 0x80])
+        let idr = Data([0x65, 0x88, 0x84, 0x21, 0xA0])
+
+        // 首帧带初始参数集
+        var first = Data()
+        for unit in [sps1, pps, idr] {
+            first.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+            first.append(unit)
+        }
+        let out1 = converter.convertFrame(annexBData: first, codec: .h264)
+        XCTAssertEqual(out1?.formatDescriptionChanged, true)
+
+        // 分辨率切换时，被控端先发独立参数集包（不含 VCL slice -> 返回 nil）
+        var paramOnly = Data()
+        for unit in [sps2, pps] {
+            paramOnly.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+            paramOnly.append(unit)
+        }
+        XCTAssertNil(converter.convertFrame(annexBData: paramOnly, codec: .h264))
+
+        // 紧随其后的独立 IDR 帧必须准确感知参数集变更并消费 dirty 标志
+        var nextIdr = Data([0x00, 0x00, 0x00, 0x01])
+        nextIdr.append(idr)
+        let out2 = converter.convertFrame(annexBData: nextIdr, codec: .h264)
+        XCTAssertEqual(out2?.formatDescriptionChanged, true)
+        XCTAssertEqual(out2?.parameterSets, .h264(sps: sps2, pps: pps))
+
+        // 消费完 dirty 标志后的下一帧不再重复触发重建
+        let out3 = converter.convertFrame(annexBData: nextIdr, codec: .h264)
+        XCTAssertEqual(out3?.formatDescriptionChanged, false)
     }
 }

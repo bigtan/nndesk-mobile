@@ -21,6 +21,15 @@ public final class KeychainMasterKeyProvider: MasterKeyStorageProtocol, @uncheck
     private let sandboxMarkerURL: URL
     private let fallbackKeyFileURL: URL
     private let lock = NSLock()
+    /// 最近一次底层钥匙串写入状态码（0 表示成功；用于区分无头 SSH 锁屏钥匙串 `-25308`/`-34018` 与真实逻辑缺陷）。
+    private var _lastStoreStatus: Int32 = 0
+
+    /// 返回最近一次 `storeMasterKey` 的平台安全存储状态码（0 表示成功）。
+    public var lastStoreStatus: Int32 {
+        lock.lock()
+        defer { lock.unlock() }
+        return _lastStoreStatus
+    }
 
     public init(
         serviceIdentifier: String = "com.nndesk.mobile.vault",
@@ -93,10 +102,12 @@ public final class KeychainMasterKeyProvider: MasterKeyStorageProtocol, @uncheck
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         let status = SecItemAdd(addQuery as CFDictionary, nil)
+        _lastStoreStatus = status
         if status == errSecSuccess {
             writeSandboxEpochMarkerUnlocked()
         }
         #else
+        _lastStoreStatus = 0
         try? key.write(to: fallbackKeyFileURL, options: .atomic)
         #if os(Linux)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fallbackKeyFileURL.path)

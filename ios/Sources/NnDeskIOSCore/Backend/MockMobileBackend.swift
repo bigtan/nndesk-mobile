@@ -65,6 +65,7 @@ public final class MockRemoteSessionClient: RemoteSessionClientProtocol, @unchec
     public private(set) var videoSinkAttached: Bool = false
     public private(set) var releaseModifiersCallCount: Int = 0
     public private(set) var requestIdrCallCount: Int = 0
+    public private(set) var disconnectCallCount: Int = 0
     public private(set) var sentHidEvents: [(Int32, Bool, Int32)] = []
     public private(set) var sentUnicodeTexts: [String] = []
     public private(set) var sentMouseButtons: [(RemoteMouseButton, Bool)] = []
@@ -200,6 +201,7 @@ public final class MockRemoteSessionClient: RemoteSessionClientProtocol, @unchec
     public func reconnect() async throws -> SessionSnapshot { snapshot() }
     public func disconnect(reason: String) async throws {
         let s = lock.withLock {
+            disconnectCallCount += 1
             currentSnapshot.phase = .closed
             videoSinkAttached = false
             return currentSnapshot

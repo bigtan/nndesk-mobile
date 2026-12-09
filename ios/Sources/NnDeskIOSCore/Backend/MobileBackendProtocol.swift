@@ -21,8 +21,14 @@ public protocol VideoRendererEngineProtocol: Sendable {
     func suspendForBackground()
     /// 会话关闭时彻底重置参数集与渲染状态。
     func reset()
+    /// 注册硬解器遇丢帧/失效时主动向远端请求 IDR 关键帧的回调（带默认空实现兼容测试桩）。
+    func setKeyframeRequestHandler(_ handler: (@Sendable () -> Void)?)
     /// 已成功解码送显的累计帧计数（供单测与 HUD 诊断）。
     var renderedFrameCount: UInt64 { get }
+}
+
+public extension VideoRendererEngineProtocol {
+    func setKeyframeRequestHandler(_ handler: (@Sendable () -> Void)?) {}
 }
 
 /// 实时无锁平面浮点播放与麦克风重采样采集引擎协议（iOS 由 `CoreAudioSessionEngine` 实现）。

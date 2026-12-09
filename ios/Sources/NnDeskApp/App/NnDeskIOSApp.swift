@@ -19,17 +19,20 @@ public struct NnDeskIOSApp: App {
     public init() {
         let rawName = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName = rawName.isEmpty ? "nnDesk iOS" : rawName
-        _container = State(
-            initialValue: AppContainer.makeDefault(
-                masterKeyProvider: KeychainMasterKeyProvider(),
-                videoRenderer: SampleBufferVideoRendererEngine(),
-                audioEngine: CoreAudioSessionEngine(),
-                fileStreamBridge: SecurityScopedFileStreamer(),
-                networkObserver: IosNetworkPathObserver(),
-                bonjourBrowser: BonjourPeerBrowser(),
-                deviceName: resolvedName
-            )
+        let builtContainer = AppContainer.makeDefault(
+            masterKeyProvider: KeychainMasterKeyProvider(),
+            videoRenderer: SampleBufferVideoRendererEngine(),
+            audioEngine: CoreAudioSessionEngine(),
+            fileStreamBridge: SecurityScopedFileStreamer(),
+            networkObserver: IosNetworkPathObserver(),
+            bonjourBrowser: BonjourPeerBrowser(),
+            deviceName: resolvedName
         )
+        // 接通远端桌面剪贴板回写至 iOS 系统剪贴板（UIPasteboard），完成双向剪贴板闭环。
+        builtContainer.sessionStore.onRemoteClipboardReceived = { text in
+            IosPasteboardBridge.writePlainText(text)
+        }
+        _container = State(initialValue: builtContainer)
     }
 
     public var body: some Scene {

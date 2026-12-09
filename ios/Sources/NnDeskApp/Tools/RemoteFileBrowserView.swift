@@ -377,11 +377,16 @@ struct RemoteFileBrowserView: View {
         }
     }
 
-    private static func formatTimestamp(_ unixSecs: Int64) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(unixSecs))
+    /// 复用单个主线程 `DateFormatter`，避免滚动长目录时每行重复构造成本高昂的日期格式化器。
+    private static let timestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private static func formatTimestamp(_ unixSecs: Int64) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(unixSecs))
+        return timestampFormatter.string(from: date)
     }
 }
 #endif

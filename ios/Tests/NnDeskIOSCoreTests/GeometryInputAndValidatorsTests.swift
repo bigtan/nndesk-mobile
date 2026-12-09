@@ -98,6 +98,27 @@ final class GeometryInputAndValidatorsTests: XCTestCase {
         // 观看模式下严禁产生任何远端点击或滚轮
         _ = machine.onSingleTouchDown(point: ViewportPoint(x: 200, y: 200), nowMs: 3_000, mode: .viewOnly)
         XCTAssertTrue(machine.onSingleTouchUp(point: ViewportPoint(x: 200, y: 200), nowMs: 3_050, mode: .viewOnly).isEmpty)
+
+        // 触屏直点双击：第 1 次抬手发 1 次单击，第 2 次抬手也只发 1 次单击（累计 2 次而非 3 次导致误触发三击选全段）
+        let tapPt = ViewportPoint(x: 320, y: 180)
+        _ = machine.onSingleTouchDown(point: tapPt, nowMs: 4_000, mode: .directTouch)
+        let direct1 = machine.onSingleTouchUp(point: tapPt, nowMs: 4_040, mode: .directTouch)
+        XCTAssertEqual(direct1, [.click(button: .left, point: tapPt)])
+
+        _ = machine.onSingleTouchDown(point: tapPt, nowMs: 4_120, mode: .directTouch)
+        let direct2 = machine.onSingleTouchUp(point: tapPt, nowMs: 4_160, mode: .directTouch)
+        XCTAssertEqual(direct2, [.click(button: .left, point: tapPt)])
+
+        // 120Hz ProMotion 双指微幅缩放（scaleDelta=1.009）应被识别为本地缩放而非远端滚轮
+        let pinchOut = machine.onTwoFingerGesture(
+            scaleDelta: 1.009,
+            centroidDeltaX: 0.4,
+            centroidDeltaY: 0.5,
+            focalPoint: ViewportPoint(x: 400, y: 200),
+            mode: .mousePointer
+        )
+        XCTAssertEqual(pinchOut, [.pinchZoom(scaleDelta: 1.009, focalPoint: ViewportPoint(x: 400, y: 200))])
+        _ = machine.cancelOrInterrupt()
     }
 
     /// 验证粘滞键三态流转、IME 拼音组词零双发、PC 双页键盘与 6×10 极客键盘权重守恒。

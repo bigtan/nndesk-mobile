@@ -360,9 +360,9 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
         guard let store, !outputs.isEmpty else { return }
         for out in outputs {
             switch out {
-            case .moveRelative(let dxPts, let dyPts):
-                // `PointerGestureMachine` 已完成一次速度加速度增益，传入稳态 `dtMs = 100` 保持 1.0x 透传不二次倍增
-                store.movePointerRelative(dxPts: dxPts, dyPts: dyPts, dtMs: 100.0)
+        // 远控触摸板相对位移（由 PointerGestureMachine 完成一次加速度增益后直接按 1:1 逻辑点换算，绝不二次倍增）
+        case .moveRelative(let dxPts, let dyPts):
+            store.movePointerRelativePreAccelerated(dxPts: dxPts, dyPts: dyPts)
             case .moveAbsolute(let point):
                 store.movePointerAbsolute(viewPoint: point)
             case .mouseButton(let button, let pressed, let point):

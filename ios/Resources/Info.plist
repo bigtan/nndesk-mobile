@@ -42,6 +42,7 @@
 	<string>nnDesk 需要访问局域网以自动发现同一 Wi-Fi 下的受控电脑并建立超低延迟点对点直连。</string>
 	<key>NSBonjourServices</key>
 	<array>
+		<string>_nndesk._udp</string>
 		<string>_nndesk._tcp</string>
 		<string>_iroh._udp</string>
 	</array>

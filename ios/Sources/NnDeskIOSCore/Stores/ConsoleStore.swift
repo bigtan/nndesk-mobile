@@ -34,11 +34,13 @@ public final class ConsoleStore {
     public internal(set) var settings: AppPreferences = AppPreferences()
     public internal(set) var localEndpointId: String = ""
     public let appVersion: String = {
-        if let raw = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+        // 仅在宿主为主应用 Bundle（com.nndesk.mobile）时读取 Info.plist，避免 macOS `swift test` 误读 xctest/Xcode 版本号。
+        if Bundle.main.bundleIdentifier == "com.nndesk.mobile",
+           let raw = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
-        return "0.1.1"
+        return "0.1.0"
     }()
 
     var onToast: ((String, ToastStyle) -> Void)?
@@ -81,9 +83,16 @@ public final class ConsoleStore {
         }
         self.recentPeers = backend.listRecentPeers()
         self.devices = (try? backend.listDevices()) ?? []
-        self.customQuickAppsStorageURL = URL(fileURLWithPath: backend.cacheDirPath())
-            .deletingLastPathComponent()
-            .appendingPathComponent("custom_quick_apps.json")
+        // 持久数据存放至 Application Support（而非 Library/Caches），避免系统低存储清理时丢失用户自定义快速启动列表。
+        if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            let nndeskDir = appSupport.appendingPathComponent("nnDesk", isDirectory: true)
+            try? FileManager.default.createDirectory(at: nndeskDir, withIntermediateDirectories: true)
+            self.customQuickAppsStorageURL = nndeskDir.appendingPathComponent("custom_quick_apps.json")
+        } else {
+            self.customQuickAppsStorageURL = URL(fileURLWithPath: backend.cacheDirPath())
+                .deletingLastPathComponent()
+                .appendingPathComponent("custom_quick_apps.json")
+        }
         loadPersistedCustomQuickApps()
     }
 
@@ -96,6 +105,26 @@ public final class ConsoleStore {
     }
 
     // MARK: - 设备管理与局域网发现
+
+    /// 从底层重新拉取账号状态快照（用于冷启动后台会话恢复完成后刷新 UI 登录状态与草稿默认值）。
+    public func refreshAccountSnapshot() {
+        guard let backend else { return }
+        account = backend.accountSnapshot()
+        if !account.serverUrl.isEmpty && serverUrlDraft.isEmpty {
+            serverUrlDraft = account.serverUrl
+        }
+        if let user = account.username, usernameDraft.isEmpty {
+            usernameDraft = user
+        }
+    }
+
+    /// 轻量刷新本地设备簿与局域网 mDNS 实时发现缓存（不发起远端 HTTP 同步、不触发顶部刷新指示器）。
+    public func refreshLocalDevicesOnly() {
+        guard let backend else { return }
+        if let local = try? backend.listDevices() {
+            devices = local
+        }
+    }
 
     public func refreshDevices() async {
         guard let backend, !isRefreshing else { return }
@@ -218,24 +247,31 @@ public final class ConsoleStore {
             relayUrl: device.relayUrl,
             authKind: resolvedAuth.kind,
             credential: resolvedAuth.normalizedCredential,
-            initialInteractionMode: .viewOnly,
+            // 远端电源控制（锁屏/重启/关机）需要完整操控权限，不能以只读观看模式发起。
+            initialInteractionMode: .mousePointer,
             qualityPreset: .smooth,
             targetFps: 30,
             audioEnabled: false
         )
+        var tempSession: (any RemoteSessionClientProtocol)?
         do {
-            let tempSession = try await backend.connectSession(request: req, callbacks: RemoteSessionCallbacks())
-            try await tempSession.sendPowerAction(action)
-            try? await tempSession.disconnect(reason: "power_action_done")
+            let opened = try await backend.connectSession(request: req, callbacks: RemoteSessionCallbacks())
+            tempSession = opened
+            try await opened.sendPowerAction(action)
+            try? await opened.disconnect(reason: "power_action_done")
+            tempSession = nil
             onToast?("远端电源指令已送达", .success)
             return true
         } catch {
+            if let opened = tempSession {
+                try? await opened.disconnect(reason: "power_action_failed")
+            }
             onToast?(LiveRustTypeMappers.describeError(error), .error)
             return false
         }
     }
 
-    // MARK: - 1:1 UU「快速启动」已装桌面应用管理
+    // MARK: - 快速启动已装桌面应用管理
 
     public func refreshRemoteApps(
         for device: DeviceItem,
