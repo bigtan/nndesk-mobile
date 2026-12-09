@@ -67,9 +67,9 @@ extension PointerGestureMachine {
         return true
     }
 
-    /// `CADisplayLink` 帧回调：推进惯性物理并输出滚轮；离开「单指滚屏」模式时立即停止。
+    /// `CADisplayLink` 帧回调：推进单指滚屏或双指滚轮的惯性物理并输出滚轮；切入只读观看模式时立即停止。
     public mutating func onMomentumTick(timestampSec: Double, mode: SessionInteractionMode) -> [PointerGestureOutput] {
-        guard mode == .touchScroll else {
+        guard mode != .viewOnly else {
             stopMomentum()
             return []
         }

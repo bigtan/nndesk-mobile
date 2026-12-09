@@ -117,7 +117,7 @@ struct ProfileDiagnosticsSectionView: View {
             }
 
             LinkDiagnosisCardView(
-                title: container.hasActiveSession ? "活跃远控链路诊断" : "本机网络环境体检",
+                title: container.hasActiveSession ? "会话链路诊断" : "本机网络体检",
                 diagnosis: activeDiagnosis,
                 isDiagnosing: isDiagnosing,
                 errorMessage: activeDiagnosisError,

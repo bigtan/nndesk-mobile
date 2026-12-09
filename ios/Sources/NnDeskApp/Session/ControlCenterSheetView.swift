@@ -98,7 +98,7 @@ public struct ControlCenterSheetView: View {
                 VStack(alignment: .leading, spacing: CGFloat(metrics.md)) {
                     if headerDiagnosisExpanded {
                         LinkDiagnosisCardView(
-                            title: "当前会话链路诊断",
+                            title: "会话链路诊断",
                             diagnosis: store.linkDiagnosis,
                             isDiagnosing: store.isDiagnosingLink,
                             errorMessage: store.linkDiagnosisError,
@@ -265,17 +265,17 @@ public struct ControlCenterSheetView: View {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     store.setInteractionMode(mode)
                 } label: {
-                    Text(mode.displayTitle)
+                    Text(mode.compactTitle)
                         .font(.system(size: CGFloat(metrics.fontSm), weight: selected ? .semibold : .medium))
                         .foregroundStyle(fgColor)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity, minHeight: CGFloat(metrics.minTouchTarget))
                         .background(innerShape.fill(selected ? colors.accent : colors.surfaceSubtle))
                         .contentShape(innerShape)
                 }
                 .buttonStyle(.plain)
                 .disabled(!modeEnabled)
+                .accessibilityLabel(mode.displayTitle)
             }
         }
         .padding(3)

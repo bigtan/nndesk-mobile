@@ -17,6 +17,7 @@ public struct RemoteSessionView: View {
     @Environment(\.nnDeskColors) var colors
     @Environment(\.nnDeskMetrics) var metrics
     @Environment(\.nnDeskMotion) private var motion
+    @Environment(\.displayScale) private var displayScale
 
     @Bindable public var store: RemoteSessionStore
     public let externalOverlayOpen: Bool
@@ -165,10 +166,12 @@ public struct RemoteSessionView: View {
                 .onAppear {
                     refreshDeviceMaxFps()
                     syncViewport(fullSize: fullSize, bottomOccluded: bottomOccluded)
+                    resyncWindowFitForContainerSize(fullSize)
                 }
                 .onChange(of: fullSize) { _, nextSize in
                     let nextOccluded = computeBottomOccludedHeight(fullSize: nextSize, safeAreaInsets: insets)
                     syncViewport(fullSize: nextSize, bottomOccluded: nextOccluded)
+                    resyncWindowFitForContainerSize(nextSize)
                 }
                 .onChange(of: bottomOccluded) { _, nextOccluded in
                     syncViewport(fullSize: fullSize, bottomOccluded: nextOccluded)
@@ -269,6 +272,15 @@ public struct RemoteSessionView: View {
                 bottomOccludedPts: Double(max(bottomOccluded, 0))
             )
         }
+    }
+
+    private func resyncWindowFitForContainerSize(_ fullSize: CGSize) {
+        let isTablet = UIDevice.current.userInterfaceIdiom == .pad || min(fullSize.width, fullSize.height) >= 600
+        store.scheduleMobileWindowFitViewportResyncIfNeeded(
+            unoccludedSize: ViewportSize(width: fullSize.width, height: fullSize.height),
+            displayScale: displayScale,
+            isTablet: isTablet
+        )
     }
 
     /// 将屏幕坐标系下的 `keyboardFrameEnd` 转换至前景活跃 `keyWindow` 求底部停靠交集高度，

@@ -367,8 +367,7 @@ public struct SegmentedPreferencePicker<Item: Hashable>: View {
                         .font(.system(size: 13, weight: isCurrent ? .semibold : .medium))
                         .foregroundStyle(isCurrent ? colors.foreground : colors.muted)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .frame(maxWidth: .infinity, minHeight: 48)
                         .background(
                             innerShape.fill(isCurrent ? colors.surface : NnDeskPalette.clear)
                         )
@@ -380,8 +379,8 @@ public struct SegmentedPreferencePicker<Item: Hashable>: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(4)
-        .frame(minHeight: 48)
+        .padding(3)
+        .frame(minHeight: 54)
         .background(outerShape.fill(colors.surfaceSubtle))
         .overlay(outerShape.strokeBorder(colors.border, lineWidth: 1))
     }

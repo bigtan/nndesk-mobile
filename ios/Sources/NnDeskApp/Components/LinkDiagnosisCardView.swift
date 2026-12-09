@@ -6,12 +6,17 @@ import NnDeskIOSPlatform
 import SwiftUI
 import UIKit
 
-/// 白话链路诊断与一键排障复制卡片（控制中心连接头栏展开区与「我的」页双场景共享）：
-/// - 展示 8 分支白话归因标题与详细排障指引、实测路径/RTT/抖动/上下行速率与双端 NAT/IPv6/TUN 特征；
-/// - 内置代理规则格式切换（`Clash / Mihomo | Surge | sing-box`）与 AI 角色切换（`Agent 自动改配 | Chat 对话向导`）；
-/// - 提供 `>= 48pt` 触控热区的 **`[复制代理规则]`** 与 **`[复制 AI 排障提示词]`** 按钮，100% 走 `NnDeskPalette` 语义令牌。
+/// 白话链路诊断与一键排障复制卡片（控制中心 `336pt` 抽屉展开区与「我的」页双场景共享）：
+/// - 头栏仅保留状态图标、单行标题与 `立即诊断 / 重新诊断` 触发钮（路径徽标下沉至指标首行），在 `284pt` 紧凑净宽下 100% 零折行；
+/// - 扁平极简分层：剥离内层套娃重边框，直连健康态（`!suggestGuides`）默认收起代理软件与 AI 角色切换轨；
+/// - 提供 `>= 48pt` 热区的 **`[复制直连规则]`** 与 **`[复制 AI 提示词]`** 按钮，带 `1.5s` 内联 `✓ 已复制` 即时反馈，100% 走 `NnDeskPalette`。
 @MainActor
 public struct LinkDiagnosisCardView: View {
+    private enum CopiedFeedbackTarget: Equatable {
+        case proxyRules
+        case aiPrompt
+    }
+
     @Environment(\.nnDeskColors) private var colors
     @Environment(\.nnDeskMetrics) private var metrics
 
@@ -26,9 +31,11 @@ public struct LinkDiagnosisCardView: View {
     @State private var selectedFlavor: ProxyRuleFlavorKind = .clashMihomo
     @State private var selectedRole: AiTroubleshootPromptRole = .agent
     @State private var showFlavorOptions: Bool = false
+    @State private var copiedTarget: CopiedFeedbackTarget?
+    @State private var copiedResetTask: Task<Void, Never>?
 
     public init(
-        title: String = "链路智能诊断",
+        title: String = "链路诊断",
         diagnosis: LinkDiagnosisSnapshot?,
         isDiagnosing: Bool,
         errorMessage: String? = nil,
@@ -62,8 +69,8 @@ public struct LinkDiagnosisCardView: View {
                 diagnosisReportContent(report)
             } else if !isDiagnosing {
                 Text(compactInDrawer
-                    ? "点击右侧「立即诊断」执行 1.5s 无感探测，自动定位中继原因并生成直连分流规则。"
-                    : "点击「立即诊断」免凭据检测本机 NAT、公网 IPv6 与虚拟网卡代理分流状态。")
+                    ? "点击右侧「立即诊断」执行 1.5s 无感探测，自动定位中继原因并生成直连规则。"
+                    : "点击「立即诊断」免凭据检测本机 NAT、公网 IPv6 与虚拟网卡分流状态。")
                     .font(.system(size: CGFloat(metrics.fontXs)))
                     .foregroundStyle(colors.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -71,15 +78,9 @@ public struct LinkDiagnosisCardView: View {
         }
         .padding(compactInDrawer ? 10 : 12)
         .background(cardShape.fill(colors.surfaceSubtle))
-        .overlay(cardShape.strokeBorder(borderColorForDiagnosis, lineWidth: CGFloat(metrics.hairline)))
-    }
-
-    private var borderColorForDiagnosis: Color {
-        guard let level = diagnosis?.level else { return colors.border }
-        return switch level {
-        case .good: colors.success.opacity(0.45)
-        case .warning: colors.warning.opacity(0.5)
-        case .critical: colors.danger.opacity(0.5)
+        .onDisappear {
+            copiedResetTask?.cancel()
+            copiedResetTask = nil
         }
     }
 
@@ -99,7 +100,7 @@ public struct LinkDiagnosisCardView: View {
         }
     }
 
-    // MARK: - 顶部标题与诊断触发钮
+    // MARK: - 顶部单行标题与诊断触发钮（284pt 抽屉净宽零折行）
 
     private var headerBar: some View {
         let btnShape = Capsule(style: .continuous)
@@ -118,15 +119,7 @@ public struct LinkDiagnosisCardView: View {
             Text(title)
                 .font(.system(size: CGFloat(metrics.fontBody), weight: .semibold))
                 .foregroundStyle(colors.foreground)
-
-            if let report = diagnosis {
-                Text(report.pathMode.badgeText)
-                    .font(.system(size: CGFloat(metrics.fontMicro), weight: .semibold))
-                    .foregroundStyle(levelAccentColor(report.level))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Capsule(style: .continuous).fill(colors.selected))
-            }
+                .lineLimit(1)
 
             Spacer(minLength: 4)
 
@@ -145,12 +138,14 @@ public struct LinkDiagnosisCardView: View {
                     }
                     Text(isDiagnosing ? "诊断中…" : (diagnosis == nil ? "立即诊断" : "重新诊断"))
                         .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
+                        .lineLimit(1)
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(isDiagnosing ? colors.muted : colors.accent)
                 .padding(.horizontal, 11)
                 .frame(height: 30)
                 .background(btnShape.fill(colors.surface))
-                .overlay(btnShape.strokeBorder(colors.borderStrong, lineWidth: CGFloat(metrics.hairline)))
+                .overlay(btnShape.strokeBorder(colors.border, lineWidth: CGFloat(metrics.hairline)))
                 .frame(minHeight: CGFloat(metrics.minTouchTarget))
                 .contentShape(Rectangle())
             }
@@ -159,7 +154,7 @@ public struct LinkDiagnosisCardView: View {
         }
     }
 
-    // MARK: - 白话结论、指标行与两大复制按钮
+    // MARK: - 白话结论、路径徽标指标行与内联反馈复制按钮
 
     @ViewBuilder
     private func diagnosisReportContent(_ report: LinkDiagnosisSnapshot) -> some View {
@@ -180,12 +175,29 @@ public struct LinkDiagnosisCardView: View {
 
             if showFlavorOptions || report.suggestGuides {
                 flavorAndRolePickers
+            } else {
+                Button {
+                    showFlavorOptions = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("选择代理软件与 AI 模式（默认 \(selectedFlavor.displayTitle) / \(selectedRole.displayTitle)）")
+                            .font(.system(size: CGFloat(metrics.fontMicro), weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(colors.muted)
+                    .frame(maxWidth: .infinity, minHeight: CGFloat(metrics.minTouchTarget), alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
 
             HStack(spacing: 8) {
                 copyActionButton(
                     icon: "shield.lefthalf.filled",
-                    title: "复制代理规则"
+                    title: "复制直连规则",
+                    copied: copiedTarget == .proxyRules
                 ) {
                     let rules = report.proxyRulesText(for: selectedFlavor)
                     guard !rules.isEmpty else {
@@ -194,13 +206,14 @@ public struct LinkDiagnosisCardView: View {
                     }
                     IosPasteboardBridge.writePlainText(rules)
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    showFlavorOptions = true
+                    triggerInlineCopiedState(.proxyRules)
                     onCopiedFeedback("已复制 \(selectedFlavor.displayTitle) 直连规则")
                 }
 
                 copyActionButton(
                     icon: "sparkles",
-                    title: "复制 AI 排障提示词"
+                    title: "复制 AI 提示词",
+                    copied: copiedTarget == .aiPrompt
                 ) {
                     let prompt = report.aiPromptText(for: selectedRole)
                     guard !prompt.isEmpty else {
@@ -209,7 +222,7 @@ public struct LinkDiagnosisCardView: View {
                     }
                     IosPasteboardBridge.writePlainText(prompt)
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    showFlavorOptions = true
+                    triggerInlineCopiedState(.aiPrompt)
                     onCopiedFeedback("已复制 AI 排障提示词（\(selectedRole.displayTitle)）")
                 }
             }
@@ -221,16 +234,35 @@ public struct LinkDiagnosisCardView: View {
         let ipv6Tag = report.localEnv.hasGlobalIpv6 ? "IPv6 已就绪" : "无公网 IPv6"
         let tunTag = report.localEnv.tunInterface.map { " · TUN(\($0))" } ?? ""
 
-        VStack(alignment: .leading, spacing: 3) {
-            if report.rttAvgMs > 0 || report.uplinkMbps > 0 || report.downlinkMbps > 0 {
-                let lossStr = String(format: "%.1f", report.lossPercent)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(report.pathMode.badgeText)
+                    .font(.system(size: CGFloat(metrics.fontMicro), weight: .semibold))
+                    .foregroundStyle(levelAccentColor(report.level))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule(style: .continuous).fill(colors.selected))
+
+                if report.rttAvgMs > 0 || report.uplinkMbps > 0 || report.downlinkMbps > 0 {
+                    let lossStr = String(format: "%.1f", report.lossPercent)
+                    Text("RTT \(report.rttAvgMs)ms · 抖动 \(report.jitterMs)ms · 丢包 \(lossStr)%")
+                        .font(.system(size: CGFloat(metrics.monoXs), design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(colors.muted)
+                        .lineLimit(1)
+                }
+            }
+
+            if report.uplinkMbps > 0 || report.downlinkMbps > 0 {
                 let upStr = String(format: "%.1f", report.uplinkMbps)
                 let downStr = String(format: "%.1f", report.downlinkMbps)
-                Text("RTT \(report.rttAvgMs)ms · 抖动 \(report.jitterMs)ms · 丢包 \(lossStr)% · ↑\(upStr)/↓\(downStr)Mbps")
+                Text("实测吞吐：↑\(upStr) Mbps / ↓\(downStr) Mbps")
                     .font(.system(size: CGFloat(metrics.monoXs), design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(colors.muted)
-                    .lineLimit(2)
+                    .lineLimit(1)
             }
 
             Text("本机：\(report.localEnv.natLabelZh) · \(ipv6Tag)\(tunTag)")
@@ -249,61 +281,84 @@ public struct LinkDiagnosisCardView: View {
     }
 
     private var flavorAndRolePickers: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 4) {
+        let trackShape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusCtrl), style: .continuous)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 3) {
                 ForEach(ProxyRuleFlavorKind.allCases, id: \.rawValue) { flavor in
-                    miniOptionChip(title: flavor.displayTitle, selected: selectedFlavor == flavor) {
+                    flatTrackOption(title: flavor.displayTitle, selected: selectedFlavor == flavor) {
                         selectedFlavor = flavor
                     }
                 }
             }
+            .padding(3)
+            .background(trackShape.fill(colors.surface))
 
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 ForEach(AiTroubleshootPromptRole.allCases, id: \.rawValue) { role in
-                    miniOptionChip(title: role.displayTitle, selected: selectedRole == role) {
+                    flatTrackOption(title: role.displayTitle, selected: selectedRole == role) {
                         selectedRole = role
                     }
                 }
             }
+            .padding(3)
+            .background(trackShape.fill(colors.surface))
         }
     }
 
-    private func miniOptionChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        let shape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusCtrl), style: .continuous)
+    private func flatTrackOption(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        let shape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusSm), style: .continuous)
         return Button(action: action) {
             Text(title)
                 .font(.system(size: CGFloat(metrics.fontXs), weight: selected ? .semibold : .medium))
                 .foregroundStyle(selected ? colors.accent : colors.muted)
                 .lineLimit(1)
-                .minimumScaleFactor(0.82)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity, minHeight: CGFloat(metrics.minTouchTarget))
-                .background(shape.fill(selected ? colors.selected : colors.surface))
-                .overlay(shape.strokeBorder(selected ? colors.accent : colors.border, lineWidth: CGFloat(metrics.hairline)))
+                .background(shape.fill(selected ? colors.selected : NnDeskPalette.clear))
                 .contentShape(shape)
         }
         .buttonStyle(.plain)
     }
 
-    private func copyActionButton(icon: String, title: String, action: @escaping () -> Void) -> some View {
+    private func copyActionButton(
+        icon: String,
+        title: String,
+        copied: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
         let shape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusCtrl), style: .continuous)
+        let fgColor = copied ? colors.success : colors.foreground
+        let strokeColor = copied ? colors.success.opacity(0.6) : colors.border
+
         return Button(action: action) {
             HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                Text(title)
+                Image(systemName: copied ? "checkmark" : icon)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(copied ? "已复制" : title)
                     .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
-            .foregroundStyle(colors.foreground)
+            .foregroundStyle(fgColor)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: CGFloat(metrics.minTouchTarget))
             .background(shape.fill(colors.surface))
-            .overlay(shape.strokeBorder(colors.borderStrong, lineWidth: CGFloat(metrics.hairline)))
+            .overlay(shape.strokeBorder(strokeColor, lineWidth: CGFloat(metrics.hairline)))
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+    }
+
+    private func triggerInlineCopiedState(_ target: CopiedFeedbackTarget) {
+        copiedResetTask?.cancel()
+        copiedTarget = target
+        copiedResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            if copiedTarget == target {
+                copiedTarget = nil
+            }
+        }
     }
 }
 #endif

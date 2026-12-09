@@ -132,12 +132,16 @@ final class SessionLifecycleAndPhysicsTests: XCTestCase {
         XCTAssertTrue(ok)
         XCTAssertEqual(store.snapshot.interactionMode, .touchScroll)
 
-        // 模拟内核遥测回传线缆模式 `.directTouch`，本地必须稳定保持 `.touchScroll`
+        // 模拟内核遥测刷新快照：UniFFI 现已 1:1 原生承载 `.touchScroll`，且在 `.directTouch` 与 `.touchScroll` 间切换互不劫持
         let client = try XCTUnwrap(mockBackend.lastSessionClient)
         var wireSnap = client.snapshot()
-        wireSnap.interactionMode = .directTouch
+        wireSnap.telemetry.rttMs = 14
         client.simulateRemoteSnapshot(wireSnap)
         try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(store.snapshot.interactionMode, .touchScroll)
+        store.setInteractionMode(.directTouch)
+        XCTAssertEqual(store.snapshot.interactionMode, .directTouch)
+        store.setInteractionMode(.touchScroll)
         XCTAssertEqual(store.snapshot.interactionMode, .touchScroll)
 
         // 模拟切入自适应虚拟屏 `1728x800`，硬解器从 SPS 捕获新尺寸回传主线程

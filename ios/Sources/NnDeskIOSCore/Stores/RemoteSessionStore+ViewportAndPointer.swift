@@ -6,9 +6,17 @@ import Foundation
 
 extension RemoteSessionStore {
     public func updateViewportGeometry(size: ViewportSize, bottomOccludedPts: Double) {
+        let clampedOccluded = max(bottomOccludedPts, 0.0)
+        if viewport.containerSize.width > 0,
+           (abs(size.width - viewport.containerSize.width) > 1.0
+               || abs(size.height - viewport.containerSize.height) > 1.0
+               || abs(clampedOccluded - viewport.bottomOccludedPts) > 1.0)
+        {
+            brakeActiveMomentum()
+        }
         var next = viewport
         next.containerSize = size
-        next.bottomOccludedPts = max(bottomOccludedPts, 0.0)
+        next.bottomOccludedPts = clampedOccluded
         next = SessionViewportMath.clampPanBounds(state: next)
         next = SessionViewportMath.followCursorForKeyboardAvoidance(
             state: next,

@@ -141,6 +141,7 @@ public struct HostCapabilitiesSnapshot: Equatable, Sendable {
     public var supportsMicPassthrough: Bool
     public var supportsDisplayScaleSwitch: Bool
     public var supportsRemoteTerminal: Bool
+    public var supportsMobileViewportFit: Bool
     public var missingPermissions: [String]
 
     public init(
@@ -153,6 +154,7 @@ public struct HostCapabilitiesSnapshot: Equatable, Sendable {
         supportsMicPassthrough: Bool = true,
         supportsDisplayScaleSwitch: Bool = true,
         supportsRemoteTerminal: Bool = true,
+        supportsMobileViewportFit: Bool = true,
         missingPermissions: [String] = []
     ) {
         self.supportsPrivacyScreen = supportsPrivacyScreen
@@ -164,6 +166,7 @@ public struct HostCapabilitiesSnapshot: Equatable, Sendable {
         self.supportsMicPassthrough = supportsMicPassthrough
         self.supportsDisplayScaleSwitch = supportsDisplayScaleSwitch
         self.supportsRemoteTerminal = supportsRemoteTerminal
+        self.supportsMobileViewportFit = supportsMobileViewportFit
         self.missingPermissions = missingPermissions
     }
 }

@@ -25,6 +25,7 @@ public struct QuickLaunchGridSection: View {
     @State private var showAddSheet: Bool = false
     @State private var pendingRemoveItem: RemoteAppItem?
     @State private var searchQuery: String = ""
+    @FocusState private var isSearchFieldFocused: Bool
 
     public init(
         device: DeviceItem,
@@ -216,6 +217,11 @@ public struct QuickLaunchGridSection: View {
                 .font(.system(size: 14))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($isSearchFieldFocused)
+                .onSubmit {
+                    isSearchFieldFocused = false
+                }
                 .foregroundStyle(colors.foreground)
                 .frame(minHeight: 48)
 
@@ -264,14 +270,31 @@ public struct QuickLaunchGridSection: View {
 
     private var emptySearchMatchBanner: some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        return Text("未找到匹配「\(trimmedSearchQuery)」的应用，可尝试输入拼音首字母或点击「刷新应用」。")
-            .font(.system(size: 12))
-            .foregroundStyle(colors.muted)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(shape.fill(colors.surface))
-            .overlay(shape.strokeBorder(colors.border, lineWidth: 1))
+        return HStack(spacing: 8) {
+            Text("未找到匹配「\(trimmedSearchQuery)」的应用")
+                .font(.system(size: 12))
+                .foregroundStyle(colors.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                searchQuery = ""
+                isSearchFieldFocused = false
+            } label: {
+                Text("清空搜索")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(colors.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 48)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .background(shape.fill(colors.surface))
+        .overlay(shape.strokeBorder(colors.border, lineWidth: 1))
     }
 
     // MARK: - 10 类渐变应用磁贴（运行中置顶绿点徽标）与末尾添加瓦片

@@ -47,10 +47,7 @@ public enum DeviceDiscoveryOrigin: String, Codable, Sendable {
     case quickAssist
 }
 
-/// 远控会话四态操控模式（顺序即控制中心分段条顺序，与 Android `SessionInteractionMode` 对齐）。
-///
-/// `touchScroll`（单指滚屏）是纯客户端手势形态：线缆上仍以 `DirectTouch` 下发给被控端，
-/// 由 `RemoteSessionStore.applyIncomingSnapshot` 在内核回传 `directTouch` 时保留本地选择。
+/// 远控会话四态操控模式（顺序即控制中心分段条顺序，与 Rust UniFFI `MobileInteractionMode` 及 Android 1:1 对齐）。
 public enum SessionInteractionMode: String, CaseIterable, Codable, Sendable {
     case mousePointer
     case directTouch
@@ -66,14 +63,19 @@ public enum SessionInteractionMode: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    /// 控制中心 `336pt` 抽屉四档分段条专用二字精炼标签（`1.5x` 动态字号下仍零折行、零省略）。
+    public var compactTitle: String {
+        switch self {
+        case .mousePointer: "指针"
+        case .directTouch: "触屏"
+        case .touchScroll: "滚屏"
+        case .viewOnly: "观看"
+        }
+    }
+
     /// 点击 / 长按 / 拖拽是否作用于手指触点的绝对坐标（否则作用于当前本地光标热点）。
     public var usesAbsoluteTouchTarget: Bool {
         self == .directTouch || self == .touchScroll
-    }
-
-    /// 下发给共享内核与被控端的线缆操控模式（单指滚屏在线缆上等价于触屏直点）。
-    public var wireMode: SessionInteractionMode {
-        self == .touchScroll ? .directTouch : self
     }
 }
 

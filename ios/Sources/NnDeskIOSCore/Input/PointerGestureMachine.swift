@@ -63,6 +63,7 @@ public struct PointerGestureMachine: Sendable {
     var twoFingerWheel = WheelScrollAccumulator(gain: WheelScrollGain.twoFinger)
     var touchScrollWheel = WheelScrollAccumulator(gain: WheelScrollGain.touchScroll)
     var momentum = MomentumScrollEngine()
+    var twoFingerWheelPositionedCursor: Bool = false
 
     public init() {}
 
@@ -138,6 +139,7 @@ public struct PointerGestureMachine: Sendable {
             if phase == .singleTouchPending && totalMove > Self.tapSlopPts {
                 phase = .tapAndHoldDragging
                 leftButtonHeld = true
+                touchBrakedMomentum = false
                 return [
                     .moveAbsolute(point: downPoint),
                     .mouseButton(button: .left, pressed: true, point: downPoint),
@@ -308,13 +310,27 @@ public struct PointerGestureMachine: Sendable {
         return outputs
     }
 
-    /// 双指手势全部抬起结束：归位空闲并清空双指意图锁与滚轮余数，确保下一轮双指手势重新独立判定。
-    public mutating func onTwoFingerEnded() {
+    /// 双指手势全部抬起结束：若本轮锁定为双指滚轮且松手速度达标则无缝启动 Snug 惯性滑行，并清空双指意图锁与滚轮余数。
+    @discardableResult
+    public mutating func onTwoFingerEnded(
+        nowMs: Int64 = 0,
+        mode: SessionInteractionMode = .mousePointer
+    ) -> [PointerGestureOutput] {
+        let wasLockedWheel = (phase == .twoFingerActive && twoFingerLock.intent == .lockedWheel)
         if phase == .twoFingerActive {
             phase = .idle
         }
         twoFingerLock.reset()
         twoFingerWheel.reset()
+        twoFingerWheelPositionedCursor = false
+        if wasLockedWheel && mode != .viewOnly && nowMs > 0 {
+            touchScrollWheel.reset()
+            if momentum.launchIfNeeded(nowMs: Double(nowMs)) {
+                return [.momentumLaunched]
+            }
+        }
+        momentum.clearSamples()
+        return []
     }
 
     /// 双指手势仲裁：经意图锁一次性判定「画布捏合缩放」「远端平滑滚轮」或「本地视口平移」，周期内不再横跳。
@@ -326,7 +342,8 @@ public struct PointerGestureMachine: Sendable {
         centroidDeltaY: Double,
         focalPoint: ViewportPoint,
         mode: SessionInteractionMode,
-        viewportZoomed: Bool = false
+        viewportZoomed: Bool = false,
+        nowMs: Int64 = 0
     ) -> [PointerGestureOutput] {
         var outputs: [PointerGestureOutput] = []
         if leftButtonHeld {
@@ -337,6 +354,8 @@ public struct PointerGestureMachine: Sendable {
             // 宿主未显式调用 `onTwoFingerBegan` 时（如 Store 直接合成双指滚动）同样建立新的意图周期。
             twoFingerLock.reset()
             twoFingerWheel.reset()
+            twoFingerWheelPositionedCursor = false
+            momentum.clearSamples()
             phase = .twoFingerActive
         }
 
@@ -356,9 +375,18 @@ public struct PointerGestureMachine: Sendable {
         case .translate(let dx, let dy):
             if twoFingerLock.intent == .lockedViewportPan {
                 outputs.append(.panViewport(deltaX: dx, deltaY: dy))
-            } else if let wheel = twoFingerWheel.accumulate(dxPts: dx, dyPts: dy) {
-                // 双指同向平行滑动：高分辨率滚轮，自然滚动极性由 `WheelScrollAccumulator` 统一定义。
-                outputs.append(.wheel(deltaX: wheel.deltaX, deltaY: wheel.deltaY, highResolution: true))
+            } else {
+                // 触屏直点与单指滚屏模式下，双指滚轮首次锁定时先将远端光标移至双指中心，保证滚轮精准滚在手指所在窗口。
+                if !twoFingerWheelPositionedCursor && mode.usesAbsoluteTouchTarget {
+                    twoFingerWheelPositionedCursor = true
+                    outputs.append(.moveAbsolute(point: focalPoint))
+                }
+                if nowMs > 0 {
+                    momentum.recordSample(dx: dx, dy: dy, nowMs: Double(nowMs))
+                }
+                if let wheel = twoFingerWheel.accumulate(dxPts: dx, dyPts: dy) {
+                    outputs.append(.wheel(deltaX: wheel.deltaX, deltaY: wheel.deltaY, highResolution: true))
+                }
             }
         }
         return outputs
@@ -371,6 +399,7 @@ public struct PointerGestureMachine: Sendable {
         touchBrakedMomentum = false
         twoFingerLock.reset()
         twoFingerWheel.reset()
+        twoFingerWheelPositionedCursor = false
         touchScrollWheel.reset()
         momentum.stop()
         momentum.clearSamples()

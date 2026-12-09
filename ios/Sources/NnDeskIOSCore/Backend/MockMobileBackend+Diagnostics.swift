@@ -14,9 +14,28 @@ extension MockRemoteSessionClient {
     ) async throws {
         let snap = lock.withLock {
             lastWindowFitParams = (enabled, canvasWidthPt, canvasHeightPt, devicePixelRatioX100, isTablet)
+            windowFitCallHistory.append((enabled, canvasWidthPt, canvasHeightPt))
             currentSnapshot.mobileWindowFitEnabled = enabled
             currentSnapshot.mobileWindowFitActive = enabled
             currentSnapshot.mobileWindowFitUserOverridden = false
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(snap)
+    }
+
+    /// 供测试模拟被控端宿主机有人手动拖动窗口触发 `user_overridden = true` 让权。
+    public func simulateHostWindowFitUserOverridden() {
+        let snap = lock.withLock {
+            currentSnapshot.mobileWindowFitUserOverridden = true
+            return currentSnapshot
+        }
+        callbacks.onSnapshotChanged(snap)
+    }
+
+    /// 供测试模拟连接至旧版（`<= v0.1.10`，不支持单窗就地自适应）被控端。
+    public func simulateLegacyHostWithoutViewportFit() {
+        let snap = lock.withLock {
+            currentSnapshot.capabilities.supportsMobileViewportFit = false
             return currentSnapshot
         }
         callbacks.onSnapshotChanged(snap)

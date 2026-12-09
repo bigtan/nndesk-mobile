@@ -66,6 +66,7 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
     var isReleasingHardwareKeys: Bool = false
     private var lastScrollTranslation: CGPoint = .zero
     private var indirectScrollWheel = WheelScrollAccumulator(gain: WheelScrollGain.indirectTrackpad)
+    private var lastLayoutSize: CGSize = .zero
 
     let impactMedium = UIImpactFeedbackGenerator(style: .medium)
     let impactLight = UIImpactFeedbackGenerator(style: .light)
@@ -114,6 +115,17 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
     public override func resignFirstResponder() -> Bool {
         releaseAllTrackedHardwareKeys(notifyStoreModifiers: true)
         return super.resignFirstResponder()
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let currentSize = bounds.size
+        if lastLayoutSize != .zero,
+           (abs(currentSize.width - lastLayoutSize.width) > 1.0 || abs(currentSize.height - lastLayoutSize.height) > 1.0)
+        {
+            stopMomentumCoasting()
+        }
+        lastLayoutSize = currentSize
     }
 
     public override func didMoveToWindow() {
@@ -272,7 +284,8 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
                 centroidDeltaY: dy,
                 focalPoint: ViewportPoint(x: centroid.x, y: centroid.y),
                 mode: mode,
-                viewportZoomed: touchScrollZoomed
+                viewportZoomed: touchScrollZoomed,
+                nowMs: nowMs
             )
             dispatchOutputs(outs)
         } else if count == 1, twoFingerMaxTouches <= 1, let finger = activeFingerTouches.first {
@@ -313,7 +326,7 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
                 impactLight.impactOccurred()
                 dispatchOutputs(gestureMachine.onTwoFingerTap(mode: mode))
             } else if twoFingerMaxTouches >= 2 {
-                gestureMachine.onTwoFingerEnded()
+                dispatchOutputs(gestureMachine.onTwoFingerEnded(nowMs: nowMs, mode: mode))
             } else if twoFingerMaxTouches <= 1 {
                 let outs = gestureMachine.onSingleTouchUp(
                     point: ViewportPoint(x: lastKnownPoint.x, y: lastKnownPoint.y),
@@ -394,6 +407,9 @@ public struct TouchGestureOverlay: UIViewRepresentable {
         store.bindHardwareKeyReleaseHook(token: view.instanceToken) { [weak view] in
             view?.stopMomentumCoasting()
             view?.releaseAllTrackedHardwareKeys(notifyStoreModifiers: false)
+        }
+        store.bindMomentumBrakeHook(token: view.instanceToken) { [weak view] in
+            view?.stopMomentumCoasting()
         }
         view.isFirstResponderDesired = isCanvasFirstResponderDesired
         if isCanvasFirstResponderDesired {

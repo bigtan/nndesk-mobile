@@ -130,6 +130,7 @@ public final class MockRemoteSessionClient: RemoteSessionClientProtocol, @unchec
     public private(set) var disconnectCallCount: Int = 0
     public internal(set) var restoreAllWindowsCallCount: Int = 0
     public internal(set) var lastWindowFitParams: (enabled: Bool, widthPt: Int32, heightPt: Int32, dprX100: Int32, isTablet: Bool)?
+    public internal(set) var windowFitCallHistory: [(enabled: Bool, widthPt: Int32, heightPt: Int32)] = []
     public internal(set) var sentFontZoomDeltas: [Int32] = []
     public var mockDiagnosis: LinkDiagnosisSnapshot = MockMobileBackend.defaultMockDiagnosis(isLocalOnly: false)
     public var fontZoomDelayMs: Int = 0

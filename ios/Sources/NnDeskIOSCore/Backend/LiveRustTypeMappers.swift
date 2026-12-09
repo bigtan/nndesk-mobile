@@ -137,14 +137,16 @@ enum LiveRustTypeMappers {
         switch m {
         case .mousePointer: .mousePointer
         case .directTouch: .directTouch
+        case .touchScroll: .touchScroll
         case .viewOnly: .viewOnly
         }
     }
 
     static func fromInteractionMode(_ m: SessionInteractionMode) -> MobileInteractionMode {
-        switch m.wireMode {
+        switch m {
         case .mousePointer: .mousePointer
-        case .directTouch, .touchScroll: .directTouch
+        case .directTouch: .directTouch
+        case .touchScroll: .touchScroll
         case .viewOnly: .viewOnly
         }
     }
@@ -298,6 +300,7 @@ enum LiveRustTypeMappers {
             supportsMicPassthrough: c.supportsMicPassthrough,
             supportsDisplayScaleSwitch: c.supportsDisplayScaleSwitch,
             supportsRemoteTerminal: c.supportsRemoteTerminal,
+            supportsMobileViewportFit: c.supportsMobileViewportFit,
             missingPermissions: c.missingPermissions
         )
         let t = s.telemetry

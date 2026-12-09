@@ -120,8 +120,8 @@ public enum AiTroubleshootPromptRole: String, CaseIterable, Equatable, Hashable,
 
     public var displayTitle: String {
         switch self {
-        case .agent: "Agent 自动改配"
-        case .chat: "Chat 对话向导"
+        case .agent: "Agent 改配"
+        case .chat: "对话 AI"
         }
     }
 }
@@ -208,12 +208,25 @@ public struct LinkDiagnosisSnapshot: Equatable, Hashable, Sendable {
         self.aiChatPrompt = aiChatPrompt
     }
 
-    /// 按用户选中的代理客户端类型提取完整 `DIRECT` + `fake-ip-filter` 规则文本。
+    /// 按用户选中的代理客户端类型提取完整 `DIRECT` + `fake-ip-filter` 规则文本（幂等拼接 `clashFakeIpFilter`，防 Fake-IP 模式失效）。
     public func proxyRulesText(for flavor: ProxyRuleFlavorKind) -> String {
         switch flavor {
-        case .clashMihomo: clashMihomoRules
-        case .surge: surgeRules
-        case .singBox: singBoxRules
+        case .clashMihomo:
+            let base = clashMihomoRules.trimmingCharacters(in: .whitespacesAndNewlines)
+            let filter = clashFakeIpFilter.trimmingCharacters(in: .newlines)
+            guard !filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !base.contains("fake-ip-filter")
+            else {
+                return base
+            }
+            let normalizedFilter = filter.contains("fake-ip-filter")
+                ? filter
+                : "# 追加到 dns.fake-ip-filter，避免 Fake-IP（198.18.0.0/15）污染打洞地址\ndns:\n  fake-ip-filter:\n\(filter)"
+            return base.isEmpty ? normalizedFilter : "\(base)\n\(normalizedFilter)"
+        case .surge:
+            return surgeRules.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .singBox:
+            return singBoxRules.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 

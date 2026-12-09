@@ -6,8 +6,8 @@ import SwiftUI
 import UIKit
 
 /// 控制中心「单窗就地自适应」与远端窗口字号缩放（`A- / 100% / A+`）控件区块：
-/// - 免安装虚拟屏驱动即可在 Windows 与 macOS 原物理屏上将当前活动窗口贴合手机/平板画布比例；
-/// - 实时反馈被控端 `userOverridden`（宿主机手动拖窗自动让权）与 macOS 辅助功能权限提示；
+/// - 校验被控端 `supportsMobileViewportFit` 特性位：旧版被控端置灰禁用并明确提示「升级远端电脑至新版后可用」；
+/// - 宿主机前手动拖窗触发 `mobileWindowFitUserOverridden` 时，展示 `>= 48pt` **`[重新接管适配]`** 按钮一键重发激活，无需反复开关两次；
 /// - 提供 `>= 48pt` 热区的 `A- / 100% / A+` 远端字号缩放与一键还原全部窗口入口。
 @MainActor
 struct ControlCenterWindowFitSection: View {
@@ -18,8 +18,14 @@ struct ControlCenterWindowFitSection: View {
     @Bindable var store: RemoteSessionStore
     let containerSize: CGSize
 
+    private var hostSupportsViewportFit: Bool {
+        store.snapshot.capabilities.supportsMobileViewportFit
+    }
+
     private var canControlWindow: Bool {
-        store.snapshot.grantedFullControl && store.snapshot.interactionMode != .viewOnly
+        hostSupportsViewportFit
+            && store.snapshot.grantedFullControl
+            && store.snapshot.interactionMode != .viewOnly
     }
 
     private var isTabletViewport: Bool {
@@ -27,8 +33,11 @@ struct ControlCenterWindowFitSection: View {
     }
 
     private var windowFitSubtitle: String {
+        if !hostSupportsViewportFit {
+            return "升级远端电脑至新版后可用"
+        }
         if store.snapshot.mobileWindowFitUserOverridden {
-            return "检测到远端电脑前有人手动拖动窗口，已自动让出控制权"
+            return "检测到远端电脑前有人手动调整窗口，已暂停自动适配"
         }
         if let detail = store.snapshot.mobileWindowFitDetail?.trimmingCharacters(in: .whitespacesAndNewlines),
            !detail.isEmpty
@@ -43,22 +52,14 @@ struct ControlCenterWindowFitSection: View {
             ControlCenterSwitchRow(
                 title: "单窗就地自适应",
                 subtitle: windowFitSubtitle,
-                isOn: store.snapshot.mobileWindowFitEnabled,
+                isOn: hostSupportsViewportFit && store.snapshot.mobileWindowFitEnabled,
                 isEnabled: canControlWindow
             ) { wantEnable in
-                let widthPt = Int32(max(containerSize.width, 320).rounded())
-                let heightPt = Int32(max(containerSize.height, 240).rounded())
-                let dprX100 = Int32((max(displayScale, 1.0) * 100.0).rounded())
-                let tablet = isTabletViewport
-                Task {
-                    await store.setMobileWindowFit(
-                        wantEnable,
-                        canvasWidthPt: widthPt,
-                        canvasHeightPt: heightPt,
-                        devicePixelRatioX100: dprX100,
-                        isTablet: tablet
-                    )
-                }
+                applyWindowFit(enabled: wantEnable)
+            }
+
+            if hostSupportsViewportFit && store.snapshot.mobileWindowFitUserOverridden {
+                retakeWindowFitButton
             }
 
             HStack {
@@ -86,7 +87,7 @@ struct ControlCenterWindowFitSection: View {
 
                 fontZoomButton(
                     title: "100%",
-                    highlighted: store.snapshot.remoteFontZoomSteps == 0
+                    highlighted: hostSupportsViewportFit && store.snapshot.remoteFontZoomSteps == 0
                 ) {
                     Task { await store.adjustRemoteFontZoom(delta: 0) }
                 }
@@ -98,13 +99,54 @@ struct ControlCenterWindowFitSection: View {
                 .accessibilityLabel("放大远端窗口字号")
             }
 
-            if store.snapshot.mobileWindowFitEnabled
-                || store.snapshot.mobileWindowFitActive
-                || store.snapshot.remoteFontZoomSteps != 0
+            if hostSupportsViewportFit
+                && (store.snapshot.mobileWindowFitEnabled
+                    || store.snapshot.mobileWindowFitActive
+                    || store.snapshot.remoteFontZoomSteps != 0)
             {
                 restoreAllWindowsButton
             }
         }
+    }
+
+    private func applyWindowFit(enabled: Bool) {
+        let widthPt = Int32(max(containerSize.width, 320).rounded())
+        let heightPt = Int32(max(containerSize.height, 240).rounded())
+        let dprX100 = Int32((max(displayScale, 1.0) * 100.0).rounded())
+        let tablet = isTabletViewport
+        Task {
+            await store.setMobileWindowFit(
+                enabled,
+                canvasWidthPt: widthPt,
+                canvasHeightPt: heightPt,
+                devicePixelRatioX100: dprX100,
+                isTablet: tablet
+            )
+        }
+    }
+
+    private var retakeWindowFitButton: some View {
+        let shape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusCtrl), style: .continuous)
+        let fg = canControlWindow ? colors.accent : colors.subtle
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            applyWindowFit(enabled: true)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.up.left.and.down.right.magnifyingglass")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("重新接管适配")
+                    .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(fg)
+            .frame(maxWidth: .infinity, minHeight: CGFloat(metrics.minTouchTarget))
+            .background(shape.fill(colors.selected))
+            .overlay(shape.strokeBorder(colors.accent.opacity(0.6), lineWidth: CGFloat(metrics.hairline)))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(!canControlWindow)
     }
 
     private func fontZoomButton(
@@ -125,6 +167,7 @@ struct ControlCenterWindowFitSection: View {
             Text(title)
                 .font(.system(size: CGFloat(metrics.fontBody), weight: highlighted ? .semibold : .medium))
                 .foregroundStyle(fg)
+                .lineLimit(1)
                 .frame(maxWidth: .infinity, minHeight: CGFloat(metrics.minTouchTarget))
                 .background(shape.fill(highlighted ? colors.selected : colors.surfaceSubtle))
                 .overlay(
@@ -150,6 +193,7 @@ struct ControlCenterWindowFitSection: View {
                     .font(.system(size: 13, weight: .medium))
                 Text("还原全部远端窗口与字号")
                     .font(.system(size: CGFloat(metrics.fontXs), weight: .medium))
+                    .lineLimit(1)
             }
             .foregroundStyle(colors.muted)
             .frame(maxWidth: .infinity, minHeight: CGFloat(metrics.minTouchTarget))
@@ -158,6 +202,7 @@ struct ControlCenterWindowFitSection: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .disabled(!canControlWindow)
     }
 }
 #endif

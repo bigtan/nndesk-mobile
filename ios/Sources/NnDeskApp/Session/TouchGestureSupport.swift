@@ -40,7 +40,11 @@ final class MomentumDisplayLinkProxy: NSObject {
     }
 
     @objc func tick(_ link: CADisplayLink) {
-        owner?.handleMomentumDisplayLinkTick(link)
+        guard let owner else {
+            link.invalidate()
+            return
+        }
+        owner.handleMomentumDisplayLinkTick(link)
     }
 }
 
@@ -78,7 +82,8 @@ extension TouchGestureHostUIView {
         guard let store,
               window != nil,
               store.snapshot.phase == .streaming,
-              store.snapshot.interactionMode == .touchScroll,
+              store.snapshot.interactionMode != .viewOnly,
+              store.keyboardMode == .hidden,
               store.activeDrawer == .none
         else {
             stopMomentumCoasting()

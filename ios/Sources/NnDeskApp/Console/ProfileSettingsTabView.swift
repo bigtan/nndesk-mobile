@@ -315,7 +315,7 @@ public struct ProfileSettingsTabView: View {
                 SegmentedPreferencePicker(
                     items: [SessionInteractionMode.mousePointer, .directTouch, .touchScroll],
                     selected: store.settings.defaultInteractionMode == .viewOnly ? .mousePointer : store.settings.defaultInteractionMode,
-                    label: { $0 == .mousePointer ? "鼠标指针（推荐）" : $0.displayTitle }
+                    label: \.displayTitle
                 ) { mode in
                     store.updateSettings { $0.defaultInteractionMode = mode }
                 }

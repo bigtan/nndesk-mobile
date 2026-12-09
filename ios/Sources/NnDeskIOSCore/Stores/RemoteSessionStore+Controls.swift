@@ -22,6 +22,9 @@ extension RemoteSessionStore {
     // MARK: - 虚拟键盘、系统输入法（IME）与物理外接键盘
 
     public func setKeyboardMode(_ mode: SessionKeyboardMode) {
+        if mode != keyboardMode {
+            brakeActiveMomentum()
+        }
         if mode == .hidden {
             imeArbiter.unmarkText()
             imeMarkedText = nil
@@ -120,6 +123,7 @@ extension RemoteSessionStore {
 
     /// 零卡键绝对红线：在失焦、退后台、打开抽屉、切换观看模式或断线时立即排空已按下物理普通键、粘滞修饰键与左键锁。
     public func releaseAllModifiersAndLocks() {
+        brakeActiveMomentum()
         for hook in hardwareKeyReleaseHooks.values {
             hook()
         }
@@ -149,7 +153,9 @@ extension RemoteSessionStore {
             onToast?("被控端仅授予观看权限，无法切换为操控模式", .warning)
             return
         }
-        prefersLocalTouchScrollSubmode = (mode == .touchScroll)
+        if mode != snapshot.interactionMode {
+            brakeActiveMomentum()
+        }
         if mode != .touchScroll {
             gestureMachine.stopMomentum()
         }
@@ -158,7 +164,7 @@ extension RemoteSessionStore {
             keyboardMode = .hidden
         }
         snapshot.interactionMode = mode
-        client?.setInteractionMode(mode.wireMode)
+        client?.setInteractionMode(mode)
     }
 
     public func switchDisplay(_ displayId: Int32) async {
