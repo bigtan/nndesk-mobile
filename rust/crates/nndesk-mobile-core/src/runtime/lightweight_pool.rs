@@ -1,7 +1,10 @@
 //! 免视频流 Plane 0+3 轻量连接池（`LightweightTransportPool`）：
 //! - 为设备详情页并发拉取应用列表、打开远程终端、文件传输与端口映射提供按 `endpoint_id` 异步单飞合并建链，
 //!   根治同一目标并发拨号互相 `close("replaced")` 轰断在途流的竞态；
-//! - 对高版本被控端发来的未知 `ControlMessage` 安全跳过并保持连接不断开。
+//! - 维护按 `endpoint_id` 的协议扩展能力层级记忆（`Unknown | ConfirmedV3 | ConfirmedLegacyV1`）：
+//!   常规 Plane 3 工具流保持 100% 纯 v1 握手；调用 V2 应用目录或轻量链路诊断时按需单飞探测一次 `PeerCapabilitiesExt`，
+//!   遇新版 v3 主机（`video_free` 按需回包）立即解锁 V2/探针，遇 `<= v0.1.10` 旧主机断连立即记忆 `ConfirmedLegacyV1`、
+//!   自动重连纯 v1 并平滑降级，后续零额外重连。
 //!
 //! @author kongweiguang
 
@@ -11,7 +14,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use nndesk_application::{
@@ -20,40 +23,25 @@ use nndesk_application::{
     viewer::handshake::{execute_viewer_auth, execute_viewer_stream_negotiation},
 };
 use nndesk_domain::{AccessMode, DeviceOs, EndpointIdentity, StreamProfile};
-use nndesk_protocol::{
-    AuthMethod, CodecCapabilities, ControlMessage, PeerCapabilitiesExtInfo, ProtocolError,
-    SystemControlKind,
-};
+use nndesk_protocol::{AuthMethod, CodecCapabilities};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
 
-use crate::runtime::control_rpc::ControlRpcHub;
-pub use crate::runtime::transport_hub::{MobileTransportHub, build_viewer_only_endpoint_config};
+pub use crate::runtime::control_rpc::PeerProtocolTier;
+use crate::runtime::{
+    control_rpc::ControlRpcHub,
+    lightweight_pump::{LightweightPumpContext, spawn_lightweight_control_pump},
+};
+pub use crate::runtime::{
+    lightweight_pump::is_skippable_unknown_control_error,
+    transport_hub::{MobileTransportHub, build_viewer_only_endpoint_config},
+};
 
-/// 判定 `recv_control` 返回的错误是否属于「完整帧已从流中读出、仅因高版本扩展枚举变体而反序列化失败」的可安全跳过错误。
-///
-/// 设计原因与约束：
-/// - 仅放行 `ProtocolError::InvalidTag` 与 `ProtocolError::Codec` 中由 `postcard` 枚举变体不识别（`enum`/`variant`）触发的单帧错误；
-/// - 绝不放行 `PayloadTooLarge`、`BufferTooShort` 或 `AppError::Transport`（流 EOF / QUIC 断流），确保帧失步或断网仍立即回收重连。
-pub fn is_skippable_unknown_control_error(err: &AppError) -> bool {
-    match err {
-        AppError::Protocol(ProtocolError::InvalidTag { .. }) => true,
-        AppError::Protocol(ProtocolError::Codec(detail)) => {
-            let lower = detail.to_ascii_lowercase();
-            lower.contains("enum")
-                || lower.contains("variant")
-                || lower.contains("serde deserialization")
-        }
-        _ => false,
-    }
-}
-
-struct CachedLightweightConn {
-    generation: u64,
-    transport: Arc<dyn PeerTransport>,
-    rpc_hub: Arc<ControlRpcHub>,
-    cancel: CancellationToken,
+pub(crate) struct CachedLightweightConn {
+    pub(crate) generation: u64,
+    pub(crate) transport: Arc<dyn PeerTransport>,
+    pub(crate) rpc_hub: Arc<ControlRpcHub>,
+    pub(crate) cancel: CancellationToken,
 }
 
 /// 免视频流 Plane 0+3 轻量连接池（供首页直开终端、文件传输、端口映射与快速启动共享复用）。
@@ -61,6 +49,8 @@ struct CachedLightweightConn {
 pub struct LightweightTransportPool {
     entries: Arc<Mutex<HashMap<EndpointIdentity, CachedLightweightConn>>>,
     inflight: Mutex<HashMap<EndpointIdentity, Arc<AsyncMutex<()>>>>,
+    peer_tiers: Arc<Mutex<HashMap<EndpointIdentity, PeerProtocolTier>>>,
+    v3_probe_gates: Mutex<HashMap<EndpointIdentity, Arc<AsyncMutex<()>>>>,
     next_generation: AtomicU64,
 }
 
@@ -68,6 +58,24 @@ impl LightweightTransportPool {
     /// 创建空的轻量连接池。
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 读取已缓存的目标被控端协议扩展能力层级。
+    pub fn peer_tier(&self, endpoint_id: &EndpointIdentity) -> PeerProtocolTier {
+        self.peer_tiers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(endpoint_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// 更新目标被控端协议扩展能力层级（活跃视频会话收到 `PeerCapabilitiesExt` 或轻量首探完成后写入）。
+    pub fn record_peer_tier(&self, endpoint_id: &EndpointIdentity, tier: PeerProtocolTier) {
+        self.peer_tiers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(endpoint_id.clone(), tier);
     }
 
     /// 获取或按需建立到目标主机的免视频流（`supported_codecs = []`）Plane 0+3 连接。
@@ -93,7 +101,7 @@ impl LightweightTransportPool {
         Ok(transport)
     }
 
-    /// 获取或建立免视频轻量连接，并同时返回其绑定的 `ControlRpcHub`（供 `ListInstalledApps` / `LaunchRemoteApp` 使用）。
+    /// 获取或建立免视频轻量连接，并同时返回其绑定的 `ControlRpcHub`（纯 v1 安全握手，供终端/文件/V1 应用使用）。
     pub async fn get_or_connect_with_rpc(
         &self,
         hub: &Arc<MobileTransportHub>,
@@ -114,13 +122,119 @@ impl LightweightTransportPool {
         .await
     }
 
+    /// 基于任意 `TransportEndpoint` 执行带单次惰性 v3 能力探测与 `<= v0.1.10` 自动重连保护的轻量建链：
+    /// - 新版 v3+ 主机在 `video_free` 模式下收到客户端 `PeerCapabilitiesExt` 后立即回包 `PeerCapabilitiesExt`，记忆 `ConfirmedV3`；
+    /// - 存量 `<= v0.1.10` 主机因未知枚举变体断开控制流时，`fail_all` 1 RTT 唤醒等待，立即记忆 `ConfirmedLegacyV1`、
+    ///   驱逐旧连接并重新建立 100% 纯 v1 轻量连接返回，后续请求跳过探测零断连。
+    pub async fn get_or_connect_v3_aware_via_endpoint(
+        &self,
+        endpoint: &dyn TransportEndpoint,
+        runtime_handle: &tokio::runtime::Handle,
+        target: PeerAddress,
+        auth_method: AuthMethod,
+        credential: Vec<u8>,
+        client_name: String,
+    ) -> Result<(Arc<dyn PeerTransport>, Arc<ControlRpcHub>), AppError> {
+        let mut was_cached = self.contains_active(&target.endpoint_id);
+        let (transport, rpc_hub) = self
+            .get_or_connect_via_endpoint(
+                endpoint,
+                runtime_handle,
+                target.clone(),
+                auth_method,
+                credential.clone(),
+                client_name.clone(),
+            )
+            .await?;
+        if let Some(ext) = rpc_hub.remote_capabilities_ext() {
+            self.record_peer_tier(&target.endpoint_id, PeerProtocolTier::ConfirmedV3(ext));
+            return Ok((transport, rpc_hub));
+        }
+        match self.peer_tier(&target.endpoint_id) {
+            PeerProtocolTier::ConfirmedLegacyV1 => return Ok((transport, rpc_hub)),
+            PeerProtocolTier::ConfirmedV3(ext) => {
+                rpc_hub.on_peer_capabilities_ext(ext);
+                return Ok((transport, rpc_hub));
+            }
+            PeerProtocolTier::Unknown => {}
+        }
+
+        let probe_gate = Self::acquire_gate(&self.v3_probe_gates, &target.endpoint_id);
+        let probe_guard = probe_gate.lock().await;
+        let outcome = async {
+            let mut cur_tr = transport;
+            let mut cur_hub = rpc_hub;
+            for _attempt in 0..2 {
+                if cur_hub.is_closed() {
+                    was_cached = false;
+                    let (tr, hub) = self
+                        .get_or_connect_via_endpoint(
+                            endpoint,
+                            runtime_handle,
+                            target.clone(),
+                            auth_method,
+                            credential.clone(),
+                            client_name.clone(),
+                        )
+                        .await?;
+                    cur_tr = tr;
+                    cur_hub = hub;
+                }
+                if let Some(ext) = cur_hub.remote_capabilities_ext() {
+                    self.record_peer_tier(&target.endpoint_id, PeerProtocolTier::ConfirmedV3(ext));
+                    return Ok((cur_tr, cur_hub));
+                }
+                match self.peer_tier(&target.endpoint_id) {
+                    PeerProtocolTier::ConfirmedLegacyV1 => return Ok((cur_tr, cur_hub)),
+                    PeerProtocolTier::ConfirmedV3(ext) => {
+                        cur_hub.on_peer_capabilities_ext(ext);
+                        return Ok((cur_tr, cur_hub));
+                    }
+                    PeerProtocolTier::Unknown => {}
+                }
+
+                let probe_msg =
+                    crate::runtime::diagnostics::mobile_viewer_capabilities_ext().to_message();
+                let send_ok = cur_tr.send_control(&probe_msg).await.is_ok();
+                if send_ok
+                    && let Some(ext) = cur_hub
+                        .wait_peer_capabilities_ext(Duration::from_millis(500))
+                        .await
+                {
+                    self.record_peer_tier(&target.endpoint_id, PeerProtocolTier::ConfirmedV3(ext));
+                    return Ok((cur_tr, cur_hub));
+                }
+                if !send_ok || cur_hub.is_closed() {
+                    self.evict(&target.endpoint_id).await;
+                    if was_cached {
+                        // 复用旧缓存连接时断流：不能草率将新版主机误锁为 LegacyV1，重连全新连接再确认一次
+                        was_cached = false;
+                        continue;
+                    }
+                    self.record_peer_tier(&target.endpoint_id, PeerProtocolTier::ConfirmedLegacyV1);
+                    return self
+                        .get_or_connect_via_endpoint(
+                            endpoint,
+                            runtime_handle,
+                            target.clone(),
+                            auth_method,
+                            credential.clone(),
+                            client_name.clone(),
+                        )
+                        .await;
+                }
+                // 连接仍然存活但对端忽略了 PeerCapabilitiesExt：不重连，直接按无扩展能力返回走 V1
+                return Ok((cur_tr, cur_hub));
+            }
+            Ok((cur_tr, cur_hub))
+        }
+        .await;
+        drop(probe_guard);
+        Self::cleanup_gate_if_idle(&self.v3_probe_gates, &target.endpoint_id, &probe_gate);
+        outcome
+    }
+
     /// 基于任意 `TransportEndpoint` 执行按 `endpoint_id` 单飞合并的轻量连接获取或拨号。
-    ///
-    /// 设计原因与约束：
-    /// - 快路径直接命中活跃缓存，零异步锁开销；
-    /// - 未命中时按 `endpoint_id` 获取独立 `AsyncMutex` 串行化同目标并发建链，持锁后二次检查缓存，
-    ///   确保并发打开应用列表与文件/终端时只拨号一次、共享同一连接，绝不触发自相残杀的 `close("replaced")`；
-    /// - 不同 `endpoint_id` 拥有各自独立的异步锁，慢节点握手不会阻塞其他设备秒开。
     pub async fn get_or_connect_via_endpoint(
         &self,
         endpoint: &dyn TransportEndpoint,
@@ -134,7 +248,7 @@ impl LightweightTransportPool {
             return Ok(existing);
         }
 
-        let gate = self.acquire_endpoint_gate(&target.endpoint_id);
+        let gate = Self::acquire_gate(&self.inflight, &target.endpoint_id);
         let singleflight_guard = gate.lock().await;
         let result = self
             .connect_under_endpoint_gate(
@@ -147,7 +261,7 @@ impl LightweightTransportPool {
             )
             .await;
         drop(singleflight_guard);
-        self.cleanup_endpoint_gate_if_idle(&target.endpoint_id, &gate);
+        Self::cleanup_gate_if_idle(&self.inflight, &target.endpoint_id, &gate);
         result
     }
 
@@ -163,8 +277,11 @@ impl LightweightTransportPool {
             .map(|c| (Arc::clone(&c.transport), Arc::clone(&c.rpc_hub)))
     }
 
-    fn acquire_endpoint_gate(&self, endpoint_id: &EndpointIdentity) -> Arc<AsyncMutex<()>> {
-        let mut guard = self.inflight.lock().unwrap_or_else(|p| p.into_inner());
+    fn acquire_gate(
+        map: &Mutex<HashMap<EndpointIdentity, Arc<AsyncMutex<()>>>>,
+        endpoint_id: &EndpointIdentity,
+    ) -> Arc<AsyncMutex<()>> {
+        let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
         Arc::clone(
             guard
                 .entry(endpoint_id.clone())
@@ -172,12 +289,12 @@ impl LightweightTransportPool {
         )
     }
 
-    fn cleanup_endpoint_gate_if_idle(
-        &self,
+    fn cleanup_gate_if_idle(
+        map: &Mutex<HashMap<EndpointIdentity, Arc<AsyncMutex<()>>>>,
         endpoint_id: &EndpointIdentity,
         gate: &Arc<AsyncMutex<()>>,
     ) {
-        let mut guard = self.inflight.lock().unwrap_or_else(|p| p.into_inner());
+        let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(mapped) = guard.get(endpoint_id)
             && Arc::ptr_eq(mapped, gate)
             && Arc::strong_count(gate) == 2
@@ -247,7 +364,21 @@ impl LightweightTransportPool {
         let cancel = CancellationToken::new();
         let rpc_hub = Arc::new(ControlRpcHub::new());
         if let Some(ext) = bootstrap.remote_capabilities_ext {
+            self.record_peer_tier(
+                &target.endpoint_id,
+                PeerProtocolTier::ConfirmedV3(ext.clone()),
+            );
             rpc_hub.on_peer_capabilities_ext(ext);
+            let _ = transport
+                .send_control(
+                    &crate::runtime::diagnostics::mobile_viewer_capabilities_ext().to_message(),
+                )
+                .await;
+        } else if let PeerProtocolTier::ConfirmedV3(cached_ext) =
+            self.peer_tier(&target.endpoint_id)
+        {
+            // 已确认支持 v3 的节点重连轻量通道时预填能力并刷新一次实时软硬编快照
+            rpc_hub.on_peer_capabilities_ext(cached_ext);
             let _ = transport
                 .send_control(
                     &crate::runtime::diagnostics::mobile_viewer_capabilities_ext().to_message(),
@@ -280,12 +411,15 @@ impl LightweightTransportPool {
 
         spawn_lightweight_control_pump(
             runtime_handle,
-            Arc::clone(&self.entries),
-            target.endpoint_id,
-            generation,
-            Arc::clone(&transport),
-            Arc::clone(&rpc_hub),
-            cancel,
+            LightweightPumpContext {
+                entries: Arc::clone(&self.entries),
+                peer_tiers: Arc::clone(&self.peer_tiers),
+                endpoint_id: target.endpoint_id,
+                generation,
+                transport: Arc::clone(&transport),
+                rpc_hub: Arc::clone(&rpc_hub),
+                cancel,
+            },
         );
 
         Ok((transport, rpc_hub))
@@ -334,140 +468,4 @@ impl LightweightTransportPool {
                 .await;
         }
     }
-}
-
-fn spawn_lightweight_control_pump(
-    runtime_handle: &tokio::runtime::Handle,
-    entries: Arc<Mutex<HashMap<EndpointIdentity, CachedLightweightConn>>>,
-    endpoint_id: EndpointIdentity,
-    generation: u64,
-    transport: Arc<dyn PeerTransport>,
-    rpc_hub: Arc<ControlRpcHub>,
-    cancel: CancellationToken,
-) {
-    // 独立发送任务：避免与非 cancel-safe 的 `recv_control` (`read_exact`) 在同一 `select!` 中竞争造成半包丢字节
-    let ping_transport = Arc::clone(&transport);
-    let ping_cancel = cancel.clone();
-    runtime_handle.spawn(async move {
-        let period = Duration::from_secs(6);
-        let mut ping_ticker =
-            tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-        ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut ping_seq = 1u64;
-        loop {
-            tokio::select! {
-                biased;
-                _ = ping_cancel.cancelled() => break,
-                _ = ping_ticker.tick() => {
-                    if ping_transport
-                        .send_control(&ControlMessage::Ping {
-                            seq: ping_seq,
-                            client_ts_us: now_unix_micros(),
-                        })
-                        .await
-                        .is_err()
-                    {
-                        ping_cancel.cancel();
-                        break;
-                    }
-                    ping_seq = ping_seq.wrapping_add(1);
-                }
-            }
-        }
-    });
-
-    runtime_handle.spawn(async move {
-        loop {
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => break,
-                inbound = transport.recv_control() => {
-                    match inbound {
-                        Ok(Some(ControlMessage::PeerCapabilitiesExt {
-                            feature_bits,
-                            hw_encode,
-                            capture_backend,
-                        })) => {
-                            let first_time = rpc_hub.remote_capabilities_ext().is_none();
-                            rpc_hub.on_peer_capabilities_ext(PeerCapabilitiesExtInfo {
-                                feature_bits,
-                                hw_encode,
-                                capture_backend,
-                            });
-                            if first_time {
-                                let _ = transport
-                                    .send_control(
-                                        &crate::runtime::diagnostics::mobile_viewer_capabilities_ext()
-                                            .to_message(),
-                                    )
-                                    .await;
-                            }
-                        }
-                        Ok(Some(ControlMessage::InstalledAppsList { apps })) => {
-                            rpc_hub.on_installed_apps(apps);
-                        }
-                        Ok(Some(ControlMessage::AppsCatalogV2 { apps })) => {
-                            rpc_hub.on_apps_catalog_v2(apps);
-                        }
-                        Ok(Some(ControlMessage::DiagProbeResponse {
-                            probe_id,
-                            client_send_us,
-                            host_env,
-                            downlink_payload,
-                        })) => {
-                            rpc_hub.on_diag_probe_response(
-                                probe_id,
-                                client_send_us,
-                                host_env,
-                                downlink_payload.len(),
-                            );
-                        }
-                        Ok(Some(ControlMessage::SystemControlAck {
-                            action: SystemControlKind::LaunchApp,
-                            accepted,
-                            detail,
-                        })) => {
-                            rpc_hub.on_launch_app_ack(accepted, detail);
-                        }
-                        Ok(Some(ControlMessage::Ping { seq, client_ts_us })) => {
-                            let _ = transport
-                                .send_control(&ControlMessage::Pong {
-                                    seq,
-                                    client_ts_us,
-                                    host_rx_us: now_unix_micros(),
-                                })
-                                .await;
-                        }
-                        Ok(Some(ControlMessage::SessionClosing { .. })) | Ok(None) => {
-                            break;
-                        }
-                        Ok(Some(_)) => {}
-                        Err(err) if is_skippable_unknown_control_error(&err) => {
-                            warn!("轻量控制流跳过高版本未知控制消息：{err}");
-                        }
-                        Err(_) => {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        // 共享同一个根 `cancel`：一旦远端关闭连接，立即终止独立 Ping 协程并按代次移除僵尸缓存
-        cancel.cancel();
-        rpc_hub.fail_all("远端轻量控制连接已断开");
-        let mut guard = entries.lock().unwrap_or_else(|p| p.into_inner());
-        if guard
-            .get(&endpoint_id)
-            .is_some_and(|cur| cur.generation == generation)
-        {
-            guard.remove(&endpoint_id);
-        }
-    });
-}
-
-fn now_unix_micros() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
 }

@@ -365,7 +365,7 @@ async fn list_remote_apps_v2_prefers_v2_and_smoothly_downgrades_for_legacy_hosts
         vec!["ListInstalledApps".to_owned()]
     );
 
-    // 3. 完全未发 PeerCapabilitiesExt 且忽略 ListAppsCatalogV2 的存量旧被控端：超时后自动平滑降级 V1
+    // 3. 完全未发 PeerCapabilitiesExt 的存量旧版（<= v0.1.10）被控端：严格门禁零 V2 帧直连请求 ListInstalledApps
     let hub_old = Arc::new(ControlRpcHub::new());
     let tr_old = LoopbackRpcTransport {
         remote_id,
@@ -381,10 +381,7 @@ async fn list_remote_apps_v2_prefers_v2_and_smoothly_downgrades_for_legacy_hosts
     assert_eq!(apps_old[0].name, "LegacyNotepad");
     assert_eq!(
         *tr_old.sent_messages.lock().unwrap(),
-        vec![
-            "ListAppsCatalogV2".to_owned(),
-            "ListInstalledApps".to_owned()
-        ]
+        vec!["ListInstalledApps".to_owned()]
     );
 }
 

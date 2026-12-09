@@ -5,9 +5,33 @@
 //!
 //! @author kongweiguang
 
-use nndesk_protocol::MobileViewportFitParams;
+use std::time::Duration;
+
+use nndesk_protocol::{FEAT_MOBILE_VIEWPORT_FIT, MobileViewportFitParams, PeerCapabilitiesExtInfo};
 
 use crate::{error::MobileError, session::MobileRemoteSession, types::is_full_control};
+
+/// 纯函数校验会话授权与对端 v3 `FEAT_MOBILE_VIEWPORT_FIT` 特性位（供会话动作与回归单测同源调用）：
+/// - `ViewOnly` 会话返回 `MobileError::PermissionDenied`；
+/// - 未上报 `PeerCapabilitiesExt` 的存量 `<= v0.1.10` 主机或未置位 `FEAT_MOBILE_VIEWPORT_FIT` 的主机
+///   严格返回 `MobileError::Unsupported`，从源头阻断下发未知控制帧导致 Plane 0 闪断。
+pub fn validate_window_fit_access_and_capability(
+    full_control: bool,
+    peer_ext: Option<&PeerCapabilitiesExtInfo>,
+) -> Result<(), MobileError> {
+    if !full_control {
+        return Err(MobileError::PermissionDenied {
+            reason: "当前远控会话处于只读观看授权，无法调整被控端窗口几何与字号缩放".to_owned(),
+        });
+    }
+    if !peer_ext.is_some_and(|ext| ext.supports(FEAT_MOBILE_VIEWPORT_FIT)) {
+        return Err(MobileError::Unsupported {
+            reason: "远端电脑版本较旧或未启用单窗就地自适应，请将远端被控端升级至新版后使用"
+                .to_owned(),
+        });
+    }
+    Ok(())
+}
 
 /// 单会话持有的「单窗就地自适应」纯状态机（可独立在宿主单测中验证边界与步进逻辑）。
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -148,6 +172,14 @@ impl MobileWindowFitState {
 }
 
 impl MobileRemoteSession {
+    /// 判断对端是否已通过 `PeerCapabilitiesExt` 宣告支持 `FEAT_MOBILE_VIEWPORT_FIT`。
+    pub(crate) fn peer_supports_mobile_viewport_fit(&self) -> bool {
+        self.orchestrator
+            .remote_capabilities_ext()
+            .or_else(|| self.rpc_hub.remote_capabilities_ext())
+            .is_some_and(|ext| ext.supports(FEAT_MOBILE_VIEWPORT_FIT))
+    }
+
     /// 开关或更新原物理屏「单窗就地自适应」画布尺寸。
     pub(crate) async fn set_mobile_window_fit_inner(
         &self,
@@ -157,7 +189,7 @@ impl MobileRemoteSession {
         device_pixel_ratio_x100: i32,
         is_tablet: bool,
     ) -> Result<(), MobileError> {
-        self.ensure_window_fit_permission()?;
+        self.ensure_window_fit_supported_and_permitted().await?;
         let params = {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
             guard.window_fit.apply_toggle(
@@ -178,7 +210,7 @@ impl MobileRemoteSession {
         &self,
         delta: i32,
     ) -> Result<(), MobileError> {
-        self.ensure_window_fit_permission()?;
+        self.ensure_window_fit_supported_and_permitted().await?;
         let params = {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
             guard.window_fit.apply_font_zoom_delta(delta)
@@ -190,7 +222,7 @@ impl MobileRemoteSession {
 
     /// 一键强制还原被控端所有被移动视口调整过的窗口尺寸、最大化态与字号缩放。
     pub(crate) async fn restore_all_remote_windows_inner(&self) -> Result<(), MobileError> {
-        self.ensure_window_fit_permission()?;
+        self.ensure_window_fit_supported_and_permitted().await?;
         let params = {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
             guard.window_fit.apply_force_restore_all()
@@ -211,7 +243,7 @@ impl MobileRemoteSession {
         guard.window_fit.on_ack(active, user_overridden, detail);
     }
 
-    /// 重连或服务接管恢复后自动重同步单窗就地自适应参数。
+    /// 重连或服务接管恢复后自动重同步单窗就地自适应参数（严格以 `FEAT_MOBILE_VIEWPORT_FIT` 为门禁）。
     pub(crate) async fn resync_window_fit_after_reconnect(&self) {
         let maybe_params = self
             .mirror
@@ -219,17 +251,41 @@ impl MobileRemoteSession {
             .unwrap_or_else(|p| p.into_inner())
             .window_fit
             .reconnect_resync_params();
-        if let Some(params) = maybe_params {
+        let Some(params) = maybe_params else {
+            return;
+        };
+        let supported = self.peer_supports_mobile_viewport_fit()
+            || self
+                .rpc_hub
+                .wait_peer_capabilities_ext(Duration::from_millis(120))
+                .await
+                .is_some_and(|ext| ext.supports(FEAT_MOBILE_VIEWPORT_FIT));
+        if supported {
             let _ = self.orchestrator.send_mobile_viewport_fit(params).await;
+        } else {
+            let _ = self
+                .mirror
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .window_fit
+                .apply_force_restore_all();
         }
     }
 
-    fn ensure_window_fit_permission(&self) -> Result<(), MobileError> {
-        if !is_full_control(self.orchestrator.snapshot().access_mode) {
-            return Err(MobileError::PermissionDenied {
-                reason: "当前远控会话处于只读观看授权，无法调整被控端窗口几何与字号缩放".to_owned(),
-            });
-        }
-        Ok(())
+    async fn ensure_window_fit_supported_and_permitted(&self) -> Result<(), MobileError> {
+        let full_control = is_full_control(self.orchestrator.snapshot().access_mode);
+        let maybe_ext = match self
+            .orchestrator
+            .remote_capabilities_ext()
+            .or_else(|| self.rpc_hub.remote_capabilities_ext())
+        {
+            Some(ext) => Some(ext),
+            None => {
+                self.rpc_hub
+                    .wait_peer_capabilities_ext(Duration::from_millis(120))
+                    .await
+            }
+        };
+        validate_window_fit_access_and_capability(full_control, maybe_ext.as_ref())
     }
 }

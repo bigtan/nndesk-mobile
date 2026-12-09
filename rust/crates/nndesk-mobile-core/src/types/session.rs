@@ -216,10 +216,13 @@ pub struct MobileHostCapabilities {
     pub supports_display_scale_switch: bool,
     pub supports_remote_terminal: bool,
     pub missing_permissions: Vec<String>,
+    /// 被控端是否已通过 v3 `PeerCapabilitiesExt` 宣告支持免驱动「单窗就地自适应」（`FEAT_MOBILE_VIEWPORT_FIT`）。
+    #[uniffi(default = false)]
+    pub supports_mobile_viewport_fit: bool,
 }
 
 impl From<&HostPlatformCapabilities> for MobileHostCapabilities {
-    /// 从协议层 `HostPlatformCapabilities` 转换。
+    /// 从协议层 `HostPlatformCapabilities` 转换（v3 扩展能力位由会话快照按 `PeerCapabilitiesExt` 合并注入）。
     fn from(c: &HostPlatformCapabilities) -> Self {
         Self {
             supports_privacy_screen: c.supports_privacy_screen,
@@ -232,6 +235,7 @@ impl From<&HostPlatformCapabilities> for MobileHostCapabilities {
             supports_display_scale_switch: c.supports_display_scale_switch,
             supports_remote_terminal: c.supports_remote_terminal,
             missing_permissions: c.missing_permissions.clone(),
+            supports_mobile_viewport_fit: false,
         }
     }
 }

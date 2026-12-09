@@ -6001,10 +6001,17 @@ public struct MobileHostCapabilities: Equatable, Hashable {
     public var supportsDisplayScaleSwitch: Bool
     public var supportsRemoteTerminal: Bool
     public var missingPermissions: [String]
+    /**
+     * 被控端是否已通过 v3 `PeerCapabilitiesExt` 宣告支持免驱动「单窗就地自适应」（`FEAT_MOBILE_VIEWPORT_FIT`）。
+     */
+    public var supportsMobileViewportFit: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(supportsPrivacyScreen: Bool, supportsHostMute: Bool, supportsVirtualDisplay: Bool, supportsCtrlAltDel: Bool, supportsSystemAudio: Bool, supportsClipboard: Bool, supportsMicPassthrough: Bool, supportsDisplayScaleSwitch: Bool, supportsRemoteTerminal: Bool, missingPermissions: [String]) {
+    public init(supportsPrivacyScreen: Bool, supportsHostMute: Bool, supportsVirtualDisplay: Bool, supportsCtrlAltDel: Bool, supportsSystemAudio: Bool, supportsClipboard: Bool, supportsMicPassthrough: Bool, supportsDisplayScaleSwitch: Bool, supportsRemoteTerminal: Bool, missingPermissions: [String], 
+        /**
+         * 被控端是否已通过 v3 `PeerCapabilitiesExt` 宣告支持免驱动「单窗就地自适应」（`FEAT_MOBILE_VIEWPORT_FIT`）。
+         */supportsMobileViewportFit: Bool = false) {
         self.supportsPrivacyScreen = supportsPrivacyScreen
         self.supportsHostMute = supportsHostMute
         self.supportsVirtualDisplay = supportsVirtualDisplay
@@ -6015,6 +6022,7 @@ public struct MobileHostCapabilities: Equatable, Hashable {
         self.supportsDisplayScaleSwitch = supportsDisplayScaleSwitch
         self.supportsRemoteTerminal = supportsRemoteTerminal
         self.missingPermissions = missingPermissions
+        self.supportsMobileViewportFit = supportsMobileViewportFit
     }
 
     
@@ -6042,7 +6050,8 @@ public struct FfiConverterTypeMobileHostCapabilities: FfiConverterRustBuffer {
                 supportsMicPassthrough: FfiConverterBool.read(from: &buf), 
                 supportsDisplayScaleSwitch: FfiConverterBool.read(from: &buf), 
                 supportsRemoteTerminal: FfiConverterBool.read(from: &buf), 
-                missingPermissions: FfiConverterSequenceString.read(from: &buf)
+                missingPermissions: FfiConverterSequenceString.read(from: &buf), 
+                supportsMobileViewportFit: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -6057,6 +6066,7 @@ public struct FfiConverterTypeMobileHostCapabilities: FfiConverterRustBuffer {
         FfiConverterBool.write(value.supportsDisplayScaleSwitch, into: &buf)
         FfiConverterBool.write(value.supportsRemoteTerminal, into: &buf)
         FfiConverterSequenceString.write(value.missingPermissions, into: &buf)
+        FfiConverterBool.write(value.supportsMobileViewportFit, into: &buf)
     }
 }
 
@@ -8742,13 +8752,14 @@ public func FfiConverterTypeMobileFsEntryKind_lift(_ buf: RustBuffer) throws -> 
 
 
 /**
- * 远控会话三态操控模式。
+ * 远控会话四态操控模式（指针触控板 / 直接触屏 / 触控滚动 / 只读观看）。
  */
 
 public enum MobileInteractionMode: Equatable, Hashable {
     
     case mousePointer
     case directTouch
+    case touchScroll
     case viewOnly
 
 
@@ -8775,7 +8786,9 @@ public struct FfiConverterTypeMobileInteractionMode: FfiConverterRustBuffer {
         
         case 2: return .directTouch
         
-        case 3: return .viewOnly
+        case 3: return .touchScroll
+        
+        case 4: return .viewOnly
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8793,8 +8806,12 @@ public struct FfiConverterTypeMobileInteractionMode: FfiConverterRustBuffer {
             writeInt(&buf, Int32(2))
         
         
-        case .viewOnly:
+        case .touchScroll:
             writeInt(&buf, Int32(3))
+        
+        
+        case .viewOnly:
+            writeInt(&buf, Int32(4))
         
         }
     }

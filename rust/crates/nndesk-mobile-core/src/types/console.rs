@@ -267,12 +267,13 @@ pub enum MobileRelayMode {
     DirectOnly,
 }
 
-/// 远控会话三态操控模式。
+/// 远控会话四态操控模式（指针触控板 / 直接触屏 / 触控滚动 / 只读观看）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, uniffi::Enum)]
 pub enum MobileInteractionMode {
     #[default]
     MousePointer,
     DirectTouch,
+    TouchScroll,
     ViewOnly,
 }
 

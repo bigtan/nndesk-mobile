@@ -9614,6 +9614,11 @@ data class MobileHostCapabilities (
     var `supportsRemoteTerminal`: kotlin.Boolean
     , 
     var `missingPermissions`: List<kotlin.String>
+    , 
+    /**
+     * 被控端是否已通过 v3 `PeerCapabilitiesExt` 宣告支持免驱动「单窗就地自适应」（`FEAT_MOBILE_VIEWPORT_FIT`）。
+     */
+    var `supportsMobileViewportFit`: kotlin.Boolean = false 
     
 ){
     
@@ -9640,6 +9645,7 @@ public object FfiConverterTypeMobileHostCapabilities: FfiConverterRustBuffer<Mob
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -9653,7 +9659,8 @@ public object FfiConverterTypeMobileHostCapabilities: FfiConverterRustBuffer<Mob
             FfiConverterBoolean.allocationSize(value.`supportsMicPassthrough`) +
             FfiConverterBoolean.allocationSize(value.`supportsDisplayScaleSwitch`) +
             FfiConverterBoolean.allocationSize(value.`supportsRemoteTerminal`) +
-            FfiConverterSequenceString.allocationSize(value.`missingPermissions`)
+            FfiConverterSequenceString.allocationSize(value.`missingPermissions`) +
+            FfiConverterBoolean.allocationSize(value.`supportsMobileViewportFit`)
     )
 
     override fun write(value: MobileHostCapabilities, buf: ByteBuffer) {
@@ -9667,6 +9674,7 @@ public object FfiConverterTypeMobileHostCapabilities: FfiConverterRustBuffer<Mob
             FfiConverterBoolean.write(value.`supportsDisplayScaleSwitch`, buf)
             FfiConverterBoolean.write(value.`supportsRemoteTerminal`, buf)
             FfiConverterSequenceString.write(value.`missingPermissions`, buf)
+            FfiConverterBoolean.write(value.`supportsMobileViewportFit`, buf)
     }
 }
 
@@ -11912,13 +11920,14 @@ public object FfiConverterTypeMobileFsEntryKind: FfiConverterRustBuffer<MobileFs
 
 
 /**
- * 远控会话三态操控模式。
+ * 远控会话四态操控模式（指针触控板 / 直接触屏 / 触控滚动 / 只读观看）。
  */
 
 enum class MobileInteractionMode {
     
     MOUSE_POINTER,
     DIRECT_TOUCH,
+    TOUCH_SCROLL,
     VIEW_ONLY;
 
     

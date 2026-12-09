@@ -46,7 +46,7 @@ impl MobileCoreRuntime {
         }
     }
 
-    /// 查询目标电脑增强应用目录（V2，含运行态与窗口标题，旧版被控端自动平滑降级 V1）。
+    /// 查询目标电脑增强应用目录（V2，含运行态与窗口标题；对 `<= v0.1.10` 旧版被控端记忆 `ConfirmedLegacyV1` 并安全降级 V1）。
     pub(crate) async fn list_remote_apps_v2_inner(
         &self,
         target: &MobileToolTarget,
@@ -56,13 +56,13 @@ impl MobileCoreRuntime {
         {
             return sess.list_remote_apps_v2_inner().await;
         }
-        let (peer, transport, rpc_hub) = self.connect_lightweight_with_rpc(target).await?;
+        let (peer, transport, rpc_hub) = self.connect_lightweight_v3_aware_with_rpc(target).await?;
         match query_remote_apps_v2_over_transport(transport.as_ref(), &rpc_hub).await {
             Ok(apps) => Ok(apps),
             Err(_) => {
                 self.lightweight_pool.evict(&peer.endpoint_id).await;
                 let (_, fresh_transport, fresh_hub) =
-                    self.connect_lightweight_with_rpc(target).await?;
+                    self.connect_lightweight_v3_aware_with_rpc(target).await?;
                 query_remote_apps_v2_over_transport(fresh_transport.as_ref(), &fresh_hub).await
             }
         }
@@ -164,6 +164,32 @@ impl MobileCoreRuntime {
             .lightweight_pool
             .get_or_connect_with_rpc(
                 &self.transport_hub,
+                self.tokio_rt.handle(),
+                peer.clone(),
+                target.auth_kind.into(),
+                resolve_auth_wire_credential(target.auth_kind, &target.credential),
+                self.current_device_name(),
+            )
+            .await?;
+        Ok((peer, transport, rpc_hub))
+    }
+
+    /// 获取或建立已完成 v3 `PeerCapabilitiesExt` 单次按需协商（或确认降级 `ConfirmedLegacyV1`）的免视频轻量连接。
+    pub(crate) async fn connect_lightweight_v3_aware_with_rpc(
+        &self,
+        target: &MobileToolTarget,
+    ) -> Result<(PeerAddress, Arc<dyn PeerTransport>, Arc<ControlRpcHub>), MobileError> {
+        let peer = self
+            .resolve_peer_address(
+                &target.ticket_or_endpoint,
+                &target.direct_addrs,
+                target.relay_url.as_deref(),
+            )
+            .await?;
+        let (transport, rpc_hub) = self
+            .lightweight_pool
+            .get_or_connect_v3_aware_via_endpoint(
+                self.transport_hub.as_ref(),
                 self.tokio_rt.handle(),
                 peer.clone(),
                 target.auth_kind.into(),

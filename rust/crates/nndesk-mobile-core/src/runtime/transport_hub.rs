@@ -5,7 +5,7 @@
 //! @author kongweiguang
 
 use std::{
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
     time::{Duration, Instant},
 };
 
@@ -13,9 +13,10 @@ use nndesk_application::{
     AppError, ShutdownDeadline,
     ports::transport::{PeerAddress, PeerTransport, RelayPolicy, TransportEndpoint},
 };
-use nndesk_domain::{EndpointIdentity, PeerNetEnvSnapshot};
+use nndesk_domain::{EndpointIdentity, NatTopologyKind, PeerNetEnvSnapshot};
 use nndesk_transport::{
     CustomRelayHint, EndpointConfig, IrohTransportEndpoint, LanDiscoveryConfig, MdnsLanDiscovery,
+    detect_local_network_env, probe_stun_topology,
 };
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -41,6 +42,7 @@ pub struct MobileTransportHub {
     secret_key: [u8; 32],
     local_id: EndpointIdentity,
     active_endpoint: RwLock<Arc<IrohTransportEndpoint>>,
+    latest_probed_nat: Mutex<Option<NatTopologyKind>>,
     rebind_lock: AsyncMutex<()>,
     lan_discovery: AsyncMutex<Option<Arc<MdnsLanDiscovery>>>,
 }
@@ -59,6 +61,7 @@ impl MobileTransportHub {
             secret_key,
             local_id,
             active_endpoint: RwLock::new(endpoint),
+            latest_probed_nat: Mutex::new(None),
             rebind_lock: AsyncMutex::new(()),
             lan_discovery: AsyncMutex::new(None),
         }))
@@ -144,9 +147,65 @@ impl MobileTransportHub {
                 .unwrap_or_else(|p| p.into_inner());
             std::mem::replace(&mut *slot, next)
         };
+        *self
+            .latest_probed_nat
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
         let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(2));
         let _ = prev.shutdown(deadline.as_instant()).await;
         Ok(())
+    }
+
+    /// 异步实时采样本机网卡/TUN/代理环境，并在 `force_live_stun == true` 或当前尚未获知 NAT 类型时
+    /// 并发执行有界四服异源 STUN 探测（离线/DNS/Fake-IP 诚实返回 `Unknown`，绝不误报 `UdpBlocked`）。
+    pub async fn sample_fresh_local_net_env(
+        &self,
+        force_live_stun: bool,
+    ) -> (PeerNetEnvSnapshot, bool) {
+        let endpoint_nat = self.current_transport().cached_nat_topology().into_domain();
+        let cached_probed = *self
+            .latest_probed_nat
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let known_nat = cached_probed.unwrap_or(endpoint_nat);
+        let run_stun = force_live_stun || known_nat == NatTopologyKind::Unknown;
+
+        let net_env_fut = tokio::task::spawn_blocking(detect_local_network_env);
+        let stun_fut = async {
+            if run_stun {
+                tokio::time::timeout(Duration::from_millis(1_300), probe_stun_topology())
+                    .await
+                    .ok()
+            } else {
+                None
+            }
+        };
+        let (net_res, stun_res) = tokio::join!(net_env_fut, stun_fut);
+        let net_probe = net_res.unwrap_or_default();
+        let (nat_kind, probed) = match stun_res {
+            Some(report) => {
+                let nat = report.topology.into_domain();
+                *self
+                    .latest_probed_nat
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(nat);
+                (nat, true)
+            }
+            None => (known_nat, run_stun || known_nat != NatTopologyKind::Unknown),
+        };
+
+        (
+            PeerNetEnvSnapshot {
+                nat_kind,
+                has_global_ipv6: net_probe.has_global_ipv6,
+                tun_interface: net_probe.tun_interface,
+                proxy_detected: net_probe.proxy_detected,
+                hw_encode: false,
+                capture_backend: String::new(),
+                missing_permissions: Vec::new(),
+            },
+            probed,
+        )
     }
 }
 

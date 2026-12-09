@@ -167,6 +167,10 @@ async fn handle_inbound_control(
                 hw_encode,
                 capture_backend,
             };
+            session.runtime.lightweight_pool.record_peer_tier(
+                &session.target_endpoint(),
+                crate::runtime::control_rpc::PeerProtocolTier::ConfirmedV3(ext.clone()),
+            );
             session.rpc_hub.on_peer_capabilities_ext(ext.clone());
             let _ = session
                 .orchestrator
@@ -180,6 +184,7 @@ async fn handle_inbound_control(
                     .await;
             }
             refresh_session_telemetry(session, transport, generation);
+            session.emit_snapshot_changed();
         }
         ControlMessage::DiagProbeResponse {
             probe_id,

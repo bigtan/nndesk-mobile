@@ -1,25 +1,19 @@
 //! 移动端自建服务器账号会话管理与受控主机同步协调器（`MobileAccountManager`）：
 //! - 通过 `EncryptedSecretVault` 加密保存与恢复 Bearer Token 及 QAD 证书固定信息；
 //! - 登录/同步时自动上报 `os = "ios" | "android", role = "controller"`（遇旧版服务端 400 平滑降级）；
-//! - 拉取 `GET /api/v1/devices` 时严格剔除任何主控端节点与本机自身 `EndpointIdentity`，保障电脑列表纯净；
-//! - 退出登录时先调用 `DELETE /api/v1/devices/{local_endpoint}` 立即撤销免密控制白名单，再吊销令牌并清空本地保险库。
+//! - 设备列表同步、过滤与 Vault 凭据持久化辅助逻辑拆入 `account_manager/device_sync.rs`，保持单文件 <= 490 行。
 //!
 //! @author kongweiguang
+
+mod device_sync;
 
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
-use chrono::Utc;
-use nndesk_application::ports::{
-    storage::{DeviceRepository, SecretVault},
-    transport::PeerAddress,
-};
-use nndesk_domain::{
-    Device, DeviceDiscoverySource, DeviceOs, DeviceStatus, EndpointIdentity, MacAddress,
-    WakeOnLanConfig,
-};
+use nndesk_application::ports::{storage::SecretVault, transport::PeerAddress};
+use nndesk_domain::EndpointIdentity;
 use nndesk_infrastructure::{EncryptedSecretVault, SqliteDeviceRepository};
 use nndesk_transport::CustomRelayHint;
 use serde::{Deserialize, Serialize};
@@ -27,57 +21,54 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::MobileError,
     security_adapter::DiagnosticLogBuffer,
-    server_client::{
-        ControllerRegisterOutcome, MobileServerClient, RegisterControllerRequest, ServerAuthDto,
-        ServerDeviceDto, ServerHealthDto, parse_pem_certs_to_der,
-    },
-    types::{MobileAccountSnapshot, MobileServerProbe, default_mobile_device_name},
+    server_client::{MobileServerClient, parse_pem_certs_to_der},
+    types::{MobileAccountSnapshot, MobileServerProbe},
 };
 
-const MOBILE_ACCOUNT_VAULT_KEY: &str = "nndesk/mobile/account/session/v1";
+pub(super) const MOBILE_ACCOUNT_VAULT_KEY: &str = "nndesk/mobile/account/session/v1";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct StoredMobileAccount {
-    server_url: String,
-    username: String,
-    token: String,
-    relay_url: Option<String>,
+pub(super) struct StoredMobileAccount {
+    pub(super) server_url: String,
+    pub(super) username: String,
+    pub(super) token: String,
+    pub(super) relay_url: Option<String>,
     #[serde(default)]
-    relay_quic_port: Option<u16>,
+    pub(super) relay_quic_port: Option<u16>,
     #[serde(default)]
-    relay_quic_cert_pem: Option<String>,
+    pub(super) relay_quic_cert_pem: Option<String>,
     #[serde(default)]
-    legacy_server_mode: bool,
+    pub(super) legacy_server_mode: bool,
     #[serde(default)]
-    synced_host_count: usize,
+    pub(super) synced_host_count: usize,
     #[serde(default)]
-    last_synced_unix_secs: Option<i64>,
+    pub(super) last_synced_unix_secs: Option<i64>,
     #[serde(default)]
-    trusted_host_endpoints: Vec<String>,
+    pub(super) trusted_host_endpoints: Vec<String>,
 }
 
 #[derive(Default)]
-struct AccountMemoryState {
-    session: Option<StoredMobileAccount>,
-    discovered_relay_url: Option<String>,
-    discovered_quic_port: Option<u16>,
-    discovered_cert_pem: Option<String>,
-    last_synced_unix_secs: Option<i64>,
-    synced_host_count: usize,
-    legacy_server_mode: bool,
-    peer_hints: HashMap<String, PeerAddress>,
-    trusted_host_endpoints: HashSet<String>,
+pub(super) struct AccountMemoryState {
+    pub(super) session: Option<StoredMobileAccount>,
+    pub(super) discovered_relay_url: Option<String>,
+    pub(super) discovered_quic_port: Option<u16>,
+    pub(super) discovered_cert_pem: Option<String>,
+    pub(super) last_synced_unix_secs: Option<i64>,
+    pub(super) synced_host_count: usize,
+    pub(super) legacy_server_mode: bool,
+    pub(super) peer_hints: HashMap<String, PeerAddress>,
+    pub(super) trusted_host_endpoints: HashSet<String>,
 }
 
 /// 移动端账号同步与云端节点寻址提示协调器。
 pub struct MobileAccountManager {
-    api: MobileServerClient,
-    vault: Arc<EncryptedSecretVault>,
-    device_repo: Arc<SqliteDeviceRepository>,
-    diagnostics: Arc<DiagnosticLogBuffer>,
-    local_endpoint: EndpointIdentity,
-    client_os: String,
-    state: Mutex<AccountMemoryState>,
+    pub(super) api: MobileServerClient,
+    pub(super) vault: Arc<EncryptedSecretVault>,
+    pub(super) device_repo: Arc<SqliteDeviceRepository>,
+    pub(super) diagnostics: Arc<DiagnosticLogBuffer>,
+    pub(super) local_endpoint: EndpointIdentity,
+    pub(super) client_os: String,
+    pub(super) state: Mutex<AccountMemoryState>,
 }
 
 impl MobileAccountManager {
@@ -119,12 +110,6 @@ impl MobileAccountManager {
     }
 
     /// 冷启动阶段从加密保险库同步预热已保存的账号登录态与上次校验通过的同账号免密主机集合（零网络 I/O）。
-    ///
-    /// 设计原因与约束：
-    /// - 本地设备簿（SQLite）在首帧即可立即可见，若同账号信任集合仅驻留内存并依赖后台 4 次 HTTP 往返后才写入，
-    ///   会导致冷启动首屏竞态或局域网离网场景下将同账号受控电脑误判为非免密设备并反复弹出密码框；
-    /// - 仅在 `!stored.legacy_server_mode` 时恢复 `trusted_host_endpoints`，后台随后仍执行
-    ///   `restore_and_verify_saved_session()` 与 `sync_devices_internal()` 线上校准，令牌失效立即吊销清空。
     pub async fn hydrate_cached_session_from_vault(&self) -> bool {
         let Ok(Some(raw)) = self.vault.load_secret(MOBILE_ACCOUNT_VAULT_KEY).await else {
             return false;
@@ -144,7 +129,9 @@ impl MobileAccountManager {
         if !stored.legacy_server_mode {
             for ep in &stored.trusted_host_endpoints {
                 if let Ok(parsed) = EndpointIdentity::parse(ep) {
-                    guard.trusted_host_endpoints.insert(parsed.as_str().to_owned());
+                    guard
+                        .trusted_host_endpoints
+                        .insert(parsed.as_str().to_owned());
                 }
             }
         }
@@ -153,11 +140,6 @@ impl MobileAccountManager {
     }
 
     /// 启动时从加密保险库静默恢复并校验已保存的账号会话、刷新 `/api/v1/health` 证书固定元数据并写回保险库。
-    ///
-    /// 设计原因与约束：
-    /// - 复用 `hydrate_cached_session_from_vault()` 确保只读本地预热与后台校验共享同一份状态还原逻辑；
-    /// - 收到 `AuthFailed` 时校验失效令牌仍与当前内存会话一致后才清空本地会话，防止并发重新登录被旧校验任务误清；
-    /// - 不在此处提前同步设备地址，返回 `true` 后由组合根先调用 `reapply_custom_relay_if_needed()` 完成中继热重绑。
     pub async fn restore_and_verify_saved_session(&self) -> bool {
         let existing = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -208,7 +190,7 @@ impl MobileAccountManager {
         }
     }
 
-    /// 若当前已登录自建服，尽力拉取最新 `/api/v1/health` 并将变更的 `relay_url` / `relay_quic_port` / `relay_quic_cert_pem` 持久化至保险库。
+    /// 若当前已登录自建服，尽力拉取最新 `/api/v1/health` 并将变更的中继 QAD 元数据持久化至保险库。
     pub async fn refresh_health_metadata_if_signed_in(&self) {
         let server_url = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -318,7 +300,7 @@ impl MobileAccountManager {
         })
     }
 
-    /// 登录自建服账号并持久化令牌与中继证书提示（不在此处同步设备，留给调用方重绑中继后上报最新 UDP 端口与 QAD 地址）。
+    /// 登录自建服账号并持久化令牌与中继证书提示。
     pub async fn authenticate_login(
         &self,
         server_url: &str,
@@ -331,7 +313,7 @@ impl MobileAccountManager {
         self.finish_authenticate_and_persist(&clean_url, auth).await
     }
 
-    /// 注册自建服新账号并持久化令牌与中继证书提示（不在此处同步设备，留给调用方重绑中继后上报最新 UDP 端口与 QAD 地址）。
+    /// 注册自建服新账号并持久化令牌与中继证书提示。
     pub async fn authenticate_register(
         &self,
         server_url: &str,
@@ -345,119 +327,6 @@ impl MobileAccountManager {
             .register_account(&clean_url, username, password, invite_code)
             .await?;
         self.finish_authenticate_and_persist(&clean_url, auth).await
-    }
-
-    /// 手动刷新本机主控绑定与账号名下电脑列表。
-    pub async fn sync_devices_internal(
-        &self,
-        device_name: &str,
-        local_addr: &PeerAddress,
-    ) -> Result<(), MobileError> {
-        let stored = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard
-                .session
-                .clone()
-                .ok_or_else(|| MobileError::AuthFailed {
-                    reason: "尚未登录自建服务器账号".to_owned(),
-                })?
-        };
-        let client = self.client_for_current_certs();
-        let outcome = client
-            .register_controller_device(
-                &stored.server_url,
-                &stored.token,
-                &RegisterControllerRequest {
-                    endpoint_id: self.local_endpoint.as_str().to_owned(),
-                    name: if device_name.trim().is_empty() {
-                        default_mobile_device_name(&self.client_os).to_owned()
-                    } else {
-                        device_name.trim().to_owned()
-                    },
-                    os: self.client_os.clone(),
-                    role: "controller".to_owned(),
-                    relay_url: local_addr
-                        .relay_url
-                        .clone()
-                        .or_else(|| stored.relay_url.clone()),
-                    direct_addrs: local_addr.direct_addrs.clone(),
-                },
-            )
-            .await?;
-
-        let env = client
-            .list_host_devices(&stored.server_url, &stored.token)
-            .await?;
-
-        let mut synced_hosts = Vec::new();
-        for dto in env.devices {
-            if self.should_exclude_from_host_list(&dto) {
-                continue;
-            }
-            if let Ok(ep) = EndpointIdentity::parse(&dto.endpoint_id) {
-                synced_hosts.push((ep, dto));
-            }
-        }
-
-        for (ep, dto) in &synced_hosts {
-            self.upsert_synced_host_device(ep, dto).await?;
-        }
-
-        let legacy_mode = outcome == ControllerRegisterOutcome::LegacyServerFallback;
-        if legacy_mode {
-            self.diagnostics.record(
-                "account",
-                "自建服务端拒绝移动端 controller 注册，已降级为兼容旧服只读列表模式（请升级 nndesk-server 至 v0.1.1+ 开启同账号免密直连）",
-            );
-        }
-
-        let now_secs = Utc::now().timestamp();
-        let synced_count = synced_hosts.len();
-        let updated_to_persist = {
-            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.legacy_server_mode = legacy_mode;
-            guard.synced_host_count = synced_count;
-            guard.last_synced_unix_secs = Some(now_secs);
-            guard.peer_hints.clear();
-            guard.trusted_host_endpoints.clear();
-            let mut persisted_trusted = Vec::new();
-            for (ep, dto) in synced_hosts {
-                let ep_str = ep.as_str().to_owned();
-                if !legacy_mode {
-                    guard.trusted_host_endpoints.insert(ep_str.clone());
-                    persisted_trusted.push(ep_str.clone());
-                }
-                guard.peer_hints.insert(
-                    ep_str,
-                    PeerAddress {
-                        endpoint_id: ep,
-                        direct_addrs: dto.direct_addrs,
-                        relay_url: dto.relay_url.or_else(|| stored.relay_url.clone()),
-                    },
-                );
-            }
-            if let Some(sess) = guard.session.as_mut() {
-                sess.legacy_server_mode = legacy_mode;
-                sess.synced_host_count = synced_count;
-                sess.last_synced_unix_secs = Some(now_secs);
-                sess.trusted_host_endpoints = persisted_trusted;
-                Some(sess.clone())
-            } else {
-                None
-            }
-        };
-
-        if let Some(updated) = updated_to_persist
-            && let Ok(encoded) = serde_json::to_vec(&updated)
-            && let Err(err) = self
-                .vault
-                .store_secret(MOBILE_ACCOUNT_VAULT_KEY, &encoded)
-                .await
-        {
-            self.diagnostics
-                .record("account", format!("持久化账号同步与免密信任快照失败：{err}"));
-        }
-        Ok(())
     }
 
     /// 退出账号登录：先调用 `DELETE /api/v1/devices/{local_endpoint}` 撤销服务端免密信任白名单，
@@ -478,197 +347,5 @@ impl MobileAccountManager {
         self.diagnostics
             .record("account", "已退出自建服账号并吊销本机主控信任节点");
         Ok(())
-    }
-
-    async fn finish_authenticate_and_persist(
-        &self,
-        clean_url: &str,
-        auth: ServerAuthDto,
-    ) -> Result<(), MobileError> {
-        let client = self.client_for_current_certs();
-        if let Ok((health, _)) = client.health(clean_url).await {
-            self.record_health_metadata(&health);
-        }
-        let stored = {
-            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let record = StoredMobileAccount {
-                server_url: clean_url.to_owned(),
-                username: auth.user.username,
-                token: auth.token,
-                relay_url: guard.discovered_relay_url.clone(),
-                relay_quic_port: guard.discovered_quic_port,
-                relay_quic_cert_pem: guard.discovered_cert_pem.clone(),
-                legacy_server_mode: false,
-                synced_host_count: 0,
-                last_synced_unix_secs: None,
-                trusted_host_endpoints: Vec::new(),
-            };
-            guard.legacy_server_mode = false;
-            guard.synced_host_count = 0;
-            guard.last_synced_unix_secs = None;
-            guard.peer_hints.clear();
-            guard.trusted_host_endpoints.clear();
-            guard.session = Some(record.clone());
-            record
-        };
-        let encoded = serde_json::to_vec(&stored)
-            .map_err(|err| MobileError::storage(format!("序列化账号凭据失败：{err}")))?;
-        self.vault
-            .store_secret(MOBILE_ACCOUNT_VAULT_KEY, &encoded)
-            .await?;
-        self.diagnostics.record(
-            "account",
-            format!("账号 {} 鉴权完成并已保存会话凭据", stored.username),
-        );
-        Ok(())
-    }
-
-    /// 清空本地内存账号状态与加密 Vault 凭据，并同步归零旧版服务端降级标记及发现的自建中继/QAD 证书元数据。
-    ///
-    /// 设计原因与约束：退出登录或令牌失效后若残留 `discovered_relay_url` / `discovered_cert_pem` / `legacy_server_mode`，
-    /// 会导致退出后传输端点继续固定在旧服务器中继，或下次登录新服时沿用错误的降级标志。
-    async fn clear_local_session(&self) -> Result<(), MobileError> {
-        {
-            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.session = None;
-            guard.discovered_relay_url = None;
-            guard.discovered_quic_port = None;
-            guard.discovered_cert_pem = None;
-            guard.synced_host_count = 0;
-            guard.last_synced_unix_secs = None;
-            guard.legacy_server_mode = false;
-            guard.peer_hints.clear();
-            guard.trusted_host_endpoints.clear();
-        }
-        self.vault.delete_secret(MOBILE_ACCOUNT_VAULT_KEY).await?;
-        Ok(())
-    }
-
-    fn should_exclude_from_host_list(&self, dto: &ServerDeviceDto) -> bool {
-        if dto
-            .endpoint_id
-            .eq_ignore_ascii_case(self.local_endpoint.as_str())
-        {
-            return true;
-        }
-        if matches!(
-            dto.role.as_deref().map(str::to_ascii_lowercase).as_deref(),
-            Some("controller")
-        ) {
-            return true;
-        }
-        matches!(
-            dto.os.trim().to_ascii_lowercase().as_str(),
-            "android" | "ios"
-        )
-    }
-
-    async fn upsert_synced_host_device(
-        &self,
-        ep: &EndpointIdentity,
-        dto: &ServerDeviceDto,
-    ) -> Result<(), MobileError> {
-        let now = Utc::now();
-        let os = match dto.os.trim().to_ascii_lowercase().as_str() {
-            "windows" => DeviceOs::Windows,
-            "macos" | "mac" => DeviceOs::MacOs,
-            "linux" => DeviceOs::Linux,
-            _ => DeviceOs::Unknown,
-        };
-        let mut device = match self.device_repo.find_by_endpoint(ep).await? {
-            Some(existing) => existing,
-            None => Device::new(dto.name.clone(), ep.clone(), os, now)?,
-        };
-        if !dto.name.trim().is_empty() {
-            let _ = device.rename(dto.name.clone(), now);
-        }
-        device.os = os;
-        device.favorite = dto.favorite || device.favorite;
-        device.discovery_source = DeviceDiscoverySource::Saved;
-        device.status = if dto.online {
-            DeviceStatus::Online
-        } else {
-            DeviceStatus::Offline
-        };
-        device.lan_addresses = dto.direct_addrs.clone();
-        if dto.online {
-            device.last_seen_at = Some(now);
-        }
-        if let Some(raw_mac) = dto.wol_mac.as_deref()
-            && let Ok(mac) = MacAddress::parse(raw_mac)
-        {
-            let mut wol = WakeOnLanConfig::new(mac);
-            if let Some(bcast) = dto
-                .wol_broadcast
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                wol.broadcast_addr = bcast.trim().to_owned();
-            }
-            let _ = device.set_wol(Some(wol), now);
-        }
-        self.device_repo.save_device(&device).await?;
-        Ok(())
-    }
-
-    fn record_health_metadata(&self, health: &ServerHealthDto) {
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.discovered_relay_url = health.relay_url.clone();
-        guard.discovered_quic_port = health.relay_quic_port;
-        guard.discovered_cert_pem = health.relay_quic_cert_pem.clone();
-    }
-
-    /// 更新内存中的健康探测中继元数据，并在已登录同一自建服且 `relay_url` / `relay_quic_port` /
-    /// `relay_quic_cert_pem` 发生刷新时同步写回加密 Vault，确保下次冷启动直接使用最新 QAD 证书固定配置。
-    async fn record_health_metadata_and_persist(
-        &self,
-        health: &ServerHealthDto,
-        expected_server_url: Option<&str>,
-    ) {
-        let updated_to_persist = {
-            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.discovered_relay_url = health.relay_url.clone();
-            guard.discovered_quic_port = health.relay_quic_port;
-            guard.discovered_cert_pem = health.relay_quic_cert_pem.clone();
-
-            if let Some(sess) = guard.session.as_mut()
-                && expected_server_url.is_none_or(|url| url.eq_ignore_ascii_case(&sess.server_url))
-                && (sess.relay_url != health.relay_url
-                    || sess.relay_quic_port != health.relay_quic_port
-                    || sess.relay_quic_cert_pem != health.relay_quic_cert_pem)
-            {
-                sess.relay_url = health.relay_url.clone();
-                sess.relay_quic_port = health.relay_quic_port;
-                sess.relay_quic_cert_pem = health.relay_quic_cert_pem.clone();
-                Some(sess.clone())
-            } else {
-                None
-            }
-        };
-
-        if let Some(updated) = updated_to_persist
-            && let Ok(encoded) = serde_json::to_vec(&updated)
-            && let Err(err) = self
-                .vault
-                .store_secret(MOBILE_ACCOUNT_VAULT_KEY, &encoded)
-                .await
-        {
-            self.diagnostics
-                .record("account", format!("持久化刷新后的 QAD 证书提示失败：{err}"));
-        }
-    }
-
-    fn client_for_current_certs(&self) -> MobileServerClient {
-        let extra_der = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let pem = guard.discovered_cert_pem.as_deref().or_else(|| {
-                guard
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.relay_quic_cert_pem.as_deref())
-            });
-            parse_pem_certs_to_der(pem)
-        };
-        MobileServerClient::new(&extra_der).unwrap_or_else(|_| self.api.clone())
     }
 }

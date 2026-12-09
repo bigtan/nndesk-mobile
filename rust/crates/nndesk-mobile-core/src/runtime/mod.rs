@@ -6,8 +6,10 @@
 pub mod bootstrap;
 pub mod control_rpc;
 pub mod diagnostics;
+pub mod diagnostics_local;
 pub mod helpers;
 pub mod lightweight_pool;
+mod lightweight_pump;
 pub mod tool_dispatch;
 pub mod transport_hub;
 

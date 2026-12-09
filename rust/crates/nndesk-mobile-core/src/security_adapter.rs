@@ -136,20 +136,22 @@ impl MobileExtraPrefs {
             .map_err(|err| MobileError::storage(format!("保存移动端偏好文件失败：{err}")))
     }
 
-    /// 解析保存的操控模式枚举。
+    /// 解析保存的操控模式枚举（完整覆盖指针、触屏、触控滚动与只读观看四态）。
     pub fn interaction_mode(&self) -> MobileInteractionMode {
         match self.default_interaction_mode.as_str() {
             "direct_touch" => MobileInteractionMode::DirectTouch,
+            "touch_scroll" => MobileInteractionMode::TouchScroll,
             "view_only" => MobileInteractionMode::ViewOnly,
             _ => MobileInteractionMode::MousePointer,
         }
     }
 
-    /// 写入操控模式字符串标签。
+    /// 写入操控模式字符串标签（保证 `TouchScroll` 1:1 落盘，绝不退化为 `DirectTouch`）。
     pub fn set_interaction_mode(&mut self, mode: MobileInteractionMode) {
         self.default_interaction_mode = match mode {
             MobileInteractionMode::MousePointer => "mouse_pointer",
             MobileInteractionMode::DirectTouch => "direct_touch",
+            MobileInteractionMode::TouchScroll => "touch_scroll",
             MobileInteractionMode::ViewOnly => "view_only",
         }
         .to_owned();

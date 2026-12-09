@@ -1,8 +1,9 @@
 //! 移动端 1.5s 无感双向链路诊断执行器与白话归因组装：
 //! - 通过 `ControlRpcHub` 复用活跃远控会话或免视频轻量连接发送 `DiagProbeRequest`（4 轮微包 RTT/抖动采样 +
-//!   128 KiB `xorshift64_payload` 抗压缩上下行突发测速），绝不与后台 `recv_control` 泵争抢流；
-//! - 对未支持 `FEAT_DIAG_PROBE` 的旧版被控端在 350ms 内平滑降级为实时传输统计诊断；
-//! - 直接调用 `nndesk_domain` 产出 8 分支白话结论、Clash/Mihomo/Surge/sing-box 直连规则与双角色 AI 排障提示词。
+//!   独立纯上行 128 KiB 与纯下行 128 KiB 双步非对称突发测速），绝不与后台 `recv_control` 泵争抢流；
+//! - 严格以 `PeerCapabilitiesExt(FEAT_DIAG_PROBE)` 为门禁：对未上报扩展能力或未支持该位的存量 `<= v0.1.10` 主机
+//!   零探测帧平滑降级为实时传输统计诊断，绝不向旧版主机发送未知消息导致远控会话闪断；
+//! - 每次探测超时或失败时自动清理 `ControlRpcHub::diag_waiters`，零表项泄漏。
 //!
 //! @author kongweiguang
 
@@ -24,9 +25,13 @@ use nndesk_protocol::{
     PeerCapabilitiesExtInfo, xorshift64_payload,
 };
 
+pub use crate::runtime::diagnostics_local::build_mobile_local_link_diagnosis;
 use crate::{
     error::MobileError,
-    runtime::{MobileCoreRuntime, control_rpc::ControlRpcHub},
+    runtime::{
+        MobileCoreRuntime,
+        control_rpc::{ControlRpcHub, DiagProbeReply},
+    },
     session::MobileRemoteSession,
     types::{
         MobileDiagHealthLevel, MobileLinkDiagnosis, MobileLinkPathMode, MobileLinkQualityVerdict,
@@ -144,7 +149,43 @@ pub struct TransportDiagInput<'a> {
     pub host_os_label: &'a str,
 }
 
-/// 在已建立的 `PeerTransport` + `ControlRpcHub` 上执行有界 `<= 1.5s` 双向探针诊断（旧版对端自动平滑降级）。
+/// 发送单轮 `DiagProbeRequest` 并在有界超时内等待回包；发送失败或超时必定回收 `diag_waiters` 中的 `probe_id`。
+async fn send_and_await_diag_probe(
+    transport: &dyn PeerTransport,
+    rpc_hub: &ControlRpcHub,
+    echo_bytes: u32,
+    uplink_payload: Vec<u8>,
+    timeout_budget: Duration,
+) -> Option<(DiagProbeReply, u64)> {
+    let probe_id = NEXT_DIAG_PROBE_ID.fetch_add(1, Ordering::Relaxed);
+    let waiter = rpc_hub.register_diag_probe_waiter(probe_id);
+    let send_us = now_unix_micros();
+    if transport
+        .send_control(&ControlMessage::DiagProbeRequest {
+            probe_id,
+            client_send_us: send_us,
+            echo_bytes,
+            uplink_payload,
+        })
+        .await
+        .is_err()
+    {
+        rpc_hub.remove_diag_probe_waiter(probe_id);
+        return None;
+    }
+    match tokio::time::timeout(timeout_budget, waiter).await {
+        Ok(Ok(Ok(reply))) => {
+            let elapsed_us = now_unix_micros().saturating_sub(reply.client_send_us);
+            Some((reply, elapsed_us))
+        }
+        _ => {
+            rpc_hub.remove_diag_probe_waiter(probe_id);
+            None
+        }
+    }
+}
+
+/// 在已建立的 `PeerTransport` + `ControlRpcHub` 上执行有界双向探针诊断（对未宣告 `FEAT_DIAG_PROBE` 的旧版对端零发包安全降级）。
 pub async fn execute_link_diagnosis_over_transport(
     input: TransportDiagInput<'_>,
 ) -> MobileLinkDiagnosis {
@@ -159,69 +200,66 @@ pub async fn execute_link_diagnosis_over_transport(
         .rpc_hub
         .wait_peer_capabilities_ext(Duration::from_millis(80))
         .await;
+    // 严禁在 `maybe_ext.is_none()` 时盲发 `DiagProbeRequest`，防止 `<= v0.1.10` 旧版主机因未知枚举变体断开活跃会话
     let try_probe = maybe_ext
         .as_ref()
-        .is_none_or(|ext| ext.supports(FEAT_DIAG_PROBE));
+        .is_some_and(|ext| ext.supports(FEAT_DIAG_PROBE));
 
     if try_probe {
         for round in 0..DIAG_RTT_ROUNDS {
-            let probe_id = NEXT_DIAG_PROBE_ID.fetch_add(1, Ordering::Relaxed);
-            let waiter = input.rpc_hub.register_diag_probe_waiter(probe_id);
-            let send_us = now_unix_micros();
-            if input
-                .transport
-                .send_control(&ControlMessage::DiagProbeRequest {
-                    probe_id,
-                    client_send_us: send_us,
-                    echo_bytes: 64,
-                    uplink_payload: Vec::new(),
-                })
-                .await
-                .is_err()
+            match send_and_await_diag_probe(
+                input.transport,
+                input.rpc_hub,
+                64,
+                Vec::new(),
+                Duration::from_millis(320),
+            )
+            .await
             {
-                break;
-            }
-            match tokio::time::timeout(Duration::from_millis(320), waiter).await {
-                Ok(Ok(Ok(reply))) => {
-                    let elapsed_us = now_unix_micros().saturating_sub(reply.client_send_us);
+                Some((reply, elapsed_us)) => {
                     let rtt_ms = ((elapsed_us + 500) / 1_000).max(1) as u32;
                     rtt_samples.push(rtt_ms);
                     remote_env = reply.host_env;
                 }
-                _ => {
-                    if round == 0 {
-                        // 首包即未获响应：说明对端为未实现 DiagProbe 的旧版主机，立即停止后续探测。
-                        break;
-                    }
-                }
+                None if round == 0 => break,
+                None => {}
             }
         }
 
         if !rtt_samples.is_empty() {
-            let probe_id = NEXT_DIAG_PROBE_ID.fetch_add(1, Ordering::Relaxed);
-            let waiter = input.rpc_hub.register_diag_probe_waiter(probe_id);
-            let payload = xorshift64_payload(probe_id ^ 0x9E37_79B9_7F4A_7C15, DIAG_BURST_BYTES);
-            let send_us = now_unix_micros();
-            if input
-                .transport
-                .send_control(&ControlMessage::DiagProbeRequest {
-                    probe_id,
-                    client_send_us: send_us,
-                    echo_bytes: DIAG_BURST_BYTES as u32,
-                    uplink_payload: payload,
-                })
-                .await
-                .is_ok()
-                && let Ok(Ok(Ok(reply))) =
-                    tokio::time::timeout(Duration::from_millis(750), waiter).await
+            let base_rtt_us = u64::from(rtt_samples.iter().copied().min().unwrap_or(1)) * 1_000;
+
+            // 第 1 步：纯上行突发测速（128 KiB 上行抗压缩载荷，0 字节回显），独立测出真实上行瓶颈吞吐
+            let up_seed = NEXT_DIAG_PROBE_ID.load(Ordering::Relaxed) ^ 0x9E37_79B9_7F4A_7C15;
+            let up_payload = xorshift64_payload(up_seed, DIAG_BURST_BYTES);
+            if let Some((up_reply, up_total_us)) = send_and_await_diag_probe(
+                input.transport,
+                input.rpc_hub,
+                0,
+                up_payload,
+                Duration::from_millis(650),
+            )
+            .await
             {
-                let total_us = now_unix_micros().saturating_sub(reply.client_send_us);
-                let base_rtt_us = u64::from(rtt_samples.iter().copied().min().unwrap_or(1)) * 1_000;
-                // 扣除基础 RTT 后由双向总传输耗时估算单向有效吞吐（保底 100us 防除零）。
-                let xfer_half_us = (total_us.saturating_sub(base_rtt_us) / 2).max(100);
-                uplink_mbps = throughput_mbps(DIAG_BURST_BYTES as u64, xfer_half_us);
-                downlink_mbps = throughput_mbps(reply.downlink_bytes as u64, xfer_half_us);
-                remote_env = reply.host_env;
+                let up_xfer_us = up_total_us.saturating_sub(base_rtt_us).max(100);
+                uplink_mbps = throughput_mbps(DIAG_BURST_BYTES as u64, up_xfer_us);
+                remote_env = up_reply.host_env;
+            }
+
+            // 第 2 步：纯下行突发测速（0 字节上行载荷，128 KiB 下行回显），独立测出真实下行瓶颈吞吐
+            if let Some((down_reply, down_total_us)) = send_and_await_diag_probe(
+                input.transport,
+                input.rpc_hub,
+                DIAG_BURST_BYTES as u32,
+                Vec::new(),
+                Duration::from_millis(650),
+            )
+            .await
+                && down_reply.downlink_bytes > 0
+            {
+                let down_xfer_us = down_total_us.saturating_sub(base_rtt_us).max(100);
+                downlink_mbps = throughput_mbps(down_reply.downlink_bytes as u64, down_xfer_us);
+                remote_env = down_reply.host_env;
             }
         }
     }
@@ -314,7 +352,7 @@ impl MobileCoreRuntime {
         sess.diagnose_session_link_inner().await
     }
 
-    /// 针对指定远端设备执行无感白话链路诊断：优先复用同目标活跃远控会话，否则走免视频轻量连接。
+    /// 针对指定远端设备执行无感白话链路诊断：优先复用同目标活跃远控会话，否则走已完成 v3 能力探测的免视频轻量连接。
     pub(crate) async fn diagnose_device_link_inner(
         &self,
         target: &MobileToolTarget,
@@ -324,7 +362,11 @@ impl MobileCoreRuntime {
         {
             return sess.diagnose_session_link_inner().await;
         }
-        let (peer, transport, rpc_hub) = self.connect_lightweight_with_rpc(target).await?;
+        let (conn_res, (local_env, _)) = tokio::join!(
+            self.connect_lightweight_v3_aware_with_rpc(target),
+            self.transport_hub.sample_fresh_local_net_env(false),
+        );
+        let (peer, transport, rpc_hub) = conn_res?;
         let stats = transport.stats();
         let local_addrs = self.transport_hub.local_direct_addrs();
         let local_addr = nndesk_transport::stats::select_local_display_ip_for_remote(
@@ -346,7 +388,7 @@ impl MobileCoreRuntime {
         Ok(execute_link_diagnosis_over_transport(TransportDiagInput {
             transport: transport.as_ref(),
             rpc_hub: &rpc_hub,
-            local_env: self.transport_hub.local_net_env_snapshot(),
+            local_env,
             fallback_remote_env,
             fallback_rtt_samples: &[],
             local_addr,
@@ -355,46 +397,6 @@ impl MobileCoreRuntime {
             host_os_label: "远端电脑",
         })
         .await)
-    }
-
-    /// 面向「我的」页的无目标本机网络环境体检：无需远端设备密码即可检测本机 NAT/IPv6/TUN/代理并生成直连规则与 AI 提示词。
-    pub(crate) async fn diagnose_local_link_inner(
-        &self,
-    ) -> Result<MobileLinkDiagnosis, MobileError> {
-        let local_env = self.transport_hub.local_net_env_snapshot();
-        let relay_snap = self
-            .transport_hub
-            .current_transport()
-            .relay_connection_snapshot();
-        let path_mode = if relay_snap.connected {
-            LinkPathMode::Relay
-        } else {
-            LinkPathMode::Unknown
-        };
-        let local_addrs = self.transport_hub.local_direct_addrs();
-        let local_addr = nndesk_transport::stats::select_local_display_ip(
-            TransportPathKind::DirectWan,
-            &local_addrs,
-        )
-        .or_else(|| {
-            nndesk_transport::stats::select_local_display_ip(
-                TransportPathKind::DirectLan,
-                &local_addrs,
-            )
-        });
-        let endpoints = self.collect_diagnostic_endpoints(None);
-        let report = LinkDiagReport {
-            path_mode,
-            local_env,
-            ..LinkDiagReport::default()
-        };
-        Ok(build_mobile_link_diagnosis_from_report(
-            &report,
-            relay_snap.home_relay_url,
-            local_addr,
-            &endpoints,
-            &self.client_os,
-        ))
     }
 }
 
@@ -415,10 +417,10 @@ impl MobileRemoteSession {
             &local_addrs,
             stats.remote_addr.as_deref(),
         );
-        let mdns_visible = self
-            .runtime
-            .is_peer_mdns_visible(&snap.target_endpoint)
-            .await;
+        let (mdns_visible, (local_env, _)) = tokio::join!(
+            self.runtime.is_peer_mdns_visible(&snap.target_endpoint),
+            self.runtime.transport_hub.sample_fresh_local_net_env(false),
+        );
         let relay_hint = self
             .mirror
             .lock()
@@ -455,7 +457,7 @@ impl MobileRemoteSession {
         Ok(execute_link_diagnosis_over_transport(TransportDiagInput {
             transport: transport.as_ref(),
             rpc_hub: &self.rpc_hub,
-            local_env: self.runtime.transport_hub.local_net_env_snapshot(),
+            local_env,
             fallback_remote_env,
             fallback_rtt_samples: &rtt_history,
             local_addr,

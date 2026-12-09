@@ -158,6 +158,10 @@ impl MobileRemoteSession {
         let session_closed_cancel = CancellationToken::new();
         let rpc_hub = Arc::new(ControlRpcHub::new());
         if let Some(ext) = orchestrator.remote_capabilities_ext() {
+            runtime.lightweight_pool.record_peer_tier(
+                &target.endpoint_id,
+                crate::runtime::control_rpc::PeerProtocolTier::ConfirmedV3(ext.clone()),
+            );
             rpc_hub.on_peer_capabilities_ext(ext);
             let _ = orchestrator
                 .send_peer_capabilities_ext(mobile_viewer_capabilities_ext())

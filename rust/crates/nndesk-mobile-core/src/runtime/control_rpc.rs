@@ -7,7 +7,10 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -25,6 +28,18 @@ type AppsWaiterTx = oneshot::Sender<Result<Vec<InstalledAppDescriptor>, String>>
 type AppsV2WaiterTx = oneshot::Sender<Result<Vec<AppCatalogEntryV2>, String>>;
 type LaunchWaiterTx = oneshot::Sender<Result<(), String>>;
 
+/// 目标被控端已知的协议扩展能力层级（跨轻量重连与活跃会话共享，避免对 `<= v0.1.10` 主机重复触发未知帧断连）。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum PeerProtocolTier {
+    /// 尚未确认对端协议层级（轻量连接首次按需探测前）。
+    #[default]
+    Unknown,
+    /// 已确认对端支持 v3 `PeerCapabilitiesExt` 扩展握手。
+    ConfirmedV3(PeerCapabilitiesExtInfo),
+    /// 已确认对端为不识别 v3 控制帧的存量旧版（`<= v0.1.10`）主机，严禁再发送任何 v3 消息。
+    ConfirmedLegacyV1,
+}
+
 /// 单次 `DiagProbeResponse` 唤醒载荷（省去大数组二次克隆，仅携带环境快照与下行回显字节数）。
 #[derive(Clone, Debug)]
 pub struct DiagProbeReply {
@@ -37,6 +52,7 @@ pub struct DiagProbeReply {
 /// 附着于单条 `PeerTransport`（活跃远控会话或轻量工具连接）的控制面 RPC 应答分发器。
 #[derive(Default)]
 pub struct ControlRpcHub {
+    closed: AtomicBool,
     peer_ext: Mutex<Option<PeerCapabilitiesExtInfo>>,
     peer_ext_notify: Notify,
     cached_apps: Mutex<Option<Vec<InstalledAppDescriptor>>>,
@@ -53,6 +69,29 @@ impl ControlRpcHub {
         Self::default()
     }
 
+    /// 判断绑定连接是否已被控制接收泵标记为关闭。
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// 在同一 `MobileRemoteSession` 跨代次自动重连或 `HostServiceTakeover` 服务接管建立新连接后复位状态：
+    /// - 清除旧连接断开时锁定的 `closed = true`，避免 `wait_peer_capabilities_ext` 短路与 `query_remote_apps_v2` 误判已断连；
+    /// - 清空上一代连接残留的 `peer_ext` 与应用缓存，确保新连接收到 `PeerCapabilitiesExt` 时正常回发本端扩展能力，
+    ///   且 `resync_window_fit_after_reconnect` 绝不误读旧连接的能力快照。
+    pub fn reset_for_reconnect(&self) {
+        self.closed.store(false, Ordering::Release);
+        *self.peer_ext.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.cached_apps.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .cached_apps_v2
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        self.diag_waiters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+    }
+
     /// 记录被控端上报的 `PeerCapabilitiesExt` 并立即唤醒等待扩展能力握手的协程。
     pub fn on_peer_capabilities_ext(&self, ext: PeerCapabilitiesExtInfo) {
         *self.peer_ext.lock().unwrap_or_else(|p| p.into_inner()) = Some(ext);
@@ -67,7 +106,8 @@ impl ControlRpcHub {
             .clone()
     }
 
-    /// 在刚完成 `NegotiateStream` 的短暂窗口内有界等待对端 `PeerCapabilitiesExt` 到达。
+    /// 在刚完成 `NegotiateStream` 或发起轻量扩展探测的窗口内有界等待对端 `PeerCapabilitiesExt` 到达；
+    /// 若对端（如 `<= v0.1.10` 主机）在收到探测帧后直接关闭连接，`fail_all` 会立即唤醒本等待而无需卡满超时。
     pub async fn wait_peer_capabilities_ext(
         &self,
         max_wait: Duration,
@@ -75,9 +115,15 @@ impl ControlRpcHub {
         if let Some(existing) = self.remote_capabilities_ext() {
             return Some(existing);
         }
+        if self.is_closed() {
+            return None;
+        }
         let notified = self.peer_ext_notify.notified();
         if let Some(existing) = self.remote_capabilities_ext() {
             return Some(existing);
+        }
+        if self.is_closed() {
+            return None;
         }
         let _ = tokio::time::timeout(max_wait, notified).await;
         self.remote_capabilities_ext()
@@ -118,6 +164,23 @@ impl ControlRpcHub {
             .unwrap_or_else(|p| p.into_inner())
             .insert(probe_id, tx);
         rx
+    }
+
+    /// 在 `DiagProbeRequest` 发送失败或等待超时后显式移除 `probe_id`，防止慢链路累积泄漏等待表项。
+    pub fn remove_diag_probe_waiter(&self, probe_id: u64) -> bool {
+        self.diag_waiters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&probe_id)
+            .is_some()
+    }
+
+    /// 返回当前仍挂起在 `diag_waiters` 中的探针等待者数量（供诊断与回归单测断言零泄漏）。
+    pub fn pending_diag_waiter_count(&self) -> usize {
+        self.diag_waiters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len()
     }
 
     /// 注册一个等待 `SystemControlAck(LaunchApp)` 的一次性接收端。
@@ -221,6 +284,8 @@ impl ControlRpcHub {
 
     /// 当底层连接断开时立即唤醒全部挂起等待者，防止无意义卡等超时。
     pub fn fail_all(&self, reason: &str) {
+        self.closed.store(true, Ordering::Release);
+        self.peer_ext_notify.notify_waiters();
         for tx in self
             .apps_waiters
             .lock()
@@ -280,7 +345,12 @@ pub async fn query_remote_apps_over_transport(
     }
 }
 
-/// 优先请求 `ListAppsCatalogV2` 获取含英文名、运行态与窗口标题的增强目录；对旧版被控端平滑降级 `ListInstalledApps`。
+/// 严格基于 `PeerCapabilitiesExt(FEAT_APPS_CATALOG_V2)` 门禁请求增强应用目录 V2；
+///
+/// 设计原因与约束：
+/// - 存量 `<= v0.1.10` 被控端在 Plane 0 收到未知枚举变体 `ListAppsCatalogV2` 时会反序列化失败并直接关闭整个连接；
+/// - 因此仅当对端已明确宣告 `FEAT_APPS_CATALOG_V2` 时才发送 `ListAppsCatalogV2`，未上报扩展能力或未开启该位时
+///   零探测帧直连降级 `ListInstalledApps`，确保活跃远控视频会话与旧版主机 100% 零闪断。
 pub async fn query_remote_apps_v2_over_transport(
     transport: &dyn PeerTransport,
     rpc_hub: &ControlRpcHub,
@@ -288,24 +358,20 @@ pub async fn query_remote_apps_v2_over_transport(
     let maybe_ext = rpc_hub
         .wait_peer_capabilities_ext(Duration::from_millis(80))
         .await;
-    if let Some(ext) = &maybe_ext
-        && !ext.supports(FEAT_APPS_CATALOG_V2)
+    if !maybe_ext
+        .as_ref()
+        .is_some_and(|ext| ext.supports(FEAT_APPS_CATALOG_V2))
     {
         return query_remote_apps_over_transport(transport, rpc_hub).await;
     }
 
-    let v2_timeout = if maybe_ext.is_some() {
-        Duration::from_secs(5)
-    } else {
-        Duration::from_millis(1_200)
-    };
     let waiter = rpc_hub.register_apps_v2_waiter();
     if transport
         .send_control(&ControlMessage::ListAppsCatalogV2)
         .await
         .is_ok()
     {
-        match tokio::time::timeout(v2_timeout, waiter).await {
+        match tokio::time::timeout(Duration::from_secs(5), waiter).await {
             Ok(Ok(Ok(v2_apps))) => return Ok(normalize_remote_app_items_v2(v2_apps)),
             _ => {
                 if let Some(cached_v2) = rpc_hub.cached_apps_v2() {
@@ -313,6 +379,9 @@ pub async fn query_remote_apps_v2_over_transport(
                 }
             }
         }
+    }
+    if rpc_hub.is_closed() {
+        return Err(MobileError::network("远端连接在读取应用目录时已断开"));
     }
     query_remote_apps_over_transport(transport, rpc_hub).await
 }

@@ -333,7 +333,12 @@ impl MobileRemoteSession {
             }
         }
         let _ = AdaptiveDisplayState::default;
+        self.rpc_hub.reset_for_reconnect();
         if let Some(ext) = self.orchestrator.remote_capabilities_ext() {
+            self.runtime.lightweight_pool.record_peer_tier(
+                &self.target_endpoint(),
+                crate::runtime::control_rpc::PeerProtocolTier::ConfirmedV3(ext.clone()),
+            );
             self.rpc_hub.on_peer_capabilities_ext(ext);
             let _ = self
                 .orchestrator

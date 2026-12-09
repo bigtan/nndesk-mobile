@@ -231,11 +231,12 @@ impl MobileRemoteSession {
         let host_label = core
             .remote_host_name
             .unwrap_or_else(|| core.target_endpoint.short_label());
-        let capabilities = core
+        let mut capabilities = core
             .remote_capabilities
             .as_ref()
             .map(MobileHostCapabilities::from)
             .unwrap_or_default();
+        capabilities.supports_mobile_viewport_fit = self.peer_supports_mobile_viewport_fit();
         let frame_delay = core.telemetry.frame_delay_ms();
         let telemetry = MobileTelemetry {
             path_kind: MobileTransportPath::from(core.telemetry.path_kind),
@@ -398,7 +399,8 @@ impl MobileRemoteSession {
                 )),
             )
             .await;
-            if let Some(fit_params) = maybe_fit_restore
+            if self.peer_supports_mobile_viewport_fit()
+                && let Some(fit_params) = maybe_fit_restore
                 && is_full_control(self.orchestrator.snapshot().access_mode)
             {
                 let _ = tokio::time::timeout(
