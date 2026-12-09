@@ -363,10 +363,11 @@ pub fn is_service_takeover_ack(
             && detail.is_some_and(|text| text.contains("自动切换至服务托管")))
 }
 
-/// 构造诚实的会话遥测快照，严格透传底层传输层的真实 `path_kind`。
+/// 构造诚实的会话遥测快照，严格透传底层传输层的真实 `path_kind` 与 `remote_addr`。
 ///
 /// 设计原因与约束：切勿在 `TransportPathKind::Connecting` 阶段仅凭收到 RTT 心跳就伪造 `DirectLan`，
-/// 避免中继握手或打洞未完成期间向移动端 HUD 误报“LAN P2P”。
+/// 避免中继握手或打洞未完成期间向移动端 HUD 误报“LAN P2P”；同时对齐共享 `nndesk-domain` 的
+/// `TelemetrySnapshot` 新增地址字段，移动端暂不暴露本机出口 IP（`local_addr: None`）以保持零 ABI 变更。
 pub fn build_telemetry_snapshot(
     stats: &PeerConnectionStats,
     rtt_ms: u32,
@@ -392,6 +393,8 @@ pub fn build_telemetry_snapshot(
         codec,
         hw_accelerated: hw_accel,
         chroma: None,
+        remote_addr: stats.remote_addr.clone(),
+        local_addr: None,
     }
 }
 

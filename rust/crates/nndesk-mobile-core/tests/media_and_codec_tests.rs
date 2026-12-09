@@ -352,6 +352,7 @@ fn telemetry_snapshot_preserves_honest_connecting_path_kind_even_with_nonzero_rt
         packet_loss_pct: 0.0,
         tx_bitrate_kbps: 0,
         rx_bitrate_kbps: 0,
+        remote_addr: None,
     };
     let snap = build_telemetry_snapshot(
         &connecting_stats,
@@ -368,6 +369,8 @@ fn telemetry_snapshot_preserves_honest_connecting_path_kind_even_with_nonzero_rt
         "must not fabricate DirectLan when transport reports Connecting with non-zero RTT"
     );
     assert_eq!(snap.rtt_ms, 18);
+    assert_eq!(snap.remote_addr, None);
+    assert_eq!(snap.local_addr, None);
 
     let relay_stats = PeerConnectionStats {
         path_kind: TransportPathKind::Relay,
@@ -375,6 +378,7 @@ fn telemetry_snapshot_preserves_honest_connecting_path_kind_even_with_nonzero_rt
         packet_loss_pct: 0.5,
         tx_bitrate_kbps: 0,
         rx_bitrate_kbps: 0,
+        remote_addr: Some("relay.example.com".to_owned()),
     };
     let relay_snap = build_telemetry_snapshot(
         &relay_stats,
@@ -387,4 +391,5 @@ fn telemetry_snapshot_preserves_honest_connecting_path_kind_even_with_nonzero_rt
     );
     assert_eq!(relay_snap.path_kind, TransportPathKind::Relay);
     assert_eq!(relay_snap.rtt_ms, 42);
+    assert_eq!(relay_snap.remote_addr.as_deref(), Some("relay.example.com"));
 }
