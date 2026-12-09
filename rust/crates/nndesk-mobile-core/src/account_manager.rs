@@ -197,6 +197,14 @@ impl MobileAccountManager {
         }
     }
 
+    /// 查询当前账号是否处于兼容旧版服务端的只读列表降级模式。
+    pub fn is_legacy_server_mode(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .legacy_server_mode
+    }
+
     /// 提取自建服务器通告的自定义中继 URL 与 QAD 证书提示，供 Iroh 端点热切换使用。
     pub fn advertised_custom_relay(&self) -> (Option<String>, CustomRelayHint) {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -413,12 +421,20 @@ impl MobileAccountManager {
         Ok(())
     }
 
+    /// 清空本地内存账号状态与加密 Vault 凭据，并同步归零旧版服务端降级标记及发现的自建中继/QAD 证书元数据。
+    ///
+    /// 设计原因与约束：退出登录或令牌失效后若残留 `discovered_relay_url` / `discovered_cert_pem` / `legacy_server_mode`，
+    /// 会导致退出后传输端点继续固定在旧服务器中继，或下次登录新服时沿用错误的降级标志。
     async fn clear_local_session(&self) -> Result<(), MobileError> {
         {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             guard.session = None;
+            guard.discovered_relay_url = None;
+            guard.discovered_quic_port = None;
+            guard.discovered_cert_pem = None;
             guard.synced_host_count = 0;
             guard.last_synced_unix_secs = None;
+            guard.legacy_server_mode = false;
             guard.peer_hints.clear();
             guard.trusted_host_endpoints.clear();
         }

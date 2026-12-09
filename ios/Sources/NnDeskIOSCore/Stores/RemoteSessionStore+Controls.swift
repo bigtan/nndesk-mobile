@@ -288,19 +288,38 @@ extension RemoteSessionStore {
 
     /// 主动请求被控端启用高权限系统服务以解除 Windows UIPI / 锁屏安全桌面拦截。
     ///
-    /// 设计原因与约束：观看模式或已有在途请求时直接拦截，避免重复触发远端 UAC 弹窗。
+    /// 设计原因与约束：
+    /// - 观看模式或已有在途请求时直接拦截，避免重复触发远端 UAC 弹窗；
+    /// - 请求发出后启动受 `connectGeneration` 守卫的 30 秒自动复位定时器，若远端未回执 `SystemControlAck`
+    ///   （例如用户直接关闭远端 UAC 提示或网络丢包），超时后自动解除 `inputElevationInFlight`，防止按钮永久卡在「等待确认…」。
     public func requestInputElevation() async {
         guard snapshot.grantedFullControl, snapshot.interactionMode != .viewOnly else {
             onToast?("当前处于观看模式，请先切换为控制模式后再请求启用高权限控制", .info)
             return
         }
         guard !inputElevationInFlight, let client else { return }
+        let expectedGeneration = connectGeneration
         inputElevationInFlight = true
+        cancelInputElevationTimeout()
         do {
             try await client.requestInputElevation()
+            guard connectGeneration == expectedGeneration else { return }
             onToast?("已请求启用被控端系统服务，请在远端确认提权提示…", .info)
+            let timeout = inputElevationTimeoutDuration
+            inputElevationTimeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: timeout)
+                guard !Task.isCancelled,
+                      let self,
+                      self.connectGeneration == expectedGeneration,
+                      self.inputElevationInFlight
+                else { return }
+                self.inputElevationInFlight = false
+                self.inputElevationTimeoutTask = nil
+            }
         } catch {
+            guard connectGeneration == expectedGeneration else { return }
             inputElevationInFlight = false
+            cancelInputElevationTimeout()
             onToast?(LiveRustTypeMappers.describeError(error), .error)
         }
     }

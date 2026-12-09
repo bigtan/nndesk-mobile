@@ -68,6 +68,8 @@ public final class MockRemoteSessionClient: RemoteSessionClientProtocol, @unchec
     public private(set) var requestInputElevationCallCount: Int = 0
     public private(set) var reconnectCallCount: Int = 0
     public private(set) var disconnectCallCount: Int = 0
+    /// 供并发竞态回归测试注入 `reconnect()` 异步挂起延迟（毫秒）。
+    public var reconnectDelayMs: Int = 0
     public private(set) var sentHidEvents: [(Int32, Bool, Int32)] = []
     public private(set) var sentUnicodeTexts: [String] = []
     public private(set) var sentMouseButtons: [(RemoteMouseButton, Bool)] = []
@@ -204,7 +206,11 @@ public final class MockRemoteSessionClient: RemoteSessionClientProtocol, @unchec
     }
     public func sendClipboardText(_ text: String) async throws {}
     public func reconnect() async throws -> SessionSnapshot {
-        lock.withLock {
+        let delayMs = lock.withLock { reconnectDelayMs }
+        if delayMs > 0 {
+            try? await Task.sleep(for: .milliseconds(delayMs))
+        }
+        return lock.withLock {
             reconnectCallCount += 1
             return currentSnapshot
         }

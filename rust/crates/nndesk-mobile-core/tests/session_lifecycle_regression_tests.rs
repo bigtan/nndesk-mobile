@@ -13,7 +13,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use nndesk_application::ports::transport::{PeerTransport, TransportEndpoint};
@@ -22,6 +22,7 @@ use nndesk_mobile_core::{
     MobileAuthKind, MobileConnectRequest, MobileCoreRuntime, MobileCursorSnapshot,
     MobileInteractionMode, MobileMasterKeyProvider, MobileQualityPreset, MobileRuntimeConfig,
     MobileSessionListener, MobileSessionPhase, MobileSessionSnapshot,
+    session::lifecycle::{SERVICE_TAKEOVER_PENDING_TTL, is_service_takeover_deadline_active},
 };
 use nndesk_protocol::{
     AuthMethod, ControlMessage, DisplayDescriptor, HostPlatformCapabilities, StreamNegotiation,
@@ -330,6 +331,27 @@ fn host_service_takeover_and_request_input_elevation_auto_reconnect_cleanly() {
             .await
             .expect("clean disconnect");
     });
+}
+
+#[test]
+fn service_takeover_pending_deadline_expires_after_15s_ttl() {
+    assert_eq!(SERVICE_TAKEOVER_PENDING_TTL, Duration::from_secs(15));
+    let armed_at = Instant::now();
+    let deadline = Some(armed_at + SERVICE_TAKEOVER_PENDING_TTL);
+
+    assert!(!is_service_takeover_deadline_active(None, armed_at));
+    assert!(is_service_takeover_deadline_active(deadline, armed_at));
+    assert!(is_service_takeover_deadline_active(
+        deadline,
+        armed_at + SERVICE_TAKEOVER_PENDING_TTL
+    ));
+    assert!(
+        !is_service_takeover_deadline_active(
+            deadline,
+            armed_at + SERVICE_TAKEOVER_PENDING_TTL + Duration::from_millis(1)
+        ),
+        "unfulfilled HostServiceTakeover notice must expire after 15s TTL"
+    );
 }
 
 async fn complete_handshake(peer: &dyn PeerTransport) {

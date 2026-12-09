@@ -20,6 +20,12 @@ pub struct LockFreeStereoRingBuffer {
     capacity: usize,
     write_pos: AtomicUsize,
     read_pos: AtomicUsize,
+    /// 生产者请求丢弃的逻辑写游标水位（仅由生产者更新，避免跨线程并发写 `read_pos` 导致数据竞争）。
+    discard_until: AtomicUsize,
+    /// 生产者单调递增的清空代次（与 `acked_clear_gen` 配对，免疫 32 位 `usize` 回绕）。
+    clear_gen: AtomicUsize,
+    /// 消费者最近确认的清空代次（仅由消费者更新）。
+    acked_clear_gen: AtomicUsize,
 }
 
 // SAFETY: 生产者独占更新 `write_pos`（由 `MobileAudioEngine::playback` 互斥锁串行化），
@@ -37,14 +43,48 @@ impl LockFreeStereoRingBuffer {
             capacity,
             write_pos: AtomicUsize::new(0),
             read_pos: AtomicUsize::new(0),
+            discard_until: AtomicUsize::new(0),
+            clear_gen: AtomicUsize::new(0),
+            acked_clear_gen: AtomicUsize::new(0),
         }
     }
 
-    /// 返回当前环形缓冲内可读的 `f32` 样本总数快照。
+    /// 生产者侧无锁标记清空当前已入队的全部历史样本，由消费者在下一次拉取前原子前推 `read_pos` 跳过。
+    ///
+    /// 设计原因与约束：
+    /// - SPSC 环形缓冲严禁生产者直接改写 `read_pos`，否则会与正在读取旧槽位的硬实时音频消费线程产生数据竞争；
+    /// - 记录 `discard_until = write_pos` 并递增 `clear_gen` 可在 100% 无锁与内存安全的前提下令静音前积压样本立即失效，
+    ///   防止解除静音瞬间回放最多 160ms 的静音前陈旧 PCM 爆发音。
+    pub fn clear(&self) {
+        let w = self.write_pos.load(Ordering::Relaxed);
+        self.discard_until.store(w, Ordering::Release);
+        self.clear_gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// 返回当前环形缓冲内有效可读的 `f32` 样本总数快照（已扣除待消费者跳过的静音清空区间）。
     pub fn available_read(&self) -> usize {
-        let w = self.write_pos.load(Ordering::Acquire);
         let r = self.read_pos.load(Ordering::Relaxed);
-        w.wrapping_sub(r).min(self.capacity)
+        let current_clear_gen = self.clear_gen.load(Ordering::Acquire);
+        let acked = self.acked_clear_gen.load(Ordering::Relaxed);
+        let discard = if current_clear_gen != acked {
+            Some(self.discard_until.load(Ordering::Acquire))
+        } else {
+            None
+        };
+        let w = self.write_pos.load(Ordering::Acquire);
+        let avail = w.wrapping_sub(r).min(self.capacity);
+        let effective_r = match discard {
+            Some(target) => {
+                let skip = target.wrapping_sub(r);
+                if skip > 0 && skip <= avail {
+                    target
+                } else {
+                    r
+                }
+            }
+            None => r,
+        };
+        w.wrapping_sub(effective_r).min(self.capacity)
     }
 
     /// 生产者侧无锁推入双声道交错 `f32` 样本切片；空间不足时仅写入可容纳的完整双声道帧前缀，绝不阻塞网络接收线程。
@@ -85,7 +125,20 @@ impl LockFreeStereoRingBuffer {
         if max_aligned == 0 {
             return 0;
         }
-        let r = self.read_pos.load(Ordering::Relaxed);
+        let mut r = self.read_pos.load(Ordering::Relaxed);
+        let current_clear_gen = self.clear_gen.load(Ordering::Acquire);
+        if current_clear_gen != self.acked_clear_gen.load(Ordering::Relaxed) {
+            let discard = self.discard_until.load(Ordering::Acquire);
+            let w_clear = self.write_pos.load(Ordering::Acquire);
+            let avail_clear = w_clear.wrapping_sub(r).min(self.capacity);
+            let skip = discard.wrapping_sub(r);
+            if skip > 0 && skip <= avail_clear {
+                r = discard;
+                self.read_pos.store(r, Ordering::Release);
+            }
+            self.acked_clear_gen
+                .store(current_clear_gen, Ordering::Relaxed);
+        }
         let w = self.write_pos.load(Ordering::Acquire);
         let avail = w.wrapping_sub(r).min(self.capacity);
         let to_read = avail.min(max_aligned) & !1;

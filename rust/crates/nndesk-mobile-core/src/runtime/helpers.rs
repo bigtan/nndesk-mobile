@@ -250,6 +250,14 @@ impl MobileCoreRuntime {
         Ok(self.account.snapshot())
     }
 
+    /// 退出自建服账号并重置底层中继策略：先吊销服务端主控信任与本地凭据，
+    /// 再立即调用 `reapply_custom_relay_if_needed` 解除端点对已退出服务器中继及 QAD 证书的绑定。
+    pub(crate) async fn logout_account_inner(&self) -> Result<(), MobileError> {
+        self.account.logout().await?;
+        self.reapply_custom_relay_if_needed().await;
+        Ok(())
+    }
+
     /// 刷新已登录账号设备列表：先尝试刷新健康证书元数据并热重绑自定义中继，
     /// 再采样重绑后的最新 UDP 端口与 QAD 地址上报服务端，避免上报旧套接字端口。
     pub(crate) async fn sync_account_devices_inner(
@@ -468,6 +476,21 @@ impl MobileCoreRuntime {
             .current_transport()
             .apply_relay_policy_with_hint(policy, hint)
             .await;
+    }
+
+    /// 返回当前账号管理器对外通告的自建中继 URL 与 QAD 证书提示（仅 Rust 侧测试/诊断观测，不导出至 UniFFI）。
+    pub fn advertised_custom_relay(&self) -> (Option<String>, CustomRelayHint) {
+        self.account.advertised_custom_relay()
+    }
+
+    /// 返回当前账号是否处于兼容旧版服务端只读降级模式（仅 Rust 侧测试/诊断观测，不导出至 UniFFI）。
+    pub fn is_legacy_server_mode(&self) -> bool {
+        self.account.is_legacy_server_mode()
+    }
+
+    /// 返回当前底层传输端点生效的 `CustomRelayHint` 快照（仅 Rust 侧测试/诊断观测，不导出至 UniFFI）。
+    pub fn active_transport_custom_relay_hint(&self) -> CustomRelayHint {
+        self.transport_hub.current_transport().custom_relay_hint()
     }
 }
 

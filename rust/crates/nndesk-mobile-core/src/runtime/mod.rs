@@ -234,7 +234,7 @@ impl MobileCoreRuntime {
     /// 退出账号登录并立即从服务端吊销本机免密主控信任。
     pub async fn logout_account(self: Arc<Self>) -> Result<(), MobileError> {
         let rt = Arc::clone(&self);
-        self.spawn_on_tokio(async move { rt.account.logout().await })
+        self.spawn_on_tokio(async move { rt.logout_account_inner().await })
             .await
     }
 

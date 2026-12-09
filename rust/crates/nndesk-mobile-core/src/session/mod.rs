@@ -7,9 +7,12 @@ pub mod controls;
 pub mod lifecycle;
 pub mod pumps;
 
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicU32},
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32},
+    },
+    time::Instant,
 };
 
 use nndesk_application::ViewerSessionOrchestrator;
@@ -45,7 +48,7 @@ pub struct MobileRemoteSession {
     pub(crate) rpc_hub: Arc<ControlRpcHub>,
     pub(crate) session_closed_cancel: CancellationToken,
     pub(crate) closed_by_user: AtomicBool,
-    pub(crate) service_takeover_pending: AtomicBool,
+    pub(crate) service_takeover_deadline: Mutex<Option<Instant>>,
     pub(crate) service_takeover_reconnecting: AtomicBool,
     pub(crate) service_takeover_attempt: AtomicU32,
     pub(crate) service_takeover_in_flight: AtomicBool,

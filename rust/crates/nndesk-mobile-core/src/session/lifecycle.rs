@@ -8,7 +8,7 @@ use std::{
         Arc, LazyLock, RwLock, Weak,
         atomic::{AtomicI64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use nndesk_application::{
@@ -36,6 +36,15 @@ use crate::{
 };
 
 pub(crate) static NEXT_SESSION_HANDLE: AtomicI64 = AtomicI64::new(1);
+/// 被控端宣告 `HostServiceTakeover` 后允许静默转入服务接管重连的最大等待窗口（15 秒）。
+///
+/// 设计原因与约束：有界 TTL 确保偶发未兑现的移交通知自动过期，绝不会在数分钟后劫持无关的 `SessionClosing` 或断流错误。
+pub const SERVICE_TAKEOVER_PENDING_TTL: Duration = Duration::from_secs(15);
+
+/// 判断服务接管待命截止时刻在给定 `now` 是否仍处于有效窗口内（纯函数供确定性边界单测复用）。
+pub fn is_service_takeover_deadline_active(deadline: Option<Instant>, now: Instant) -> bool {
+    deadline.is_some_and(|until| now <= until)
+}
 pub(crate) static SESSION_MEDIA_REGISTRY: LazyLock<
     RwLock<BTreeMap<i64, Weak<SessionMediaEngine>>>,
 > = LazyLock::new(|| RwLock::new(BTreeMap::new()));
@@ -333,9 +342,39 @@ impl MobileRemoteSession {
         launch_remote_app_over_transport(transport.as_ref(), &self.rpc_hub, app).await
     }
 
+    /// 记录被控端 `HostServiceTakeover` 移交通知的 15 秒有界截止时刻。
+    ///
+    /// 设计原因与约束：用 `Instant + SERVICE_TAKEOVER_PENDING_TTL` 替代无界布尔标志，
+    /// 避免未兑现的服务切换预告长期滞留并在后续劫持无关的远端关闭原因。
+    pub(crate) fn arm_service_takeover_deadline(&self) {
+        let mut guard = self
+            .service_takeover_deadline
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *guard = Some(Instant::now() + SERVICE_TAKEOVER_PENDING_TTL);
+    }
+
+    /// 原子消费服务接管待命截止时刻，仅在未超过 15 秒 TTL 时返回 `true`。
+    pub(crate) fn take_valid_service_takeover_deadline(&self) -> bool {
+        let deadline = self
+            .service_takeover_deadline
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        is_service_takeover_deadline_active(deadline, Instant::now())
+    }
+
+    /// 显式清空服务接管待命截止时刻（在断流重连、远端终态失败与主动断开时调用，阻断跨代次残留）。
+    pub(crate) fn clear_service_takeover_deadline(&self) {
+        *self
+            .service_takeover_deadline
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
     /// 处理远端主动下发的 `ControlMessage::SessionClosing { reason }`：
     /// - 本地主动退出期间直接忽略；
-    /// - 若此前已收到 `HostServiceTakeover` 移交通知，则转入非破坏服务接管自动重连而不报红框；
+    /// - 若此前已收到 `HostServiceTakeover` 移交通知且尚未超过 15 秒 TTL，则转入非破坏服务接管自动重连而不报红框；
     /// - 否则保留 `remote_failure = Some(reason)`、切为 `MobileSessionPhase::Failed` 并回调 `on_session_error`，
     ///   杜绝 Windows 锁屏（`0x80070005`）等远端关闭原因被静默吞掉并错退回控制台。
     pub(crate) async fn on_remote_session_closing(
@@ -352,7 +391,7 @@ impl MobileRemoteSession {
         if snap.generation != closing_gen || snap.phase.is_terminal() {
             return;
         }
-        if self.service_takeover_pending.swap(false, Ordering::AcqRel) {
+        if self.take_valid_service_takeover_deadline() {
             self.begin_service_takeover_reconnect().await;
             return;
         }
@@ -368,6 +407,7 @@ impl MobileRemoteSession {
         if self.closed_by_user.load(Ordering::Acquire) {
             return;
         }
+        self.clear_service_takeover_deadline();
         self.service_takeover_reconnecting
             .store(false, Ordering::Release);
         self.service_takeover_attempt.store(0, Ordering::Release);
@@ -499,7 +539,11 @@ impl MobileRemoteSession {
     }
 
     /// 底层控制流意外中断时按代次触发自动平滑重连。
-    /// 若排队等待单飞锁期间已由 `notify_network_changed` 推进至新代次，锁内二次校验会自动跳过重复重连。
+    ///
+    /// 设计原因与约束：
+    /// - 若排队等待单飞锁期间已由 `notify_network_changed` 推进至新代次，锁内二次校验会自动跳过重复重连；
+    /// - 若重连失败，必须统一走 `fail_session_from_remote` 完整回收 `session_closed_cancel`、`orchestrator`、
+    ///   `active_sessions` 与 `SESSION_MEDIA_REGISTRY`，严禁仅覆写 `mirror.remote_failure` 而泄漏会话资源。
     pub(crate) async fn on_transport_dropped(
         self: &Arc<Self>,
         dropped_gen: SessionGeneration,
@@ -514,7 +558,7 @@ impl MobileRemoteSession {
         if snap.generation != dropped_gen || snap.phase.is_terminal() {
             return;
         }
-        if self.service_takeover_pending.swap(false, Ordering::AcqRel) {
+        if self.take_valid_service_takeover_deadline() {
             self.begin_service_takeover_reconnect().await;
             return;
         }
@@ -524,13 +568,7 @@ impl MobileRemoteSession {
             .trigger_network_reconnect_inner(Some(dropped_gen))
             .await
         {
-            let detail = err.to_string();
-            {
-                let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
-                guard.remote_failure = Some(detail.clone());
-            }
-            self.emit_snapshot_changed();
-            self.listener.on_session_error(detail);
+            self.fail_session_from_remote(err.to_string()).await;
         }
     }
 
@@ -560,6 +598,7 @@ impl MobileRemoteSession {
         {
             return Ok(());
         }
+        self.clear_service_takeover_deadline();
         self.runtime
             .lightweight_pool
             .evict(&self.target_endpoint())
@@ -644,8 +683,7 @@ impl MobileRemoteSession {
         reason: &str,
     ) -> Result<(), MobileError> {
         self.closed_by_user.store(true, Ordering::Release);
-        self.service_takeover_pending
-            .store(false, Ordering::Release);
+        self.clear_service_takeover_deadline();
         self.service_takeover_reconnecting
             .store(false, Ordering::Release);
         self.service_takeover_attempt.store(0, Ordering::Release);

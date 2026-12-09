@@ -152,9 +152,7 @@ async fn handle_inbound_control(
                 session.rpc_hub.on_launch_app_ack(accepted, detail.clone());
             }
             if is_service_takeover_ack(action, accepted, detail.as_deref()) {
-                session
-                    .service_takeover_pending
-                    .store(true, Ordering::Release);
+                session.arm_service_takeover_deadline();
             }
             session
                 .listener

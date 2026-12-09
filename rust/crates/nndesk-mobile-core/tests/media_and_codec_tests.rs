@@ -262,10 +262,37 @@ fn muted_audio_engine_short_circuits_opus_decode_and_recovers_after_seq_jump() {
     let audio = MobileAudioEngine::new();
     let mut stereo_enc = OpusAudioEncoder::new_system_stereo().expect("stereo enc");
     let mut opus_pkt = Vec::new();
+    let mut left = vec![1.0_f32; 960];
+    let mut right = vec![1.0_f32; 960];
+
+    // 0. 未静音态先积压 4 帧有效 PCM 到播放环，随后静音再立刻解除静音：
+    //    `set_local_muted(true)` 必须同步清空 `playback_ring`，解除静音后不得爆出静音前陈旧残音
+    for seq in 1..=4u32 {
+        let mut pcm = Vec::with_capacity(OPUS_FRAME_SAMPLES_PER_CHANNEL * 2);
+        for i in 0..OPUS_FRAME_SAMPLES_PER_CHANNEL {
+            let phase = 2.0 * PI * 440.0 * ((seq as usize * 480 + i) as f32) / 48_000.0;
+            let sample = phase.sin() * 0.65;
+            pcm.push(sample);
+            pcm.push(sample);
+        }
+        stereo_enc
+            .encode_10ms_frame(&pcm, &mut opus_pkt)
+            .expect("encode pre-mute frame");
+        audio.push_opus_packet(seq, 2, 10, &opus_pkt);
+    }
+    audio.set_local_muted(true);
+    audio.set_local_muted(false);
+    let popped_stale = audio.pull_playback_f32_planar(&mut left, &mut right);
+    assert_eq!(
+        popped_stale, 0,
+        "set_local_muted(true) must drain pre-mute PCM from playback_ring so unmuting never plays a stale burst"
+    );
+    assert!(left.iter().all(|&s| s == 0.0));
+    assert!(right.iter().all(|&s| s == 0.0));
 
     // 1. 静音态推入多包有效 Opus 帧：必须直接短路跳过解码，无锁播放环保持 0 帧输出
     audio.set_local_muted(true);
-    for seq in 1..=6u32 {
+    for seq in 10..=15u32 {
         let mut pcm = Vec::with_capacity(OPUS_FRAME_SAMPLES_PER_CHANNEL * 2);
         for i in 0..OPUS_FRAME_SAMPLES_PER_CHANNEL {
             let phase = 2.0 * PI * 440.0 * ((seq as usize * 480 + i) as f32) / 48_000.0;
@@ -279,8 +306,8 @@ fn muted_audio_engine_short_circuits_opus_decode_and_recovers_after_seq_jump() {
         audio.push_opus_packet(seq, 2, 10, &opus_pkt);
     }
 
-    let mut left = vec![1.0_f32; 960];
-    let mut right = vec![1.0_f32; 960];
+    left.fill(1.0);
+    right.fill(1.0);
     let popped_while_muted = audio.pull_playback_f32_planar(&mut left, &mut right);
     assert_eq!(
         popped_while_muted, 0,

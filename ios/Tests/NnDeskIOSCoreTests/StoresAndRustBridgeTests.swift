@@ -518,4 +518,45 @@ final class StoresAndRustBridgeTests: XCTestCase {
         XCTAssertEqual(store.snapshot.phase, .streaming)
         XCTAssertNotNil(store.activeSessionHandle)
     }
+
+    /// 验证 `reconnect()` 挂起期间用户调用 `disconnect()` 退出后，迟到返回绝不会复活幽灵会话；
+    /// 同时验证 `requestInputElevation()` 在未收到 `SystemControlAck` 时按超时自动复位 `inputElevationInFlight`。
+    @MainActor
+    func testDisconnectDuringInFlightReconnectPreventsZombieSessionAndElevationAutoResets() async throws {
+        let mockBackend = MockMobileBackend()
+        let store = RemoteSessionStore(backend: mockBackend)
+        store.inputElevationTimeoutDuration = .milliseconds(60)
+
+        let connected = await store.connect(SessionConnectRequest(ticketOrEndpoint: "ep-reconnect-race"))
+        XCTAssertTrue(connected)
+        XCTAssertEqual(mockBackend.sessionConnectCallCount, 1)
+        let activeClient = try XCTUnwrap(mockBackend.lastSessionClient)
+
+        // 1. 验证提权请求无回执时 30s（测试覆写为 60ms）后自动复位，防止按钮永久卡在「等待确认…」
+        await store.requestInputElevation()
+        XCTAssertTrue(store.inputElevationInFlight)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(
+            store.inputElevationInFlight,
+            "inputElevationInFlight must auto-reset after timeout when no SystemControlAck arrives"
+        )
+
+        // 2. 验证 activeClient.reconnect() 异步挂起期间调用 disconnect() 不会触发 reconnectFreshFromLastRequest 复活新会话
+        activeClient.reconnectDelayMs = 80
+        let reconnectTask = Task {
+            await store.reconnect()
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        await store.disconnect(reason: "user_exit_mid_reconnect")
+        await reconnectTask.value
+
+        XCTAssertEqual(
+            mockBackend.sessionConnectCallCount,
+            1,
+            "disconnect() during suspended reconnect() must never resurrect a new session"
+        )
+        XCTAssertEqual(store.snapshot.phase, .closed)
+        XCTAssertNil(store.activeSessionHandle)
+        XCTAssertFalse(activeClient.videoSinkAttached)
+    }
 }

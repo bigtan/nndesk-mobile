@@ -269,7 +269,7 @@ impl MobileRemoteSession {
             rpc_hub,
             session_closed_cancel: session_closed_cancel.clone(),
             closed_by_user: std::sync::atomic::AtomicBool::new(false),
-            service_takeover_pending: std::sync::atomic::AtomicBool::new(false),
+            service_takeover_deadline: std::sync::Mutex::new(None),
             service_takeover_reconnecting: std::sync::atomic::AtomicBool::new(false),
             service_takeover_attempt: std::sync::atomic::AtomicU32::new(0),
             service_takeover_in_flight: std::sync::atomic::AtomicBool::new(false),

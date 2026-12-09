@@ -47,8 +47,12 @@ public final class RemoteSessionStore {
     var backend: (any MobileBackendProtocol)?
     var client: (any RemoteSessionClientProtocol)?
     var lastConnectRequest: SessionConnectRequest?
-    /// 单调递增的连接代次守卫：防止建连握手期间用户点击「取消」或切换设备后迟到成功结果劫持会话状态与音频。
-    private var connectGeneration: UInt64 = 0
+    /// 单调递增的连接代次守卫：防止建连握手或断线重连期间用户点击「取消」或切换设备后迟到结果劫持会话状态与音频。
+    var connectGeneration: UInt64 = 0
+    /// 提权请求等待远端 `SystemControlAck` 回执的超时自动复位任务（防按钮永久卡在「等待确认…」）。
+    var inputElevationTimeoutTask: Task<Void, Never>?
+    /// 提权请求未收到回执时的自动复位超时时长（默认 30 秒，供单元测试注入短超时）。
+    var inputElevationTimeoutDuration: Duration = .seconds(30)
 
     var gestureMachine = PointerGestureMachine()
     var stickyMachine = StickyModifierMachine()
@@ -87,6 +91,7 @@ public final class RemoteSessionStore {
 
         connectGeneration &+= 1
         let activeGeneration = connectGeneration
+        cancelInputElevationTimeout()
         isMinimized = false
         inputElevationRequired = false
         inputElevationInFlight = false
@@ -191,7 +196,9 @@ public final class RemoteSessionStore {
     /// - 当会话已落入终态（`.failed` / `.closed`）或句柄为空时，旧 Rust 会话对象内的 `session_closed_cancel`
     ///   已不可逆触发，直接调 `existingClient.reconnect()` 会落入无动作空转；
     /// - 因此必须先销毁终态 `client` 与媒体引擎绑定，再以 `lastConnectRequest` 重新走 `connect(_:)` 全新握手，
-    ///   彻底根治失败卡片上「重新连接」按钮点击无反应的 P0 缺陷。
+    ///   彻底根治失败卡片上「重新连接」按钮点击无反应的 P0 缺陷；
+    /// - 在 `await activeClient.reconnect()` 前捕获 `connectGeneration`，挂起返回及 `catch` 均立即校验代次，
+    ///   杜绝用户在重连途中退出或切换设备后迟到结果复活幽灵会话。
     public func reconnect() async {
         if client == nil || snapshot.phase == .failed || snapshot.phase == .closed {
             teardownTerminalClient()
@@ -199,9 +206,11 @@ public final class RemoteSessionStore {
             return
         }
         guard let activeClient = client else { return }
+        let expectedGeneration = connectGeneration
         releaseAllModifiersAndLocks()
         do {
             let next = try await activeClient.reconnect()
+            guard connectGeneration == expectedGeneration else { return }
             if next.phase == .failed || next.phase == .closed {
                 teardownTerminalClient()
                 await reconnectFreshFromLastRequest()
@@ -212,6 +221,7 @@ public final class RemoteSessionStore {
                 activeClient.attachVideoSink()
             }
         } catch {
+            guard connectGeneration == expectedGeneration else { return }
             if snapshot.phase == .failed || snapshot.phase == .closed {
                 teardownTerminalClient()
             }
@@ -220,8 +230,9 @@ public final class RemoteSessionStore {
     }
 
     public func disconnect(reason: String = "user_exit") async {
-        // 递增连接代次，立即作废仍在握手途中的任何 `connect()` 异步任务。
+        // 递增连接代次，立即作废仍在握手或重连途中的任何异步任务。
         connectGeneration &+= 1
+        cancelInputElevationTimeout()
         isMinimized = false
         inputElevationRequired = false
         inputElevationInFlight = false
@@ -473,6 +484,7 @@ public final class RemoteSessionStore {
             activeDrawer = .none
             virtualMouseVisible = false
             isMinimized = false
+            cancelInputElevationTimeout()
             inputElevationRequired = false
             inputElevationInFlight = false
             serviceTakeoverReconnecting = false
@@ -502,6 +514,7 @@ public final class RemoteSessionStore {
 
         switch action {
         case "HostServiceTakeover":
+            cancelInputElevationTimeout()
             inputElevationInFlight = false
             if accepted {
                 inputElevationRequired = false
@@ -515,6 +528,7 @@ public final class RemoteSessionStore {
             if accepted {
                 inputElevationRequired = false
                 if let text = nonEmptyDetail, text.contains("自动切换至服务托管") {
+                    cancelInputElevationTimeout()
                     inputElevationInFlight = false
                     serviceTakeoverReconnecting = true
                     onToast?(text, .info)
@@ -524,12 +538,14 @@ public final class RemoteSessionStore {
                 if isPassiveProbe {
                     inputElevationRequired = true
                 } else {
+                    cancelInputElevationTimeout()
                     inputElevationInFlight = false
                     onToast?(nonEmptyDetail ?? "未能启用高权限控制", .warning)
                 }
             }
 
         case "EnableHostService":
+            cancelInputElevationTimeout()
             inputElevationInFlight = false
             if accepted {
                 inputElevationRequired = false
@@ -543,6 +559,12 @@ public final class RemoteSessionStore {
                 onToast?(nonEmptyDetail, .warning)
             }
         }
+    }
+
+    /// 取消并清理在途提权超时保护任务，避免旧定时器误复位后续新一轮提权请求状态。
+    func cancelInputElevationTimeout() {
+        inputElevationTimeoutTask?.cancel()
+        inputElevationTimeoutTask = nil
     }
 
     /// 释放已进入终态（`.failed` / `.closed`）的客户端句柄与音视频管线资源。

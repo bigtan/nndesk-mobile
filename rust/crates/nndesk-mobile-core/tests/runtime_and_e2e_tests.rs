@@ -531,3 +531,116 @@ fn login_and_sync_gracefully_complete_when_legacy_server_returns_http_422_on_reg
         "legacy server without controller registration must keep same_account_trusted = false"
     );
 }
+
+#[test]
+fn logout_clears_advertised_custom_relay_legacy_mode_and_transport_hint() {
+    let dir = tempdir().expect("tempdir");
+    let keystore = Arc::new(MemoryKeystoreMock::default());
+    let rt = MobileCoreRuntime::create(
+        MobileRuntimeConfig {
+            files_dir: dir.path().join("files").to_string_lossy().into_owned(),
+            cache_dir: dir.path().join("cache").to_string_lossy().into_owned(),
+            device_name: "iPhone LogoutRelay".to_owned(),
+            client_os: Some("ios".to_owned()),
+        },
+        keystore,
+    )
+    .expect("create runtime");
+
+    let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let sys = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        sys.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            addr_tx.send(listener.local_addr().unwrap()).unwrap();
+            while let Ok(Ok((mut sock, _))) =
+                tokio::time::timeout(Duration::from_secs(6), listener.accept()).await
+            {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let first_line = req_str.lines().next().unwrap_or("");
+
+                let (status, content_type, body) = if first_line.starts_with("POST /api/v1/auth/login")
+                {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"token":"tok_logout_1","expires_at":"2030-01-01T00:00:00Z","user":{"id":"u_lo","username":"kong"}}"#
+                            .to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/v1/health") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"status":"ok","version":"0.1.0","relay_url":"http://127.0.0.1:3340","relay_quic_port":7842,"relay_quic_cert_pem":null,"embedded_relay_enabled":true,"registration_mode":"open"}"#
+                            .to_owned(),
+                    )
+                } else if first_line.starts_with("POST /api/v1/devices/register") {
+                    (
+                        "422 Unprocessable Entity",
+                        "text/plain; charset=utf-8",
+                        "os: unknown variant `ios`".to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/v1/devices") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"devices":[]}"#.to_owned(),
+                    )
+                } else {
+                    ("200 OK", "application/json", r#"{"ok":true}"#.to_owned())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+    });
+
+    let srv_addr = addr_rx.recv().unwrap();
+    let base_url = format!("http://{srv_addr}");
+
+    let snap = pollster_block_on(Arc::clone(&rt).login_account(
+        base_url,
+        "kong".to_owned(),
+        "secret123".to_owned(),
+    ))
+    .expect("login");
+    assert!(snap.signed_in);
+    assert!(
+        rt.is_legacy_server_mode(),
+        "legacy 422 register fallback must set legacy_server_mode = true"
+    );
+    let (adv_before, hint_before) = rt.advertised_custom_relay();
+    assert_eq!(adv_before.as_deref(), Some("http://127.0.0.1:3340"));
+    assert_eq!(hint_before.quic_port, Some(7842));
+    assert_eq!(rt.active_transport_custom_relay_hint().quic_port, Some(7842));
+
+    pollster_block_on(Arc::clone(&rt).logout_account()).expect("logout");
+
+    assert!(
+        !rt.is_legacy_server_mode(),
+        "logout must reset legacy_server_mode back to false"
+    );
+    let (adv_after, hint_after) = rt.advertised_custom_relay();
+    assert_eq!(
+        adv_after, None,
+        "logout must clear discovered/advertised custom relay URL"
+    );
+    assert_eq!(
+        hint_after,
+        CustomRelayHint::default(),
+        "logout must clear discovered QAD port and cert hint"
+    );
+    assert_eq!(
+        rt.active_transport_custom_relay_hint(),
+        CustomRelayHint::default(),
+        "logout must reapply relay policy so transport endpoint drops stale QAD hint"
+    );
+}

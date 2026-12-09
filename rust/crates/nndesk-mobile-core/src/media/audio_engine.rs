@@ -102,20 +102,19 @@ impl MobileAudioEngine {
         }
     }
 
-    /// 设置手机本地播放静音状态：静音时重置抖动缓冲并在 `push_opus_packet` 短路跳过 Opus 解码，
-    /// 既节省移动设备 CPU/电量，又确保后续解除静音瞬间以新序号平滑锚定不播陈旧积压音频。
+    /// 设置手机本地播放静音状态：静音时重置抖动缓冲并清空 `playback_ring` 残留的静音前 PCM 样本，
+    /// 同时在 `push_opus_packet` 短路跳过 Opus 解码；既节省移动设备 CPU/电量，
+    /// 又确保后续解除静音瞬间以新序号平滑锚定，绝不爆出最多 160ms 的静音前陈旧残音。
     pub fn set_local_muted(&self, muted: bool) {
         let was_muted = self.local_muted.swap(muted, Ordering::AcqRel);
         if muted && !was_muted {
-            if let Some(pipe) = self
-                .playback
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_mut()
-            {
+            let mut guard = self.playback.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(pipe) = guard.as_mut() {
                 pipe.jitter_stereo = AdaptiveJitterBuffer::new(STREAM_AUDIO_SAMPLE_RATE, 2);
                 pipe.jitter_mono = AdaptiveJitterBuffer::new(STREAM_AUDIO_SAMPLE_RATE, 1);
             }
+            // 在持有生产者互斥锁的前提下清空无锁播放环，保证与 `push_opus_packet` 串行且不与硬实时消费线程竞争。
+            self.playback_ring.clear();
         }
     }
 
