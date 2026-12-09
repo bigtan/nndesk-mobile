@@ -115,6 +115,9 @@ impl MobileCoreRuntime {
                 hub.local_peer_address().endpoint_id,
                 client_os.clone(),
             )?);
+            // 同步预热加密 Vault 中上次已验证的账号态与同账号免密白名单（纯本地 I/O），
+            // 消除冷启动首屏竞态与启动瞬间弱网/局域网场景下的免密误判。
+            let _ = acct.hydrate_cached_session_from_vault().await;
             Ok::<_, MobileError>((settings, hub, acct))
         })?;
 

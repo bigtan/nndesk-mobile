@@ -270,9 +270,11 @@ impl MobileServerClient {
     /// 将本移动设备以 `os = "ios" | "android", role = "controller"` 幂等注册至自建服以注入同账号免 PIN 信任。
     ///
     /// 设计原因与约束：
-    /// - 尚未升级支持移动端枚举的旧版 `nndesk-server`（如 v0.1.0）在 Axum `Json<RegisterDeviceRequest>` 反序列化阶段
-    ///   拒绝 `os = "ios" | "android"` 或 `role = "controller"` 时，会返回 `422 Unprocessable Entity`（纯文本错误体）或 `400 Bad Request`；
-    /// - 对 `400` 与 `422` 统一优雅降级返回 `LegacyServerFallback`，保证移动端正常完成登录并拉取受控主机列表。
+    /// - 尚未升级支持移动端枚举的旧版 `nndesk-server`（如 v0.1.0）在 Axum 反序列化或字段校验阶段拒绝
+    ///   `os = "ios" | "android"` 或 `role = "controller"` 时，会返回 `422 Unprocessable Entity` 或指向
+    ///   `os`/`role` 的 `400 Bad Request`；
+    /// - 仅对此类明确的旧服兼容拒绝优雅降级返回 `LegacyServerFallback`，避免把新版服务端因其他参数错误
+    ///   返回的 `400` 误吞为旧服降级而掩盖真实故障。
     pub async fn register_controller_device(
         &self,
         server_url: &str,
@@ -298,13 +300,10 @@ impl MobileServerClient {
         if status.is_success() {
             return Ok(ControllerRegisterOutcome::Registered);
         }
-        if matches!(
-            status,
-            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
-        ) {
+        let body = resp.bytes().await.unwrap_or_default();
+        if is_legacy_controller_register_error(status, &body) {
             return Ok(ControllerRegisterOutcome::LegacyServerFallback);
         }
-        let body = resp.bytes().await.unwrap_or_default();
         Err(decode_api_error(status, &body))
     }
 
@@ -400,6 +399,37 @@ impl MobileServerClient {
             Err(decode_api_error(status, &raw))
         }
     }
+}
+
+/// 判定 `POST /api/v1/devices/register` 的非 2xx 响应是否属于旧版服务端不支持移动端 `os`/`role` 枚举的兼容拒绝。
+///
+/// 设计原因与约束：
+/// - `422 Unprocessable Entity` 是旧版 Axum JSON 反序列化拒绝 `ios` / `android` / `controller` 的典型特征，直接判定为旧服降级；
+/// - `400 Bad Request` 仅在非结构化旧响应体，或错误内容明确涉及 `os` / `role` / `ios` / `android` / `controller` 时才视为旧服降级，
+///   避免新版服务端因其他参数错误（如非法中继 URL 或过多直连地址）返回 `400` 时被静默误判为“兼容旧服只读列表”。
+pub(crate) fn is_legacy_controller_register_error(status: StatusCode, raw: &[u8]) -> bool {
+    if status == StatusCode::UNPROCESSABLE_ENTITY {
+        return true;
+    }
+    if status != StatusCode::BAD_REQUEST {
+        return false;
+    }
+    let Ok(env) = serde_json::from_slice::<ErrorEnvelope>(raw) else {
+        return true;
+    };
+    let haystack = format!("{} {}", env.error.code, env.error.message).to_ascii_lowercase();
+    [
+        "os",
+        "role",
+        "ios",
+        "android",
+        "controller",
+        "unknown variant",
+        "不支持的操作系统",
+        "不支持的设备角色",
+    ]
+    .iter()
+    .any(|kw| haystack.contains(kw))
 }
 
 /// 将服务端标准错误信封转换为语义明确的 `MobileError`。
