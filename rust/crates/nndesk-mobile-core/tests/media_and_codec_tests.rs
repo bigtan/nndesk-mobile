@@ -7,7 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nndesk_domain::VideoCodecKind;
+use nndesk_application::ports::transport::PeerConnectionStats;
+use nndesk_domain::{TransportPathKind, VideoCodecKind};
 use nndesk_media::{
     audio::{OPUS_FRAME_SAMPLES_PER_CHANNEL, OpusAudioDecoder, OpusAudioEncoder},
     codec::annex_b::ParameterSetCache,
@@ -21,7 +22,9 @@ use nndesk_mobile_core::{
         },
         audio_engine::MobileAudioEngine,
     },
-    session::pumps::{should_bypass_idr_throttle, try_acquire_idr_dispatch},
+    session::pumps::{
+        build_telemetry_snapshot, should_bypass_idr_throttle, try_acquire_idr_dispatch,
+    },
 };
 use nndesk_protocol::{DatagramPacket, FrameFlags, IdrReason, VideoFrameHeader, WireVideoCodec};
 
@@ -252,4 +255,109 @@ fn mono_opus_playback_pulls_tail_and_plc_via_pcm16_upmix() {
     for &[left, right] in plc_tail.as_chunks::<2>().0 {
         assert_eq!(left, right, "mono PLC upmix must keep L/R symmetric");
     }
+}
+
+#[test]
+fn muted_audio_engine_short_circuits_opus_decode_and_recovers_after_seq_jump() {
+    let audio = MobileAudioEngine::new();
+    let mut stereo_enc = OpusAudioEncoder::new_system_stereo().expect("stereo enc");
+    let mut opus_pkt = Vec::new();
+
+    // 1. 静音态推入多包有效 Opus 帧：必须直接短路跳过解码，无锁播放环保持 0 帧输出
+    audio.set_local_muted(true);
+    for seq in 1..=6u32 {
+        let mut pcm = Vec::with_capacity(OPUS_FRAME_SAMPLES_PER_CHANNEL * 2);
+        for i in 0..OPUS_FRAME_SAMPLES_PER_CHANNEL {
+            let phase = 2.0 * PI * 440.0 * ((seq as usize * 480 + i) as f32) / 48_000.0;
+            let sample = phase.sin() * 0.65;
+            pcm.push(sample);
+            pcm.push(sample);
+        }
+        stereo_enc
+            .encode_10ms_frame(&pcm, &mut opus_pkt)
+            .expect("encode muted frame");
+        audio.push_opus_packet(seq, 2, 10, &opus_pkt);
+    }
+
+    let mut left = vec![1.0_f32; 960];
+    let mut right = vec![1.0_f32; 960];
+    let popped_while_muted = audio.pull_playback_f32_planar(&mut left, &mut right);
+    assert_eq!(
+        popped_while_muted, 0,
+        "muted push_opus_packet must short-circuit without pushing decoded frames into ring"
+    );
+    assert!(left.iter().all(|&s| s == 0.0));
+    assert!(right.iter().all(|&s| s == 0.0));
+
+    // 2. 解除静音后即便序号跨越大段静音期（如 seq=5000..=5004），也必须立即锚定并恢复清晰波形
+    audio.set_local_muted(false);
+    for seq in 5_000..=5_004u32 {
+        let mut pcm = Vec::with_capacity(OPUS_FRAME_SAMPLES_PER_CHANNEL * 2);
+        for i in 0..OPUS_FRAME_SAMPLES_PER_CHANNEL {
+            let phase = 2.0 * PI * 440.0 * ((seq as usize * 480 + i) as f32) / 48_000.0;
+            let sample = phase.sin() * 0.65;
+            pcm.push(sample);
+            pcm.push(sample);
+        }
+        stereo_enc
+            .encode_10ms_frame(&pcm, &mut opus_pkt)
+            .expect("encode resumed frame");
+        audio.push_opus_packet(seq, 2, 10, &opus_pkt);
+    }
+
+    let popped_after_unmute = audio.pull_playback_f32_planar(&mut left, &mut right);
+    assert!(
+        popped_after_unmute >= 480,
+        "unmuted playback must resume immediately after seq jump, got {popped_after_unmute}"
+    );
+    let peak = left[..popped_after_unmute]
+        .iter()
+        .map(|v| v.abs())
+        .fold(0.0_f32, f32::max);
+    assert!(peak > 0.2, "unmuted waveform must be audible, peak={peak}");
+}
+
+#[test]
+fn telemetry_snapshot_preserves_honest_connecting_path_kind_even_with_nonzero_rtt() {
+    let connecting_stats = PeerConnectionStats {
+        path_kind: TransportPathKind::Connecting,
+        rtt_ms: 0,
+        packet_loss_pct: 0.0,
+        tx_bitrate_kbps: 0,
+        rx_bitrate_kbps: 0,
+    };
+    let snap = build_telemetry_snapshot(
+        &connecting_stats,
+        18,
+        2_000,
+        1_500,
+        60.0,
+        4_500,
+        (1920, 1080, Some(VideoCodecKind::Hevc), true),
+    );
+    assert_eq!(
+        snap.path_kind,
+        TransportPathKind::Connecting,
+        "must not fabricate DirectLan when transport reports Connecting with non-zero RTT"
+    );
+    assert_eq!(snap.rtt_ms, 18);
+
+    let relay_stats = PeerConnectionStats {
+        path_kind: TransportPathKind::Relay,
+        rtt_ms: 42,
+        packet_loss_pct: 0.5,
+        tx_bitrate_kbps: 0,
+        rx_bitrate_kbps: 0,
+    };
+    let relay_snap = build_telemetry_snapshot(
+        &relay_stats,
+        0,
+        3_000,
+        2_000,
+        30.0,
+        2_000,
+        (1920, 1080, Some(VideoCodecKind::H264), true),
+    );
+    assert_eq!(relay_snap.path_kind, TransportPathKind::Relay);
+    assert_eq!(relay_snap.rtt_ms, 42);
 }

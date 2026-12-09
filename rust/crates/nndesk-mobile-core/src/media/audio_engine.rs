@@ -102,14 +102,26 @@ impl MobileAudioEngine {
         }
     }
 
-    /// 设置手机本地播放静音状态（静音时仍正常推进环形缓冲消费，防止解除静音瞬间播放旧积压音频）。
+    /// 设置手机本地播放静音状态：静音时重置抖动缓冲并在 `push_opus_packet` 短路跳过 Opus 解码，
+    /// 既节省移动设备 CPU/电量，又确保后续解除静音瞬间以新序号平滑锚定不播陈旧积压音频。
     pub fn set_local_muted(&self, muted: bool) {
-        self.local_muted.store(muted, Ordering::Relaxed);
+        let was_muted = self.local_muted.swap(muted, Ordering::AcqRel);
+        if muted && !was_muted {
+            if let Some(pipe) = self
+                .playback
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_mut()
+            {
+                pipe.jitter_stereo = AdaptiveJitterBuffer::new(STREAM_AUDIO_SAMPLE_RATE, 2);
+                pipe.jitter_mono = AdaptiveJitterBuffer::new(STREAM_AUDIO_SAMPLE_RATE, 1);
+            }
+        }
     }
 
     /// 返回当前本地静音状态。
     pub fn is_local_muted(&self) -> bool {
-        self.local_muted.load(Ordering::Relaxed)
+        self.local_muted.load(Ordering::Acquire)
     }
 
     /// 设置手机麦克风上行开关（关闭时自动清空未满 10ms 的残余采集缓冲与待发队列）。
@@ -132,8 +144,11 @@ impl MobileAudioEngine {
     }
 
     /// 推入被控端发来的一包 `OpusAudio` Datagram，解码并平滑写入无锁播放环形缓冲。
+    ///
+    /// 设计原因与取舍：本地处于静音态（`local_muted == true`）时立即短路返回、完全跳过 Opus 解码与抖动缓冲锁竞争，
+    /// 显著降低移动端后台静音场景 CPU 唤醒与耗电。
     pub fn push_opus_packet(&self, seq: u32, channels: u8, frame_ms: u8, payload: &[u8]) {
-        if payload.is_empty() {
+        if payload.is_empty() || self.is_local_muted() {
             return;
         }
         let mut guard = self.playback.lock().unwrap_or_else(|p| p.into_inner());
@@ -243,8 +258,9 @@ impl MobileAudioEngine {
         let needed_samples = frames * 2;
         let muted = self.is_local_muted();
 
-        // 若无锁环余量不足一帧，尝试非阻塞推进双声道或单声道抖动缓冲做一次尾帧/PLC 补充。
-        if self.playback_ring.available_read() < needed_samples
+        // 若无锁环余量不足一帧且未静音，尝试非阻塞推进双声道或单声道抖动缓冲做一次尾帧/PLC 补充。
+        if !muted
+            && self.playback_ring.available_read() < needed_samples
             && let Ok(mut guard) = self.playback.try_lock()
             && let Some(pipe) = guard.as_mut()
         {

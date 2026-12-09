@@ -197,7 +197,8 @@ public struct RemoteSessionView: View {
             }
         }
         .onChange(of: store.snapshot.phase) { _, nextPhase in
-            if nextPhase == .closed {
+            // 仅在无错误文案的干净关闭态自动退出回主控台；远端异常关闭（`.failed` 或携带错误）绝不静默踢回控制台。
+            if nextPhase == .closed && store.snapshot.lastError == nil {
                 onExitSession()
             } else if nextPhase != .streaming {
                 store.releaseAllModifiersAndLocks()
@@ -359,16 +360,21 @@ public struct RemoteSessionView: View {
 
             if store.snapshot.phase == .reconnecting {
                 reconnectingBanner
+            } else if store.inputElevationRequired && store.snapshot.phase == .streaming {
+                inputElevationBanner
             }
         }
     }
 
     private var reconnectingBanner: some View {
-        HStack(spacing: 10) {
+        let bannerText = store.serviceTakeoverReconnecting
+            ? "被控端切入高权限系统服务，正在自动重连（第 \(max(store.snapshot.reconnectAttempt, 1)) 次）…"
+            : "网络切换，正在重连（第 \(max(store.snapshot.reconnectAttempt, 1)) 次）…"
+        return HStack(spacing: 10) {
             ProgressView()
                 .tint(colors.warning)
                 .controlSize(.small)
-            Text("网络切换，正在重连（第 \(max(store.snapshot.reconnectAttempt, 1)) 次）…")
+            Text(bannerText)
                 .font(.system(size: CGFloat(metrics.fontXs), weight: .medium))
                 .foregroundStyle(colors.hudForeground)
                 .lineLimit(1)
@@ -392,31 +398,83 @@ public struct RemoteSessionView: View {
         .overlay(Capsule(style: .continuous).strokeBorder(colors.warning.opacity(0.45), lineWidth: 1))
     }
 
+    /// 被控端遭遇 Windows UIPI / 高权限窗口拦截时的顶缘可操作提示条。
+    private var inputElevationBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "lock.shield.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(colors.warning)
+            Text("远端高权限窗口限制键鼠输入")
+                .font(.system(size: CGFloat(metrics.fontXs), weight: .medium))
+                .foregroundStyle(colors.hudForeground)
+                .lineLimit(1)
+            if store.snapshot.grantedFullControl {
+                Button(store.inputElevationInFlight ? "等待确认…" : "启用高权限控制") {
+                    Task { await store.requestInputElevation() }
+                }
+                .disabled(store.inputElevationInFlight)
+                .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
+                .foregroundStyle(colors.accent)
+                .buttonStyle(.plain)
+            }
+            Button {
+                store.dismissInputElevationBanner()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(colors.muted)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Capsule(style: .continuous).fill(colors.hudSurface))
+        .overlay(Capsule(style: .continuous).strokeBorder(colors.warning.opacity(0.45), lineWidth: 1))
+    }
+
     // MARK: - 握手与失败恢复轻卡片
 
     @ViewBuilder
     private var lifecycleStateCardOverlay: some View {
         let phase = store.snapshot.phase
         let isHandshake = phase == .connecting || phase == .authenticating || phase == .negotiating || phase == .disconnecting
-        if isHandshake || phase == .failed {
+        let isFailureCard = phase == .failed || (phase == .closed && store.snapshot.lastError != nil)
+        if isHandshake || isFailureCard {
             let cardShape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusCard), style: .continuous)
             ZStack {
                 colors.scrim.ignoresSafeArea()
 
                 VStack(spacing: 12) {
-                    if phase == .failed {
-                        Image(systemName: "wifi.exclamationmark")
+                    if isFailureCard {
+                        let failure = store.snapshot.failurePresentation
+                        Image(systemName: failure.symbolName)
                             .font(.system(size: 26, weight: .semibold))
-                            .foregroundStyle(colors.danger)
+                            .foregroundStyle(failure.isLockScreenOrAccessDenied ? colors.warning : colors.danger)
 
-                        Text("连接未能建立")
+                        Text(failure.title)
                             .font(.system(size: CGFloat(metrics.fontHeading), weight: .semibold))
                             .foregroundStyle(colors.foreground)
+                            .multilineTextAlignment(.center)
 
-                        Text(store.snapshot.lastError ?? "远端主机未响应或网络不可达，请检查设备在线状态后重试。")
+                        Text(failure.message)
                             .font(.system(size: CGFloat(metrics.fontSm)))
                             .foregroundStyle(colors.muted)
                             .multilineTextAlignment(.center)
+
+                        if let rawDetail = failure.detail {
+                            Text(rawDetail)
+                                .font(.system(size: CGFloat(metrics.monoXs), design: .monospaced))
+                                .foregroundStyle(colors.muted)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(3)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(colors.surface)
+                                )
+                        }
 
                         HStack(spacing: 10) {
                             OutlineActionButton(title: "返回", action: onExitSession)

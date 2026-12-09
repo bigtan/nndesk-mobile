@@ -76,20 +76,34 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         #endif
     }
 
-    /// 动态调节本地播放静音。
+    /// 动态调节本地播放静音：
+    /// - 静音且未开启麦克风透传时直接暂停 `AVAudioEngine`，彻底停止 100Hz CoreAudio 硬件渲染中断以节省电量；
+    /// - 解除静音时恢复音量、重新确保音频会话激活并平滑恢复播放；
+    /// - 若麦克风采集仍处于活跃态，则保持引擎运行仅将混音输出归零，避免打断上行语音采集。
     public func setPlaybackMuted(_ isMuted: Bool) {
         controlLock.lock()
         defer { controlLock.unlock() }
 
         lock.lock()
         muted = isMuted
+        let needMic = micActive
         #if canImport(AVFoundation)
         let currentEngine = engine
         #endif
         lock.unlock()
 
         #if canImport(AVFoundation)
-        currentEngine?.mainMixerNode.outputVolume = isMuted ? 0.0 : 1.0
+        guard let currentEngine else { return }
+        currentEngine.mainMixerNode.outputVolume = isMuted ? 0.0 : 1.0
+        if isMuted {
+            if !needMic && currentEngine.isRunning {
+                currentEngine.pause()
+            }
+        } else if !currentEngine.isRunning {
+            configureIosAudioSession(requireMic: needMic)
+            currentEngine.prepare()
+            try? currentEngine.start()
+        }
         #endif
     }
 
@@ -217,7 +231,10 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         lock.unlock()
 
         registerAudioEngineAndSessionNotifications(for: audioEngine)
-        try? audioEngine.start()
+        // 初始静音且未开启麦克风时不启动 CoreAudio 渲染中断，待用户取消静音或开启麦克风时再按需唤醒。
+        if !initialMuted {
+            try? audioEngine.start()
+        }
     }
 
     private static func makePlaybackRenderFormat() -> AVAudioFormat? {
@@ -252,9 +269,12 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
 
         configureIosAudioSession(requireMic: true)
         guard installResamplingMicTap(on: currentEngine, rawAudioPtr: rawPtr) else {
+            let isPlaybackMuted = lock.withLock { muted }
             configureIosAudioSession(requireMic: false)
             currentEngine.prepare()
-            try? currentEngine.start()
+            if !isPlaybackMuted {
+                try? currentEngine.start()
+            }
             return false
         }
 
@@ -263,9 +283,12 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
             try currentEngine.start()
         } catch {
             currentEngine.inputNode.removeTap(onBus: 0)
+            let isPlaybackMuted = lock.withLock { muted }
             configureIosAudioSession(requireMic: false)
             currentEngine.prepare()
-            try? currentEngine.start()
+            if !isPlaybackMuted {
+                try? currentEngine.start()
+            }
             lock.lock()
             micTapInstalled = false
             micActive = false
@@ -280,12 +303,13 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         return true
     }
 
-    /// 关闭麦克风上行采集（持有 `controlLock`）：先 `stop()` 再卸除 Tap 与切回 `.playback` 会话，随后恢复远端播放。
+    /// 关闭麦克风上行采集（持有 `controlLock`）：先 `stop()` 再卸除 Tap 与切回 `.playback` 会话，仅在未静音时恢复远端播放。
     private func disableMicrophoneTapLocked() {
         lock.lock()
         let currentEngine = engine
         let hadTap = micTapInstalled
         let wasActive = micActive
+        let isPlaybackMuted = muted
         micTapInstalled = false
         micActive = false
         lock.unlock()
@@ -297,10 +321,12 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         }
         configureIosAudioSession(requireMic: false)
         currentEngine.prepare()
-        do {
-            try currentEngine.start()
-        } catch {
-            // 模拟器或后台挂起期间允许延后由中断结束通知恢复。
+        if !isPlaybackMuted {
+            do {
+                try currentEngine.start()
+            } catch {
+                // 模拟器或后台挂起期间允许延后由中断结束通知恢复。
+            }
         }
     }
 
@@ -501,7 +527,9 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         }
 
         currentEngine.prepare()
-        try? currentEngine.start()
+        if !isMuted || needMic {
+            try? currentEngine.start()
+        }
 
         if needMic {
             lock.lock()
@@ -518,6 +546,7 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
 
         lock.lock()
         let needMic = micActive
+        let isPlaybackMuted = muted
         let currentEngine = engine
         lock.unlock()
 
@@ -525,6 +554,7 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
             handleEngineConfigurationChange()
             return
         }
+        guard !isPlaybackMuted else { return }
         configureIosAudioSession(requireMic: false)
         if let currentEngine, !currentEngine.isRunning {
             currentEngine.prepare()

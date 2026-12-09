@@ -144,9 +144,14 @@ public protocol RemoteSessionClientProtocol: Sendable {
     func setPrivacyCurtain(_ enabled: Bool) async throws
     func setAutoLockOnDisconnect(_ enabled: Bool) async throws
     func sendPowerAction(_ action: RemotePowerActionKind) async throws
+    func requestInputElevation() async throws
     func sendClipboardText(_ text: String) async throws
     func reconnect() async throws -> SessionSnapshot
     func disconnect(reason: String) async throws
+}
+
+public extension RemoteSessionClientProtocol {
+    func requestInputElevation() async throws {}
 }
 
 public protocol TerminalClientProtocol: Sendable {

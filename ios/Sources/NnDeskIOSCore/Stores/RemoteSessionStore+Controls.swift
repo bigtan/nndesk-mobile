@@ -286,6 +286,30 @@ extension RemoteSessionStore {
         }
     }
 
+    /// 主动请求被控端启用高权限系统服务以解除 Windows UIPI / 锁屏安全桌面拦截。
+    ///
+    /// 设计原因与约束：观看模式或已有在途请求时直接拦截，避免重复触发远端 UAC 弹窗。
+    public func requestInputElevation() async {
+        guard snapshot.grantedFullControl, snapshot.interactionMode != .viewOnly else {
+            onToast?("当前处于观看模式，请先切换为控制模式后再请求启用高权限控制", .info)
+            return
+        }
+        guard !inputElevationInFlight, let client else { return }
+        inputElevationInFlight = true
+        do {
+            try await client.requestInputElevation()
+            onToast?("已请求启用被控端系统服务，请在远端确认提权提示…", .info)
+        } catch {
+            inputElevationInFlight = false
+            onToast?(LiveRustTypeMappers.describeError(error), .error)
+        }
+    }
+
+    /// 临时收起顶缘 UIPI 高权限控制提示条。
+    public func dismissInputElevationBanner() {
+        inputElevationRequired = false
+    }
+
     public func sendClipboardText(_ text: String) async {
         guard !text.isEmpty else {
             notifyClipboardEmpty()

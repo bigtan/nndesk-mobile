@@ -4,6 +4,7 @@
 
 use std::{
     collections::BTreeMap,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Weak},
 };
 
@@ -208,6 +209,8 @@ impl MobileCoreRuntime {
         Ok(self.directory.delete_device(id).await?)
     }
 
+    /// 登录自建服账号：先完成鉴权与 `/api/v1/health` 证书采集，立即重绑自定义中继，
+    /// 再采样重绑后的最新本地 UDP 端口与 QAD 公网地址执行设备注册与同步。
     pub(crate) async fn login_account_inner(
         &self,
         server_url: &str,
@@ -215,15 +218,19 @@ impl MobileCoreRuntime {
         password: &str,
     ) -> Result<MobileAccountSnapshot, MobileError> {
         let dev_name = self.current_device_name();
-        let local_addr = self.transport_hub.local_peer_address();
-        let snap = self
-            .account
-            .login(server_url, username, password, &dev_name, &local_addr)
+        self.account
+            .authenticate_login(server_url, username, password)
             .await?;
         self.reapply_custom_relay_if_needed().await;
-        Ok(snap)
+        let local_addr = self.transport_hub.local_peer_address();
+        self.account
+            .sync_devices_internal(&dev_name, &local_addr)
+            .await?;
+        Ok(self.account.snapshot())
     }
 
+    /// 注册自建服新账号：先完成鉴权与 `/api/v1/health` 证书采集，立即重绑自定义中继，
+    /// 再采样重绑后的最新本地 UDP 端口与 QAD 公网地址执行设备注册与同步。
     pub(crate) async fn register_account_inner(
         &self,
         server_url: &str,
@@ -232,31 +239,29 @@ impl MobileCoreRuntime {
         invite_code: Option<&str>,
     ) -> Result<MobileAccountSnapshot, MobileError> {
         let dev_name = self.current_device_name();
-        let local_addr = self.transport_hub.local_peer_address();
-        let snap = self
-            .account
-            .register(
-                server_url,
-                username,
-                password,
-                invite_code,
-                &dev_name,
-                &local_addr,
-            )
+        self.account
+            .authenticate_register(server_url, username, password, invite_code)
             .await?;
         self.reapply_custom_relay_if_needed().await;
-        Ok(snap)
-    }
-
-    pub(crate) async fn sync_account_devices_inner(
-        &self,
-    ) -> Result<Vec<MobileDeviceItem>, MobileError> {
-        let dev_name = self.current_device_name();
         let local_addr = self.transport_hub.local_peer_address();
         self.account
             .sync_devices_internal(&dev_name, &local_addr)
             .await?;
+        Ok(self.account.snapshot())
+    }
+
+    /// 刷新已登录账号设备列表：先尝试刷新健康证书元数据并热重绑自定义中继，
+    /// 再采样重绑后的最新 UDP 端口与 QAD 地址上报服务端，避免上报旧套接字端口。
+    pub(crate) async fn sync_account_devices_inner(
+        &self,
+    ) -> Result<Vec<MobileDeviceItem>, MobileError> {
+        let dev_name = self.current_device_name();
+        self.account.refresh_health_metadata_if_signed_in().await;
         self.reapply_custom_relay_if_needed().await;
+        let local_addr = self.transport_hub.local_peer_address();
+        self.account
+            .sync_devices_internal(&dev_name, &local_addr)
+            .await?;
         self.collect_merged_devices().await
     }
 
@@ -389,7 +394,10 @@ impl MobileCoreRuntime {
             .await?)
     }
 
-    /// 合并分享票据、入参直传地址、本地 SQLite 设备簿、局域网 mDNS 实时发现与自建服云端缓存，构造完整多网卡 `PeerAddress`。
+    /// 合并实时局域网 mDNS、分享票据、入参直传地址、本地设备簿与自建服云端缓存，构造多网卡 `PeerAddress`。
+    ///
+    /// 设计原因与约束：严格将实时 mDNS 局域网地址与其他私网 LAN 地址排在陈旧公网 WAN 地址之前，
+    /// 避免局域网同网段场景因云端缓存的旧公网地址占先导致打洞绕路或握手变慢。
     pub(crate) async fn resolve_peer_address(
         &self,
         ticket_or_endpoint: &str,
@@ -398,40 +406,43 @@ impl MobileCoreRuntime {
     ) -> Result<PeerAddress, MobileError> {
         let ticket = parse_share_ticket(ticket_or_endpoint)?;
         let mut addr = ticket.address;
-        for raw in extra_direct {
-            push_unique_direct_addr(&mut addr.direct_addrs, raw);
-        }
         if addr.relay_url.is_none()
             && let Some(r) = extra_relay.map(str::trim).filter(|s| !s.is_empty())
         {
             addr.relay_url = Some(r.to_owned());
         }
+
+        let mut live_mdns_addrs = Vec::new();
+        for lan_peer in self.transport_hub.discovered_lan_peers().await {
+            if lan_peer.endpoint_id == addr.endpoint_id {
+                live_mdns_addrs.extend(lan_peer.addresses);
+            }
+        }
+
+        let mut saved_addrs = Vec::new();
         if let Ok(saved_devices) = self.device_repo.list_devices().await {
             for dev in saved_devices
                 .into_iter()
                 .filter(|d| d.endpoint_id == addr.endpoint_id)
             {
-                for lan in &dev.lan_addresses {
-                    push_unique_direct_addr(&mut addr.direct_addrs, lan);
-                }
+                saved_addrs.extend(dev.lan_addresses);
             }
         }
-        for lan_peer in self.transport_hub.discovered_lan_peers().await {
-            if lan_peer.endpoint_id == addr.endpoint_id {
-                for lan in &lan_peer.addresses {
-                    push_unique_direct_addr(&mut addr.direct_addrs, lan);
-                }
-            }
-        }
+
         let (acct_hint, _) = self.account.lookup_peer_context(addr.endpoint_id.as_str());
+        let mut cloud_addrs = Vec::new();
         if let Some(hint) = acct_hint {
-            for d in &hint.direct_addrs {
-                push_unique_direct_addr(&mut addr.direct_addrs, d);
-            }
+            cloud_addrs = hint.direct_addrs;
             if addr.relay_url.is_none() {
                 addr.relay_url = hint.relay_url;
             }
         }
+
+        addr.direct_addrs = merge_and_prioritize_direct_addrs(
+            &live_mdns_addrs,
+            &[&addr.direct_addrs, extra_direct, &saved_addrs, &cloud_addrs],
+        );
+
         if addr.relay_url.is_none() {
             let (adv_relay, _) = self.account.advertised_custom_relay();
             addr.relay_url = adv_relay;
@@ -447,17 +458,7 @@ impl MobileCoreRuntime {
             .relay_policy
             .clone();
         let (adv_url, adv_hint) = self.account.advertised_custom_relay();
-        match policy {
-            RelayPolicy::Custom(urls) => (RelayPolicy::Custom(urls), adv_hint),
-            RelayPolicy::DefaultN0 => {
-                if let Some(url) = adv_url {
-                    (RelayPolicy::Custom(vec![url]), adv_hint)
-                } else {
-                    (RelayPolicy::DefaultN0, CustomRelayHint::default())
-                }
-            }
-            RelayPolicy::Disabled => (RelayPolicy::Disabled, CustomRelayHint::default()),
-        }
+        resolve_effective_relay_policy_and_hint(policy, adv_url, adv_hint)
     }
 
     pub(crate) async fn reapply_custom_relay_if_needed(&self) {
@@ -467,6 +468,84 @@ impl MobileCoreRuntime {
             .current_transport()
             .apply_relay_policy_with_hint(policy, hint)
             .await;
+    }
+}
+
+/// 判断用户配置的自定义中继 URL 列表中是否包含自建服通告的 `adv_url`（忽略首尾空白、末尾 `/` 与大小写）。
+pub fn urls_contain_relay(urls: &[String], adv_url: &str) -> bool {
+    let target = adv_url.trim().trim_end_matches('/');
+    if target.is_empty() {
+        return false;
+    }
+    urls.iter()
+        .any(|u| u.trim().trim_end_matches('/').eq_ignore_ascii_case(target))
+}
+
+/// 统一计算生效的 `(RelayPolicy, CustomRelayHint)` 组合（冷启动装配与运行期热切换共享单一真值）。
+///
+/// 设计原因与约束：当用户显式配置了 `RelayPolicy::Custom(urls)` 时，仅在 `urls` 确实包含自建服通告的
+/// `adv_url` 时才附加自建服 `adv_hint`（QAD 端口与自签证书固定），严防错误证书/端口污染无关第三方中继。
+pub fn resolve_effective_relay_policy_and_hint(
+    policy: RelayPolicy,
+    adv_url: Option<String>,
+    adv_hint: CustomRelayHint,
+) -> (RelayPolicy, CustomRelayHint) {
+    match policy {
+        RelayPolicy::Custom(urls) => {
+            let matched = adv_url
+                .as_deref()
+                .is_some_and(|adv| urls_contain_relay(&urls, adv));
+            let hint = if matched {
+                adv_hint
+            } else {
+                CustomRelayHint::default()
+            };
+            (RelayPolicy::Custom(urls), hint)
+        }
+        RelayPolicy::DefaultN0 => {
+            if let Some(url) = adv_url.filter(|u| !u.trim().is_empty()) {
+                (RelayPolicy::Custom(vec![url]), adv_hint)
+            } else {
+                (RelayPolicy::DefaultN0, CustomRelayHint::default())
+            }
+        }
+        RelayPolicy::Disabled => (RelayPolicy::Disabled, CustomRelayHint::default()),
+    }
+}
+
+/// 按「实时 mDNS 发现 -> 其他私网/LAN 直连地址 -> 公网/陈旧 WAN 地址」的优先级去重合并候选直连地址。
+pub fn merge_and_prioritize_direct_addrs(
+    live_mdns: &[String],
+    other_sources: &[&[String]],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in live_mdns {
+        push_unique_direct_addr(&mut out, raw);
+    }
+    for source in other_sources {
+        for raw in *source {
+            if is_lan_or_local_socket_addr(raw) {
+                push_unique_direct_addr(&mut out, raw);
+            }
+        }
+    }
+    for source in other_sources {
+        for raw in *source {
+            if !is_lan_or_local_socket_addr(raw) {
+                push_unique_direct_addr(&mut out, raw);
+            }
+        }
+    }
+    out
+}
+
+fn is_lan_or_local_socket_addr(raw: &str) -> bool {
+    let Ok(sock) = raw.trim().parse::<SocketAddr>() else {
+        return false;
+    };
+    match sock.ip() {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
     }
 }
 

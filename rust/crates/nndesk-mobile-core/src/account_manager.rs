@@ -92,14 +92,35 @@ impl MobileAccountManager {
         })
     }
 
-    /// 启动时从加密保险库尝试静默恢复已保存的账号会话（令牌过期时自动清理，离线时保留本地缓存）。
-    pub async fn restore_saved_session(&self, device_name: &str, local_addr: &PeerAddress) {
+    /// 冷启动阶段直接从加密保险库读取上次已登录账号缓存的自建中继 URL 与 QAD 证书固定提示，
+    /// 供 `MobileTransportHub::bind_initial` 在首次绑定 UDP 端点前注入，避免冷启动首轮 QAD TLS 握手失败。
+    pub(crate) async fn load_cached_relay_from_vault(
+        vault: &EncryptedSecretVault,
+    ) -> (Option<String>, CustomRelayHint) {
+        let Ok(Some(raw)) = vault.load_secret(MOBILE_ACCOUNT_VAULT_KEY).await else {
+            return (None, CustomRelayHint::default());
+        };
+        let Ok(stored) = serde_json::from_slice::<StoredMobileAccount>(&raw) else {
+            return (None, CustomRelayHint::default());
+        };
+        let hint = CustomRelayHint {
+            quic_port: stored.relay_quic_port,
+            extra_root_certs_der: parse_pem_certs_to_der(stored.relay_quic_cert_pem.as_deref()),
+        };
+        (stored.relay_url, hint)
+    }
+
+    /// 启动时从加密保险库静默恢复并校验已保存的账号会话、刷新 `/api/v1/health` 证书固定元数据并写回保险库。
+    ///
+    /// 设计原因与约束：不在此处提前同步设备地址，返回 `true` 后由组合根先调用
+    /// `reapply_custom_relay_if_needed()` 完成可能的中继热重绑，再采样最新 UDP 端口与 QAD 地址上报服务端。
+    pub async fn restore_and_verify_saved_session(&self) -> bool {
         let Ok(Some(raw)) = self.vault.load_secret(MOBILE_ACCOUNT_VAULT_KEY).await else {
-            return;
+            return false;
         };
         let Ok(stored) = serde_json::from_slice::<StoredMobileAccount>(&raw) else {
             let _ = self.vault.delete_secret(MOBILE_ACCOUNT_VAULT_KEY).await;
-            return;
+            return false;
         };
         {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -112,21 +133,38 @@ impl MobileAccountManager {
         match client.me(&stored.server_url, &stored.token).await {
             Ok(_) => {
                 if let Ok((health, _)) = client.health(&stored.server_url).await {
-                    self.record_health_metadata(&health);
+                    self.record_health_metadata_and_persist(&health, Some(&stored.server_url))
+                        .await;
                 }
-                let _ = self.sync_devices_internal(device_name, local_addr).await;
-                self.diagnostics
-                    .record("account", "已恢复自建服务器登录态并完成设备同步");
+                true
             }
             Err(MobileError::AuthFailed { .. }) => {
                 let _ = self.clear_local_session().await;
                 self.diagnostics
                     .record("account", "已保存的账号令牌失效，已自动退出");
+                false
             }
             Err(err) => {
                 self.diagnostics
                     .record("account", format!("启动恢复账号暂未连通服务器：{err}"));
+                false
             }
+        }
+    }
+
+    /// 若当前已登录自建服，尽力拉取最新 `/api/v1/health` 并将变更的 `relay_url` / `relay_quic_port` / `relay_quic_cert_pem` 持久化至保险库。
+    pub async fn refresh_health_metadata_if_signed_in(&self) {
+        let server_url = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.session.as_ref().map(|s| s.server_url.clone())
+        };
+        let Some(server_url) = server_url else {
+            return;
+        };
+        let client = self.client_for_current_certs();
+        if let Ok((health, _)) = client.health(&server_url).await {
+            self.record_health_metadata_and_persist(&health, Some(&server_url))
+                .await;
         }
     }
 
@@ -194,11 +232,13 @@ impl MobileAccountManager {
         (hint, trusted)
     }
 
-    /// 探测自建服务器 `/api/v1/health` 连通性与延迟，并缓存发现的中继证书提示。
+    /// 探测自建服务器 `/api/v1/health` 连通性与延迟，并缓存及按需持久化发现的中继证书提示。
     pub async fn probe_server(&self, server_url: &str) -> Result<MobileServerProbe, MobileError> {
+        let normalized = MobileServerClient::normalize_base_url(server_url)?;
         let client = self.client_for_current_certs();
-        let (health, latency_ms) = client.health(server_url).await?;
-        self.record_health_metadata(&health);
+        let (health, latency_ms) = client.health(&normalized).await?;
+        self.record_health_metadata_and_persist(&health, Some(&normalized))
+            .await;
         let relay_status = match (&health.relay_url, health.relay_quic_port) {
             (Some(url), Some(port)) => format!("中继就绪：{url}（QAD UDP {port}）"),
             (Some(url), None) => format!("中继就绪：{url}"),
@@ -214,39 +254,33 @@ impl MobileAccountManager {
         })
     }
 
-    /// 登录自建服账号并完成主控注册与电脑列表同步。
-    pub async fn login(
+    /// 登录自建服账号并持久化令牌与中继证书提示（不在此处同步设备，留给调用方重绑中继后上报最新 UDP 端口与 QAD 地址）。
+    pub async fn authenticate_login(
         &self,
         server_url: &str,
         username: &str,
         password: &str,
-        device_name: &str,
-        local_addr: &PeerAddress,
-    ) -> Result<MobileAccountSnapshot, MobileError> {
+    ) -> Result<(), MobileError> {
         let clean_url = MobileServerClient::normalize_base_url(server_url)?;
         let client = self.client_for_current_certs();
         let auth = client.login_account(&clean_url, username, password).await?;
-        self.finish_authenticate(&clean_url, auth, device_name, local_addr)
-            .await
+        self.finish_authenticate_and_persist(&clean_url, auth).await
     }
 
-    /// 注册自建服新账号并完成主控注册与电脑列表同步。
-    pub async fn register(
+    /// 注册自建服新账号并持久化令牌与中继证书提示（不在此处同步设备，留给调用方重绑中继后上报最新 UDP 端口与 QAD 地址）。
+    pub async fn authenticate_register(
         &self,
         server_url: &str,
         username: &str,
         password: &str,
         invite_code: Option<&str>,
-        device_name: &str,
-        local_addr: &PeerAddress,
-    ) -> Result<MobileAccountSnapshot, MobileError> {
+    ) -> Result<(), MobileError> {
         let clean_url = MobileServerClient::normalize_base_url(server_url)?;
         let client = self.client_for_current_certs();
         let auth = client
             .register_account(&clean_url, username, password, invite_code)
             .await?;
-        self.finish_authenticate(&clean_url, auth, device_name, local_addr)
-            .await
+        self.finish_authenticate_and_persist(&clean_url, auth).await
     }
 
     /// 手动刷新本机主控绑定与账号名下电脑列表。
@@ -345,13 +379,11 @@ impl MobileAccountManager {
         Ok(())
     }
 
-    async fn finish_authenticate(
+    async fn finish_authenticate_and_persist(
         &self,
         clean_url: &str,
         auth: ServerAuthDto,
-        device_name: &str,
-        local_addr: &PeerAddress,
-    ) -> Result<MobileAccountSnapshot, MobileError> {
+    ) -> Result<(), MobileError> {
         let client = self.client_for_current_certs();
         if let Ok((health, _)) = client.health(clean_url).await {
             self.record_health_metadata(&health);
@@ -374,13 +406,11 @@ impl MobileAccountManager {
         self.vault
             .store_secret(MOBILE_ACCOUNT_VAULT_KEY, &encoded)
             .await?;
-
-        self.sync_devices_internal(device_name, local_addr).await?;
         self.diagnostics.record(
             "account",
-            format!("账号 {} 登录并同步完成", stored.username),
+            format!("账号 {} 鉴权完成并已保存会话凭据", stored.username),
         );
-        Ok(self.snapshot())
+        Ok(())
     }
 
     async fn clear_local_session(&self) -> Result<(), MobileError> {
@@ -468,6 +498,47 @@ impl MobileAccountManager {
         guard.discovered_relay_url = health.relay_url.clone();
         guard.discovered_quic_port = health.relay_quic_port;
         guard.discovered_cert_pem = health.relay_quic_cert_pem.clone();
+    }
+
+    /// 更新内存中的健康探测中继元数据，并在已登录同一自建服且 `relay_url` / `relay_quic_port` /
+    /// `relay_quic_cert_pem` 发生刷新时同步写回加密 Vault，确保下次冷启动直接使用最新 QAD 证书固定配置。
+    async fn record_health_metadata_and_persist(
+        &self,
+        health: &ServerHealthDto,
+        expected_server_url: Option<&str>,
+    ) {
+        let updated_to_persist = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.discovered_relay_url = health.relay_url.clone();
+            guard.discovered_quic_port = health.relay_quic_port;
+            guard.discovered_cert_pem = health.relay_quic_cert_pem.clone();
+
+            if let Some(sess) = guard.session.as_mut()
+                && expected_server_url
+                    .is_none_or(|url| url.eq_ignore_ascii_case(&sess.server_url))
+                && (sess.relay_url != health.relay_url
+                    || sess.relay_quic_port != health.relay_quic_port
+                    || sess.relay_quic_cert_pem != health.relay_quic_cert_pem)
+            {
+                sess.relay_url = health.relay_url.clone();
+                sess.relay_quic_port = health.relay_quic_port;
+                sess.relay_quic_cert_pem = health.relay_quic_cert_pem.clone();
+                Some(sess.clone())
+            } else {
+                None
+            }
+        };
+
+        if let Some(updated) = updated_to_persist
+            && let Ok(encoded) = serde_json::to_vec(&updated)
+            && let Err(err) = self
+                .vault
+                .store_secret(MOBILE_ACCOUNT_VAULT_KEY, &encoded)
+                .await
+        {
+            self.diagnostics
+                .record("account", format!("持久化刷新后的 QAD 证书提示失败：{err}"));
+        }
     }
 
     fn client_for_current_certs(&self) -> MobileServerClient {

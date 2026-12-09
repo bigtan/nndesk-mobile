@@ -301,6 +301,74 @@ public struct SessionSnapshot: Equatable, Sendable {
     public var headerResolutionCodecLine: String {
         "\(videoWidth)×\(videoHeight) · \(telemetry.codecName)"
     }
+
+    /// 面向会话异常卡片的结构化诊断与可操作引导信息（特别识别 Windows 锁屏 / 安全桌面 `0x80070005` 采集受限）。
+    public var failurePresentation: SessionFailurePresentation {
+        SessionFailurePresentation.from(lastError: lastError)
+    }
+}
+
+/// 远控会话中断/失败卡片的可操作诊断展示模型。
+///
+/// 设计原因与约束：区分 Windows 锁屏/UAC 安全桌面权限受限（如 `0x80070005`、`E_ACCESSDENIED`）与常规网络中断，
+/// 确保主控端展示明确的解锁或开启被控端「后台系统服务」引导，而非笼统报错或静默退回控制台。
+public struct SessionFailurePresentation: Equatable, Sendable {
+    public let isLockScreenOrAccessDenied: Bool
+    public let symbolName: String
+    public let title: String
+    public let message: String
+    public let detail: String?
+
+    public init(
+        isLockScreenOrAccessDenied: Bool,
+        symbolName: String,
+        title: String,
+        message: String,
+        detail: String?
+    ) {
+        self.isLockScreenOrAccessDenied = isLockScreenOrAccessDenied
+        self.symbolName = symbolName
+        self.title = title
+        self.message = message
+        self.detail = detail
+    }
+
+    /// 根据原始错误文本解析结构化失败卡片展示内容。
+    public static func from(lastError: String?) -> SessionFailurePresentation {
+        let trimmed = lastError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lower = trimmed.lowercased()
+        let isAccessDenied = lower.contains("0x80070005")
+            || lower.contains("e_accessdenied")
+            || lower.contains("dxgi_error_access_denied")
+            || lower.contains("access is denied")
+            || lower.contains("access denied")
+            || lower.contains("secure desktop")
+            || trimmed.contains("锁屏")
+            || trimmed.contains("安全桌面")
+            || trimmed.contains("权限不足")
+            || lower.contains("uac")
+            || lower.contains("uipi")
+
+        if isAccessDenied {
+            return SessionFailurePresentation(
+                isLockScreenOrAccessDenied: true,
+                symbolName: "lock.shield.fill",
+                title: "远端处于锁屏或受保护桌面",
+                message: "被控端当前位于 Windows 锁屏、UAC 提权或安全桌面，普通用户权限无法采集画面。请先解锁远端电脑，或在被控端开启「后台系统服务」后点击重新连接。",
+                detail: trimmed.isEmpty ? nil : trimmed
+            )
+        }
+
+        return SessionFailurePresentation(
+            isLockScreenOrAccessDenied: false,
+            symbolName: "wifi.exclamationmark",
+            title: "远控会话已断开",
+            message: trimmed.isEmpty
+                ? "远端主机未响应或网络不可达，请检查设备在线状态后重试。"
+                : trimmed,
+            detail: nil
+        )
+    }
 }
 
 /// 远端硬件光标位图与热点快照（支持 RGBA32 自定义位图与本地矢量光标无缝回退）。

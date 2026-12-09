@@ -18,7 +18,6 @@ use nndesk_infrastructure::{
     DataDirLayout, EncryptedSecretVault, HybridMasterKeyProvider, LocalSealedKeyFileProvider,
     NodeIdentityStore, SqliteDeviceRepository, TomlSettingsStore, UdpWakeOnLanPort,
 };
-use nndesk_transport::CustomRelayHint;
 
 use crate::{
     account_manager::MobileAccountManager,
@@ -26,6 +25,7 @@ use crate::{
     error::MobileError,
     runtime::{
         MobileCoreRuntime,
+        helpers::resolve_effective_relay_policy_and_hint,
         lightweight_pool::{LightweightTransportPool, MobileTransportHub},
     },
     security_adapter::{DiagnosticLogBuffer, ForeignKeystoreMasterKeyAdapter, MobileExtraPrefs},
@@ -100,12 +100,14 @@ impl MobileCoreRuntime {
             settings.access_policy.allow_incoming = false;
             settings.access_policy.allow_unattended = false;
 
-            let hub = MobileTransportHub::bind_initial(
-                *seed,
+            let (cached_relay_url, cached_relay_hint) =
+                MobileAccountManager::load_cached_relay_from_vault(&vault).await;
+            let (initial_policy, initial_hint) = resolve_effective_relay_policy_and_hint(
                 settings.relay_policy.clone(),
-                CustomRelayHint::default(),
-            )
-            .await?;
+                cached_relay_url,
+                cached_relay_hint,
+            );
+            let hub = MobileTransportHub::bind_initial(*seed, initial_policy, initial_hint).await?;
             let acct = Arc::new(MobileAccountManager::new(
                 vault.clone(),
                 device_repo.clone(),
@@ -145,12 +147,20 @@ impl MobileCoreRuntime {
         let bg_rt = Arc::clone(&runtime);
         let dev_name = app_settings.device_name;
         tokio_rt.spawn(async move {
-            let local_addr = bg_rt.transport_hub.local_peer_address();
-            bg_rt
-                .account
-                .restore_saved_session(&dev_name, &local_addr)
-                .await;
-            bg_rt.reapply_custom_relay_if_needed().await;
+            if bg_rt.account.restore_and_verify_saved_session().await {
+                bg_rt.reapply_custom_relay_if_needed().await;
+                let local_addr = bg_rt.transport_hub.local_peer_address();
+                if bg_rt
+                    .account
+                    .sync_devices_internal(&dev_name, &local_addr)
+                    .await
+                    .is_ok()
+                {
+                    bg_rt
+                        .diagnostics
+                        .record("account", "已恢复自建服务器登录态并完成设备同步");
+                }
+            }
         });
 
         Ok(runtime)

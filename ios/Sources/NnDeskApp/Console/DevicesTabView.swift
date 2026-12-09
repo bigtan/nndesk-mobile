@@ -128,14 +128,39 @@ public struct DevicesTabView: View {
         .buttonStyle(.plain)
     }
 
+    /// 生成设备卡片副标题：区分私网局域网地址（`LAN`）与公网穿透地址（`直连`），避免把公网 IP 误标为 `LAN`。
     private func subtitleForDevice(_ device: DeviceItem, activeSession: Bool) -> String {
         if activeSession {
             return "远控会话进行中 · 点击管理或进入"
         }
-        if let firstLan = device.lanAddresses.first, !firstLan.isEmpty {
-            return "LAN \(firstLan)"
+        if let firstAddr = device.lanAddresses.first, !firstAddr.isEmpty {
+            let prefix = Self.isPrivateOrLocalAddress(firstAddr) ? "LAN" : "直连"
+            return "\(prefix) \(firstAddr)"
         }
         return device.shortEndpointId
+    }
+
+    /// 判断 `host:port`（含 `[ipv6]:port`）是否属于 RFC1918 / 回环 / 链路本地等内网地址。
+    private static func isPrivateOrLocalAddress(_ raw: String) -> Bool {
+        let host: String
+        if raw.hasPrefix("["), let close = raw.firstIndex(of: "]") {
+            host = String(raw[raw.index(after: raw.startIndex)..<close]).lowercased()
+        } else if let colon = raw.lastIndex(of: ":") {
+            host = String(raw[..<colon]).lowercased()
+        } else {
+            host = raw.lowercased()
+        }
+        if host == "::1" || host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd") {
+            return true
+        }
+        let octets = host.split(separator: ".").compactMap { Int($0) }
+        guard octets.count == 4 else { return false }
+        let (a, b) = (octets[0], octets[1])
+        return a == 10
+            || a == 127
+            || (a == 172 && (16...31).contains(b))
+            || (a == 192 && b == 168)
+            || (a == 169 && b == 254)
     }
 
     // MARK: - 空状态引导卡

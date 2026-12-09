@@ -104,44 +104,63 @@ fn terminal_cell_flattening_preserves_ansi16_256rgb_and_cjk_wide_spacers() {
 }
 
 #[test]
-fn legacy_server_400_on_android_register_falls_back_gracefully() {
+fn legacy_server_400_and_422_on_mobile_register_fall_back_gracefully() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     rt.block_on(async {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            if let Ok((mut sock, _)) = listener.accept().await {
-                let mut buf = [0u8; 2048];
-                let _ = sock.read(&mut buf).await;
-                let body = r#"{"error":{"code":"invalid_input","message":"unknown os android"}}"#;
-                let resp = format!(
-                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-            }
-        });
+        let cases = [
+            (
+                "400 Bad Request",
+                "application/json",
+                r#"{"error":{"code":"invalid_input","message":"unknown os android"}}"#,
+                "android",
+            ),
+            (
+                "422 Unprocessable Entity",
+                "text/plain; charset=utf-8",
+                "Failed to deserialize the JSON body into the target type: os: unknown variant `ios`, expected one of `windows`, `macos`, `linux`, `unknown`",
+                "ios",
+            ),
+        ];
 
         let client = MobileServerClient::new(&[]).expect("client");
-        let outcome = client
-            .register_controller_device(
-                &format!("http://{addr}"),
-                "tok_legacy",
-                &RegisterControllerRequest {
-                    endpoint_id: "11223344556677889900aabbccddeeff".to_owned(),
-                    name: "Pixel 8".to_owned(),
-                    os: "android".to_owned(),
-                    role: "controller".to_owned(),
-                    relay_url: None,
-                    direct_addrs: Vec::new(),
-                },
-            )
-            .await
-            .expect("must gracefully downgrade instead of failing");
-        assert_eq!(outcome, ControllerRegisterOutcome::LegacyServerFallback);
+        for (status_line, content_type, body, os_label) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let status_owned = status_line.to_owned();
+            let ct_owned = content_type.to_owned();
+            let body_owned = body.to_owned();
+            tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 {status_owned}\r\nContent-Type: {ct_owned}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_owned}",
+                        body_owned.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+
+            let outcome = client
+                .register_controller_device(
+                    &format!("http://{addr}"),
+                    "tok_legacy",
+                    &RegisterControllerRequest {
+                        endpoint_id: "11223344556677889900aabbccddeeff".to_owned(),
+                        name: "Mobile Test".to_owned(),
+                        os: os_label.to_owned(),
+                        role: "controller".to_owned(),
+                        relay_url: None,
+                        direct_addrs: Vec::new(),
+                    },
+                )
+                .await
+                .expect("must gracefully downgrade on HTTP 400/422 instead of failing");
+            assert_eq!(outcome, ControllerRegisterOutcome::LegacyServerFallback);
+        }
     });
 }
 

@@ -451,4 +451,71 @@ final class StoresAndRustBridgeTests: XCTestCase {
         XCTAssertEqual(URL(fileURLWithPath: task.localPath).deletingLastPathComponent().standardizedFileURL, nestedDir.standardizedFileURL)
         XCTAssertEqual(URL(fileURLWithPath: task.localPath).lastPathComponent, "evil.txt")
     }
+
+    /// 验证终态 `.failed`（含 `client` 仍非空死句柄场景）调用 `reconnect()` 必须丢弃死句柄并重建新连接，
+    /// 同时校验锁屏 `0x80070005` 诊断展示、`HostServiceTakeover` 过渡标记与 `SampleBufferVideoRendererEngine` 队列上限收敛为 2。
+    @MainActor
+    func testReconnectFromTerminalFailedWithNonNilDeadClientRebuildsSession() async throws {
+        XCTAssertEqual(SampleBufferVideoRendererEngine.maxPendingQueueDepth, 2)
+
+        let mockBackend = MockMobileBackend()
+        let store = RemoteSessionStore(backend: mockBackend)
+        let req = SessionConnectRequest(ticketOrEndpoint: "ep-lock-host", deviceName: "Win11-Workstation")
+
+        let connected = await store.connect(req)
+        XCTAssertTrue(connected)
+        XCTAssertEqual(mockBackend.sessionConnectCallCount, 1)
+        let deadClient = try XCTUnwrap(mockBackend.lastSessionClient)
+
+        // 1. 收到被动 UIPI 提示与 HostServiceTakeover 控制通知，验证状态流转与提权转发
+        deadClient.simulateSystemControlAck(
+            action: "InputElevationRequired",
+            accepted: false,
+            detail: "SendInput 被系统 UIPI 拦截"
+        )
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertTrue(store.inputElevationRequired)
+
+        await store.requestInputElevation()
+        XCTAssertEqual(deadClient.requestInputElevationCallCount, 1)
+        XCTAssertTrue(store.inputElevationInFlight)
+
+        deadClient.simulateSystemControlAck(
+            action: "HostServiceTakeover",
+            accepted: true,
+            detail: "被控端系统服务已就绪"
+        )
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertTrue(store.serviceTakeoverReconnecting)
+        XCTAssertFalse(store.inputElevationRequired)
+        XCTAssertFalse(store.inputElevationInFlight)
+
+        // 2. 模拟远端进入锁屏安全桌面触发终态 `.failed`，验证错误文案保留与可操作锁屏卡片解析
+        var failedSnap = deadClient.snapshot()
+        failedSnap.phase = .failed
+        failedSnap.lastError = "DXGI 采集受限 0x80070005：当前位于锁屏或安全桌面"
+        deadClient.simulateRemoteSnapshot(failedSnap)
+        try await Task.sleep(for: .milliseconds(25))
+
+        XCTAssertEqual(store.snapshot.phase, .failed)
+        XCTAssertEqual(store.snapshot.lastError, failedSnap.lastError)
+        XCTAssertTrue(store.snapshot.failurePresentation.isLockScreenOrAccessDenied)
+        XCTAssertEqual(store.snapshot.failurePresentation.symbolName, "lock.shield.fill")
+        XCTAssertNil(store.activeSessionHandle)
+
+        // 3. 显式回填非空死句柄（直接复现 P0 场景：phase == .failed 且 self.client != nil），
+        //    调用 `reconnect()` 绝不能命中死句柄 `deadClient.reconnect()` 空转，必须重新建连！
+        store.client = deadClient
+        let reconnectCallsBefore = deadClient.reconnectCallCount
+        await store.reconnect()
+
+        XCTAssertEqual(
+            deadClient.reconnectCallCount,
+            reconnectCallsBefore,
+            "terminal .failed session must drop dead client instead of calling deadClient.reconnect()"
+        )
+        XCTAssertEqual(mockBackend.sessionConnectCallCount, 2)
+        XCTAssertEqual(store.snapshot.phase, .streaming)
+        XCTAssertNotNil(store.activeSessionHandle)
+    }
 }

@@ -268,6 +268,11 @@ impl MobileRemoteSession {
             listener,
             rpc_hub,
             session_closed_cancel: session_closed_cancel.clone(),
+            closed_by_user: std::sync::atomic::AtomicBool::new(false),
+            service_takeover_pending: std::sync::atomic::AtomicBool::new(false),
+            service_takeover_reconnecting: std::sync::atomic::AtomicBool::new(false),
+            service_takeover_attempt: std::sync::atomic::AtomicU32::new(0),
+            service_takeover_in_flight: std::sync::atomic::AtomicBool::new(false),
             reconnect_mutex: tokio::sync::Mutex::new(()),
             mirror: std::sync::Mutex::new(SessionUiMirrorState {
                 interaction_mode: req.initial_interaction_mode,
@@ -282,6 +287,7 @@ impl MobileRemoteSession {
                 auto_lock_on_disconnect: false,
                 connect_request: viewer_req,
                 pump_cancel: Some(cancel.clone()),
+                remote_failure: None,
             }),
             input_tx,
             latest_rtt_ms: std::sync::atomic::AtomicU32::new(0),
@@ -436,5 +442,18 @@ impl MobileRemoteSession {
             text,
         )))
         .await
+    }
+
+    /// 校验完整控制权限并下发 `ControlMessage::RequestInputElevation`。
+    ///
+    /// 设计原因与约束：复用统一 `is_full_control` 守卫拦截只读会话，避免非法触发远端提权流程。
+    pub(crate) async fn request_input_elevation_inner(&self) -> Result<(), MobileError> {
+        if !crate::types::is_full_control(self.orchestrator.snapshot().access_mode) {
+            return Err(MobileError::PermissionDenied {
+                reason: "当前远控会话处于只读观看授权，无法请求启用被控端高权限系统服务".to_owned(),
+            });
+        }
+        self.send_raw_control(ControlMessage::RequestInputElevation)
+            .await
     }
 }

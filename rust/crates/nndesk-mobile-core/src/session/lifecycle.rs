@@ -4,12 +4,15 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, LazyLock, RwLock, Weak, atomic::AtomicI64},
+    sync::{
+        Arc, LazyLock, RwLock, Weak,
+        atomic::{AtomicI64, Ordering},
+    },
     time::Duration,
 };
 
 use nndesk_application::{
-    ShutdownDeadline, ViewerConnectRequest, ViewerSessionOrchestrator,
+    AppError, ShutdownDeadline, ViewerConnectRequest, ViewerSessionOrchestrator,
     ports::transport::PeerTransport,
 };
 use nndesk_domain::{EndpointIdentity, SessionGeneration, SessionPhase};
@@ -21,7 +24,10 @@ use crate::{
     error::MobileError,
     media::SessionMediaEngine,
     runtime::control_rpc::{launch_remote_app_over_transport, query_remote_apps_over_transport},
-    session::{MobileRemoteSession, pumps::spawn_session_pumps},
+    session::{
+        MobileRemoteSession,
+        pumps::{spawn_service_takeover_auto_reconnect, spawn_session_pumps},
+    },
     types::{
         MobileDeviceOs, MobileDisplayItem, MobileHostCapabilities, MobileInteractionMode,
         MobileQualityPreset, MobileRemoteAppItem, MobileSessionPhase, MobileSessionSnapshot,
@@ -93,6 +99,8 @@ pub(crate) struct SessionUiMirrorState {
     pub(crate) auto_lock_on_disconnect: bool,
     pub(crate) connect_request: ViewerConnectRequest,
     pub(crate) pump_cancel: Option<CancellationToken>,
+    /// 远端主动发送 `SessionClosing { reason }` 或服务接管重连耗尽时保留的真实错误原因。
+    pub(crate) remote_failure: Option<String>,
 }
 
 pub(crate) enum NonBlockingInputCmd {
@@ -179,9 +187,25 @@ impl MobileRemoteSession {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        let reconnect_attempt = match core.phase {
-            SessionPhase::Reconnecting { attempt } => attempt as i32,
-            _ => 0,
+        let closed_by_user = self.closed_by_user.load(Ordering::Acquire);
+        let takeover_reconnecting =
+            self.service_takeover_reconnecting.load(Ordering::Acquire) && !closed_by_user;
+        let (phase, reconnect_attempt, last_error) = if takeover_reconnecting {
+            (
+                MobileSessionPhase::Reconnecting,
+                self.service_takeover_attempt.load(Ordering::Acquire).max(1) as i32,
+                None,
+            )
+        } else if !closed_by_user
+            && let Some(remote_err) = mirror.remote_failure.clone()
+        {
+            (MobileSessionPhase::Failed, 0, Some(remote_err))
+        } else {
+            let attempt = match core.phase {
+                SessionPhase::Reconnecting { attempt } => attempt as i32,
+                _ => 0,
+            };
+            (MobileSessionPhase::from(core.phase), attempt, core.last_error)
         };
         let (video_width, video_height, adjustment_reasons) = match &core.negotiated {
             Some(neg) => (
@@ -219,7 +243,7 @@ impl MobileRemoteSession {
 
         MobileSessionSnapshot {
             session_id: core.session_id.to_string(),
-            phase: MobileSessionPhase::from(core.phase),
+            phase,
             reconnect_attempt,
             target_endpoint: core.target_endpoint.as_str().to_owned(),
             remote_host_name: host_label,
@@ -250,7 +274,7 @@ impl MobileRemoteSession {
             capabilities,
             telemetry,
             adjustment_reasons,
-            last_error: core.last_error,
+            last_error,
         }
     }
 
@@ -309,6 +333,171 @@ impl MobileRemoteSession {
         launch_remote_app_over_transport(transport.as_ref(), &self.rpc_hub, app).await
     }
 
+    /// 处理远端主动下发的 `ControlMessage::SessionClosing { reason }`：
+    /// - 本地主动退出期间直接忽略；
+    /// - 若此前已收到 `HostServiceTakeover` 移交通知，则转入非破坏服务接管自动重连而不报红框；
+    /// - 否则保留 `remote_failure = Some(reason)`、切为 `MobileSessionPhase::Failed` 并回调 `on_session_error`，
+    ///   杜绝 Windows 锁屏（`0x80070005`）等远端关闭原因被静默吞掉并错退回控制台。
+    pub(crate) async fn on_remote_session_closing(
+        self: &Arc<Self>,
+        closing_gen: SessionGeneration,
+        reason: String,
+    ) {
+        if self.closed_by_user.load(Ordering::Acquire)
+            || self.session_closed_cancel.is_cancelled()
+        {
+            return;
+        }
+        let snap = self.orchestrator.snapshot();
+        if snap.generation != closing_gen || snap.phase.is_terminal() {
+            return;
+        }
+        if self.service_takeover_pending.swap(false, Ordering::AcqRel) {
+            self.begin_service_takeover_reconnect().await;
+            return;
+        }
+        let normalized = normalize_remote_close_reason(&reason);
+        self.fail_session_from_remote(normalized).await;
+    }
+
+    /// 将远端主动关闭或服务接管自动重连耗尽收敛为可诊断的 `Failed` 终态，保留错误文案并回收媒体与传输句柄。
+    ///
+    /// 设计原因与约束：先完成底层传输与连接池回收，再原子发布 `remote_failure`、回调 `on_session_error`
+    /// 并推送 `Failed` 快照，确保观测到终态 `Failed` 时错误通知已送达且旧连接已释放，点击「重新连接」不会撞上残留传输。
+    pub(crate) async fn fail_session_from_remote(self: &Arc<Self>, reason: String) {
+        if self.closed_by_user.load(Ordering::Acquire) {
+            return;
+        }
+        self.service_takeover_reconnecting
+            .store(false, Ordering::Release);
+        self.service_takeover_attempt.store(0, Ordering::Release);
+        self.media_engine.detach_surface();
+        self.session_closed_cancel.cancel();
+        self.rpc_hub.fail_all(&reason);
+        let maybe_cancel = {
+            let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
+            guard.adaptive_display_enabled = false;
+            guard.pending_adaptive_attach = false;
+            guard.adaptive_virtual_display_id = None;
+            guard.pump_cancel.take()
+        };
+        if let Some(cancel) = maybe_cancel {
+            cancel.cancel();
+        }
+
+        let target_ep = self.target_endpoint();
+        let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(2));
+        let _ = self.orchestrator.disconnect(&reason, deadline).await;
+        self.runtime.lightweight_pool.evict(&target_ep).await;
+        self.runtime.unregister_live_session(self.handle_id);
+        unregister_session_media_engine(self.handle_id);
+        {
+            let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
+            guard.remote_failure = Some(reason.clone());
+        }
+        self.listener.on_session_error(reason);
+        self.emit_snapshot_changed();
+    }
+
+    /// 收到 `HostServiceTakeover` 后断开旧桌面宿主连接并启动后台有界退避自动重连，期间对外呈现 `Reconnecting`。
+    async fn begin_service_takeover_reconnect(self: &Arc<Self>) {
+        self.rpc_hub.fail_all("被控端正在切换至高权限系统服务");
+        self.service_takeover_reconnecting
+            .store(true, Ordering::Release);
+        self.service_takeover_attempt.store(1, Ordering::Release);
+        let maybe_cancel = {
+            let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
+            guard.remote_failure = None;
+            guard.pump_cancel.take()
+        };
+        if let Some(cancel) = maybe_cancel {
+            cancel.cancel();
+        }
+        let target_ep = self.target_endpoint();
+        let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(1));
+        let _ = self
+            .orchestrator
+            .disconnect("host service takeover", deadline)
+            .await;
+        self.runtime.lightweight_pool.evict(&target_ep).await;
+        self.emit_snapshot_changed();
+        spawn_service_takeover_auto_reconnect(Arc::clone(self));
+    }
+
+    /// 单轮执行被控端服务接管自动重连；返回 `Ok(true)` 表示已恢复推流，`Ok(false)` 表示应退出重试循环。
+    pub(crate) async fn attempt_service_takeover_reconnect(
+        self: &Arc<Self>,
+        deadline: ShutdownDeadline,
+    ) -> Result<bool, AppError> {
+        let _reconnect_guard = self.reconnect_mutex.lock().await;
+        if self.closed_by_user.load(Ordering::Acquire)
+            || self.session_closed_cancel.is_cancelled()
+        {
+            return Ok(false);
+        }
+        let current = self.orchestrator.snapshot();
+        if current.phase == SessionPhase::Streaming {
+            self.service_takeover_reconnecting
+                .store(false, Ordering::Release);
+            self.service_takeover_attempt.store(0, Ordering::Release);
+            self.emit_snapshot_changed();
+            return Ok(true);
+        }
+        self.runtime
+            .lightweight_pool
+            .evict(&self.target_endpoint())
+            .await;
+        let mut req = {
+            let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(old_cancel) = guard.pump_cancel.take() {
+                old_cancel.cancel();
+            }
+            guard.connect_request.clone()
+        };
+        if let Ok(refreshed_addr) = self
+            .runtime
+            .resolve_peer_address(
+                req.target.endpoint_id.as_str(),
+                &req.target.direct_addrs,
+                req.target.relay_url.as_deref(),
+            )
+            .await
+        {
+            req.target = refreshed_addr;
+        }
+        let reconnected = if current.phase.is_terminal() {
+            self.orchestrator.connect(req, deadline).await?
+        } else {
+            self.orchestrator
+                .reconnect("host service takeover", req, deadline)
+                .await?
+        };
+        if self.closed_by_user.load(Ordering::Acquire)
+            || self.session_closed_cancel.is_cancelled()
+            || reconnected.phase.is_terminal()
+        {
+            return Ok(false);
+        }
+        self.service_takeover_reconnecting
+            .store(false, Ordering::Release);
+        self.service_takeover_attempt.store(0, Ordering::Release);
+        if let Some(neg) = &reconnected.negotiated {
+            self.media_engine
+                .update_stream_params(neg.selected_codec, neg.width, neg.height);
+        }
+        let next_cancel = CancellationToken::new();
+        {
+            let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
+            guard.remote_failure = None;
+            if let Some(old_cancel) = guard.pump_cancel.replace(next_cancel.clone()) {
+                old_cancel.cancel();
+            }
+        }
+        spawn_session_pumps(self, reconnected.generation, next_cancel);
+        self.emit_snapshot_changed();
+        Ok(true)
+    }
+
     /// 底层控制流意外中断时按代次触发自动平滑重连。
     /// 若排队等待单飞锁期间已由 `notify_network_changed` 推进至新代次，锁内二次校验会自动跳过重复重连。
     pub(crate) async fn on_transport_dropped(
@@ -316,15 +505,33 @@ impl MobileRemoteSession {
         dropped_gen: SessionGeneration,
         reason: &str,
     ) {
+        if self.closed_by_user.load(Ordering::Acquire)
+            || self.session_closed_cancel.is_cancelled()
+        {
+            return;
+        }
         let snap = self.orchestrator.snapshot();
         if snap.generation != dropped_gen || snap.phase.is_terminal() {
             return;
         }
+        if self.service_takeover_pending.swap(false, Ordering::AcqRel) {
+            self.begin_service_takeover_reconnect().await;
+            return;
+        }
         self.rpc_hub.fail_all(reason);
         self.listener.on_session_error(reason.to_owned());
-        let _ = self
+        if let Err(err) = self
             .trigger_network_reconnect_inner(Some(dropped_gen))
-            .await;
+            .await
+        {
+            let detail = err.to_string();
+            {
+                let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
+                guard.remote_failure = Some(detail.clone());
+            }
+            self.emit_snapshot_changed();
+            self.listener.on_session_error(detail);
+        }
     }
 
     /// 执行 Wi-Fi ↔ 5G 切网或手动触发的单飞代次平滑重连，并重新拉起三平面数据泵。
@@ -341,7 +548,11 @@ impl MobileRemoteSession {
     ) -> Result<(), MobileError> {
         let _reconnect_guard = self.reconnect_mutex.lock().await;
         let current = self.orchestrator.snapshot();
-        if self.session_closed_cancel.is_cancelled() || current.phase.is_terminal() {
+        let in_service_takeover = self.service_takeover_reconnecting.load(Ordering::Acquire);
+        if self.closed_by_user.load(Ordering::Acquire)
+            || self.session_closed_cancel.is_cancelled()
+            || (current.phase.is_terminal() && !in_service_takeover)
+        {
             return Ok(());
         }
         if let Some(expected) = expected_gen
@@ -374,12 +585,18 @@ impl MobileRemoteSession {
         self.emit_snapshot_changed();
 
         let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(12));
-        let reconnected = self
-            .orchestrator
-            .reconnect("mobile network switch", req, deadline)
-            .await?;
+        let reconnected = if current.phase.is_terminal() {
+            self.orchestrator.connect(req, deadline).await?
+        } else {
+            self.orchestrator
+                .reconnect("mobile network switch", req, deadline)
+                .await?
+        };
 
-        if self.session_closed_cancel.is_cancelled() || reconnected.phase.is_terminal() {
+        if self.closed_by_user.load(Ordering::Acquire)
+            || self.session_closed_cancel.is_cancelled()
+            || reconnected.phase.is_terminal()
+        {
             if let Some(old_cancel) = self
                 .mirror
                 .lock()
@@ -392,6 +609,9 @@ impl MobileRemoteSession {
             return Ok(());
         }
 
+        self.service_takeover_reconnecting
+            .store(false, Ordering::Release);
+        self.service_takeover_attempt.store(0, Ordering::Release);
         if let Some(neg) = &reconnected.negotiated {
             self.media_engine
                 .update_stream_params(neg.selected_codec, neg.width, neg.height);
@@ -399,6 +619,7 @@ impl MobileRemoteSession {
         let next_cancel = CancellationToken::new();
         {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
+            guard.remote_failure = None;
             if let Some(old_cancel) = guard.pump_cancel.replace(next_cancel.clone()) {
                 old_cancel.cancel();
             }
@@ -422,6 +643,12 @@ impl MobileRemoteSession {
         self: &Arc<Self>,
         reason: &str,
     ) -> Result<(), MobileError> {
+        self.closed_by_user.store(true, Ordering::Release);
+        self.service_takeover_pending
+            .store(false, Ordering::Release);
+        self.service_takeover_reconnecting
+            .store(false, Ordering::Release);
+        self.service_takeover_attempt.store(0, Ordering::Release);
         self.media_engine.detach_surface();
         self.session_closed_cancel.cancel();
         self.rpc_hub.fail_all(reason);
@@ -429,6 +656,7 @@ impl MobileRemoteSession {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
             guard.adaptive_display_enabled = false;
             guard.pending_adaptive_attach = false;
+            guard.remote_failure = None;
             (
                 guard.pump_cancel.take(),
                 guard.adaptive_virtual_display_id.take(),
@@ -485,5 +713,15 @@ impl MobileRemoteSession {
     /// 返回当前会话的目标节点公钥标识。
     pub(crate) fn target_endpoint(&self) -> EndpointIdentity {
         self.orchestrator.snapshot().target_endpoint
+    }
+}
+
+/// 规范化远端 `SessionClosing { reason }` 文案，避免空白字符串导致界面缺少失败说明。
+fn normalize_remote_close_reason(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "远端主机已主动关闭远程会话".to_owned()
+    } else {
+        trimmed.to_owned()
     }
 }

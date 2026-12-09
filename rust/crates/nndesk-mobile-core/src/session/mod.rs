@@ -7,7 +7,10 @@ pub mod controls;
 pub mod lifecycle;
 pub mod pumps;
 
-use std::sync::{Arc, Mutex, atomic::AtomicU32};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU32},
+};
 
 use nndesk_application::ViewerSessionOrchestrator;
 use nndesk_domain::VirtualDisplayMode;
@@ -41,6 +44,11 @@ pub struct MobileRemoteSession {
     pub(crate) listener: Arc<dyn MobileSessionListener>,
     pub(crate) rpc_hub: Arc<ControlRpcHub>,
     pub(crate) session_closed_cancel: CancellationToken,
+    pub(crate) closed_by_user: AtomicBool,
+    pub(crate) service_takeover_pending: AtomicBool,
+    pub(crate) service_takeover_reconnecting: AtomicBool,
+    pub(crate) service_takeover_attempt: AtomicU32,
+    pub(crate) service_takeover_in_flight: AtomicBool,
     pub(crate) reconnect_mutex: tokio::sync::Mutex<()>,
     pub(crate) mirror: Mutex<SessionUiMirrorState>,
     pub(crate) input_tx: mpsc::UnboundedSender<NonBlockingInputCmd>,
@@ -423,6 +431,17 @@ impl MobileRemoteSession {
         let s = Arc::clone(&self);
         self.runtime
             .spawn_on_tokio(async move { s.send_power_action_inner(action).await })
+            .await
+    }
+
+    /// 请求被控端安装或启用高权限系统服务以解除 Windows UIPI / 锁屏安全桌面拦截。
+    ///
+    /// 设计原因与约束：仅在具备完整控制授权时发送 `ControlMessage::RequestInputElevation`，
+    /// 避免只读观看会话越权触发被控端 UAC 提权弹窗。
+    pub async fn request_input_elevation(self: Arc<Self>) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move { s.request_input_elevation_inner().await })
             .await
     }
 

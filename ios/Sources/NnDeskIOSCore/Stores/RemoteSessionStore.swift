@@ -29,6 +29,12 @@ public final class RemoteSessionStore {
     public var maxScreenFps: Int32 = 120
     /// 会话是否处于最小化回主控台状态（最小化期间退/回前台不误拉起后台视频硬解）。
     public internal(set) var isMinimized: Bool = false
+    /// 被控端键鼠注入遭遇 Windows UIPI / 高权限窗口拦截时的可操作提醒标记。
+    public internal(set) var inputElevationRequired: Bool = false
+    /// 是否正在等待被控端确认系统服务提权（防重复点击请求）。
+    public internal(set) var inputElevationInFlight: Bool = false
+    /// 被控端高权限系统服务已就绪并触发平滑移交重连过渡标记。
+    public internal(set) var serviceTakeoverReconnecting: Bool = false
     /// 最近一次从远端电脑同步到达的剪贴板文本。
     public internal(set) var lastRemoteClipboardText: String?
 
@@ -82,6 +88,9 @@ public final class RemoteSessionStore {
         connectGeneration &+= 1
         let activeGeneration = connectGeneration
         isMinimized = false
+        inputElevationRequired = false
+        inputElevationInFlight = false
+        serviceTakeoverReconnecting = false
         lastConnectRequest = req
         videoRenderer.reset()
         snapshot = SessionSnapshot(
@@ -120,11 +129,10 @@ public final class RemoteSessionStore {
                     self.handleIncomingRemoteClipboardText(text)
                 }
             },
-            onSystemControlAck: { [weak self] _, accepted, detail in
-                guard !accepted, let detail else { return }
+            onSystemControlAck: { [weak self] action, accepted, detail in
                 Task { @MainActor [weak self] in
                     guard let self, self.connectGeneration == activeGeneration else { return }
-                    self.onToast?(detail, .warning)
+                    self.handleSystemControlAck(action: action, accepted: accepted, detail: detail)
                 }
             },
             onSessionError: { [weak self] message in
@@ -177,22 +185,36 @@ public final class RemoteSessionStore {
         }
     }
 
+    /// 重新连接当前远控会话。
+    ///
+    /// 设计原因与约束：
+    /// - 当会话已落入终态（`.failed` / `.closed`）或句柄为空时，旧 Rust 会话对象内的 `session_closed_cancel`
+    ///   已不可逆触发，直接调 `existingClient.reconnect()` 会落入无动作空转；
+    /// - 因此必须先销毁终态 `client` 与媒体引擎绑定，再以 `lastConnectRequest` 重新走 `connect(_:)` 全新握手，
+    ///   彻底根治失败卡片上「重新连接」按钮点击无反应的 P0 缺陷。
     public func reconnect() async {
-        guard let client else {
-            if let req = lastConnectRequest {
-                let ok = await connect(req)
-                if !ok {
-                    onToast?("重连失败：\(snapshot.lastError ?? "建立远程连接失败")", .error)
-                }
-            }
+        if client == nil || snapshot.phase == .failed || snapshot.phase == .closed {
+            teardownTerminalClient()
+            await reconnectFreshFromLastRequest()
             return
         }
+        guard let activeClient = client else { return }
         releaseAllModifiersAndLocks()
         do {
-            let next = try await client.reconnect()
+            let next = try await activeClient.reconnect()
+            if next.phase == .failed || next.phase == .closed {
+                teardownTerminalClient()
+                await reconnectFreshFromLastRequest()
+                return
+            }
             applyIncomingSnapshot(next)
-            client.attachVideoSink()
+            if !isMinimized {
+                activeClient.attachVideoSink()
+            }
         } catch {
+            if snapshot.phase == .failed || snapshot.phase == .closed {
+                teardownTerminalClient()
+            }
             onToast?("重连失败：\(LiveRustTypeMappers.describeError(error))", .error)
         }
     }
@@ -201,6 +223,9 @@ public final class RemoteSessionStore {
         // 递增连接代次，立即作废仍在握手途中的任何 `connect()` 异步任务。
         connectGeneration &+= 1
         isMinimized = false
+        inputElevationRequired = false
+        inputElevationInFlight = false
+        serviceTakeoverReconnecting = false
         releaseAllModifiersAndLocks()
         keyboardMode = .hidden
         activeDrawer = .none
@@ -216,6 +241,7 @@ public final class RemoteSessionStore {
         if let oldClient {
             try? await oldClient.disconnect(reason: reason)
         }
+        snapshot.lastError = nil
         snapshot.phase = .closed
     }
 
@@ -432,26 +458,109 @@ public final class RemoteSessionStore {
     }
 
     func applyIncomingSnapshot(_ next: SessionSnapshot) {
+        let previousPhase = snapshot.phase
         let sizeChanged = next.videoWidth != snapshot.videoWidth || next.videoHeight != snapshot.videoHeight
         var sanitized = next
         if !sanitized.grantedFullControl && sanitized.interactionMode != .viewOnly {
             sanitized.interactionMode = .viewOnly
         }
         snapshot = sanitized
-        if sanitized.phase == .closed {
-            // 即便会话已最小化退回主控台（RemoteSessionView 未挂载），远端主动关闭时也立即停播音频并释放渲染器。
+        if sanitized.phase == .closed || sanitized.phase == .failed {
+            // 终态（远端异常关闭或正常退出）立即释放终态句柄与音视频管线，
+            // 既防止后台继续播放/解码，也确保点击「重新连接」不会误调已失效的死句柄。
             releaseAllModifiersAndLocks()
             keyboardMode = .hidden
+            activeDrawer = .none
+            virtualMouseVisible = false
             isMinimized = false
-            client?.detachVideoSink()
-            audioEngine.stopSessionAudio()
-            videoRenderer.reset()
-        } else if !sanitized.grantedFullControl {
-            releaseAllModifiersAndLocks()
-            keyboardMode = .hidden
+            inputElevationRequired = false
+            inputElevationInFlight = false
+            serviceTakeoverReconnecting = false
+            teardownTerminalClient()
+        } else {
+            if sanitized.phase == .streaming {
+                serviceTakeoverReconnecting = false
+                if previousPhase == .reconnecting, !isMinimized {
+                    _ = videoRenderer.prepareForForegroundResume()
+                    client?.attachVideoSink()
+                }
+            }
+            if !sanitized.grantedFullControl {
+                releaseAllModifiersAndLocks()
+                keyboardMode = .hidden
+            }
         }
         if sizeChanged && sanitized.videoWidth > 0 && sanitized.videoHeight > 0 {
             updateVideoDimensions(width: sanitized.videoWidth, height: sanitized.videoHeight)
+        }
+    }
+
+    /// 消费远端 `SystemControlAck`：区分高权限服务接管（`HostServiceTakeover`）、被动 UIPI 阻断通知（`InputElevationRequired`）与常规系统回执。
+    private func handleSystemControlAck(action: String, accepted: Bool, detail: String?) {
+        let trimmed = detail?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nonEmptyDetail = (trimmed?.isEmpty == false) ? trimmed : nil
+
+        switch action {
+        case "HostServiceTakeover":
+            inputElevationInFlight = false
+            if accepted {
+                inputElevationRequired = false
+                serviceTakeoverReconnecting = true
+                onToast?(nonEmptyDetail ?? "被控端高权限系统服务已就绪，正在自动切换并重连…", .info)
+            } else {
+                onToast?(nonEmptyDetail ?? "被控端服务接管失败，请稍后手动重连", .warning)
+            }
+
+        case "InputElevationRequired":
+            if accepted {
+                inputElevationRequired = false
+                if let text = nonEmptyDetail, text.contains("自动切换至服务托管") {
+                    inputElevationInFlight = false
+                    serviceTakeoverReconnecting = true
+                    onToast?(text, .info)
+                }
+            } else {
+                let isPassiveProbe = nonEmptyDetail.map { !$0.contains("系统服务") && !$0.contains("观看模式") } ?? true
+                if isPassiveProbe {
+                    inputElevationRequired = true
+                } else {
+                    inputElevationInFlight = false
+                    onToast?(nonEmptyDetail ?? "未能启用高权限控制", .warning)
+                }
+            }
+
+        case "EnableHostService":
+            inputElevationInFlight = false
+            if accepted {
+                inputElevationRequired = false
+                onToast?(nonEmptyDetail ?? "被控端已启用系统服务高权限控制", .success)
+            } else {
+                onToast?(nonEmptyDetail ?? "未能启用高权限控制，请在被控端手动开启后台系统服务", .warning)
+            }
+
+        default:
+            if !accepted, let nonEmptyDetail {
+                onToast?(nonEmptyDetail, .warning)
+            }
+        }
+    }
+
+    /// 释放已进入终态（`.failed` / `.closed`）的客户端句柄与音视频管线资源。
+    private func teardownTerminalClient() {
+        let deadClient = client
+        client = nil
+        videoRenderer.setKeyframeRequestHandler(nil)
+        deadClient?.detachVideoSink()
+        audioEngine.stopSessionAudio()
+        videoRenderer.reset()
+    }
+
+    /// 复用最近一次连接请求重新执行完整建链握手（用于终态恢复重连）。
+    private func reconnectFreshFromLastRequest() async {
+        guard let req = lastConnectRequest else { return }
+        let ok = await connect(req)
+        if !ok {
+            onToast?("重连失败：\(snapshot.lastError ?? "建立远程连接失败")", .error)
         }
     }
 

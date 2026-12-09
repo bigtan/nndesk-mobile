@@ -65,6 +65,8 @@ public final class MockRemoteSessionClient: RemoteSessionClientProtocol, @unchec
     public private(set) var videoSinkAttached: Bool = false
     public private(set) var releaseModifiersCallCount: Int = 0
     public private(set) var requestIdrCallCount: Int = 0
+    public private(set) var requestInputElevationCallCount: Int = 0
+    public private(set) var reconnectCallCount: Int = 0
     public private(set) var disconnectCallCount: Int = 0
     public private(set) var sentHidEvents: [(Int32, Bool, Int32)] = []
     public private(set) var sentUnicodeTexts: [String] = []
@@ -197,8 +199,25 @@ public final class MockRemoteSessionClient: RemoteSessionClientProtocol, @unchec
         callbacks.onSnapshotChanged(s)
     }
     public func sendPowerAction(_ action: RemotePowerActionKind) async throws {}
+    public func requestInputElevation() async throws {
+        lock.withLock { requestInputElevationCallCount += 1 }
+    }
     public func sendClipboardText(_ text: String) async throws {}
-    public func reconnect() async throws -> SessionSnapshot { snapshot() }
+    public func reconnect() async throws -> SessionSnapshot {
+        lock.withLock {
+            reconnectCallCount += 1
+            return currentSnapshot
+        }
+    }
+    /// 供单测模拟远端推送状态快照变更（例如远端 `SessionClosing` 触发 `.failed` 或服务接管 `.reconnecting`）。
+    public func simulateRemoteSnapshot(_ next: SessionSnapshot) {
+        lock.withLock { currentSnapshot = next }
+        callbacks.onSnapshotChanged(next)
+    }
+    /// 供单测模拟远端下发 `SystemControlAck`（如 `HostServiceTakeover` / `InputElevationRequired`）。
+    public func simulateSystemControlAck(action: String, accepted: Bool, detail: String?) {
+        callbacks.onSystemControlAck(action, accepted, detail)
+    }
     public func disconnect(reason: String) async throws {
         let s = lock.withLock {
             disconnectCallCount += 1

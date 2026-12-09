@@ -2636,6 +2636,14 @@ public protocol MobileRemoteSessionProtocol: AnyObject, Sendable {
     func requestIdr() async throws 
     
     /**
+     * 请求被控端安装或启用高权限系统服务以解除 Windows UIPI / 锁屏安全桌面拦截。
+     *
+     * 设计原因与约束：仅在具备完整控制授权时发送 `ControlMessage::RequestInputElevation`，
+     * 避免只读观看会话越权触发被控端 UAC 提权弹窗。
+     */
+    func requestInputElevation() async throws 
+    
+    /**
      * 将手机剪贴板文本同步发送至远端电脑。
      */
     func sendClipboardText(text: String) async throws 
@@ -2986,6 +2994,28 @@ open func requestIdr()async throws   {
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_nndesk_mobile_core_fn_method_mobileremotesession_request_idr(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_nndesk_mobile_core_rust_future_poll_void,
+            completeFunc: ffi_nndesk_mobile_core_rust_future_complete_void,
+            freeFunc: ffi_nndesk_mobile_core_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeMobileError_lift
+        )
+}
+    
+    /**
+     * 请求被控端安装或启用高权限系统服务以解除 Windows UIPI / 锁屏安全桌面拦截。
+     *
+     * 设计原因与约束：仅在具备完整控制授权时发送 `ControlMessage::RequestInputElevation`，
+     * 避免只读观看会话越权触发被控端 UAC 提权弹窗。
+     */
+open func requestInputElevation()async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_nndesk_mobile_core_fn_method_mobileremotesession_request_input_elevation(
                         self.uniffiCloneHandle()
                 )
             },
@@ -9745,6 +9775,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_request_idr() != 60772) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_request_input_elevation() != 3120) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_send_clipboard_text() != 18946) {

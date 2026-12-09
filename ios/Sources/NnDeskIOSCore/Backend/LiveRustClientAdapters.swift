@@ -337,6 +337,10 @@ final class LiveRustRemoteSessionAdapter: RemoteSessionClientProtocol {
         try await inner.sendPowerAction(action: act)
     }
 
+    func requestInputElevation() async throws {
+        try await inner.requestInputElevation()
+    }
+
     func sendClipboardText(_ text: String) async throws {
         try await inner.sendClipboardText(text: text)
     }

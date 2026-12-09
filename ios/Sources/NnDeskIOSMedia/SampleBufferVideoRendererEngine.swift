@@ -19,7 +19,8 @@ import VideoToolbox
 /// 2. 采用独立 `userInteractive` 串行队列异步消费帧，待处理队列超阈值时主动丢弃旧 P 帧，绝不反压阻塞 Rust QUIC 视频泵；
 /// 3. 退后台暂停消费，回前台检查 `status == .failed || requiresFlushToResumeDecoding` 执行保留末帧的 `flush` 并请求即时 IDR。
 public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol, @unchecked Sendable {
-    public static let maxPendingQueueDepth: Int = 6
+    /// 最大待解码积压深度收敛为 2 帧，消除旧 6 帧队列带来的最高 ~100ms 延迟累积。
+    public static let maxPendingQueueDepth: Int = 2
 
     private let decodeQueue = DispatchQueue(label: "com.nndesk.ios.video-renderer", qos: .userInteractive)
     private let stateLock = NSLock()
@@ -33,8 +34,10 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
     private var lastKeyframeRequestUptime: TimeInterval = 0
     private static let keyframeRequestThrottleSec: TimeInterval = 0.35
 
-    /// 最近一次在任意平台（含 Linux 测试）成功转换出的 AVCC/HVCC 结果摘要，便于集成测试零侵入观测。
+    #if DEBUG
+    /// 最近一次在任意平台（含 Linux 测试）成功转换出的 AVCC/HVCC 结果摘要，仅在 Debug 构建下保留，避免 Release 长期滞留整帧视频载荷。
     private var latestConvertedOutput: AnnexBConversionOutput?
+    #endif
 
     #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
     private var videoRenderer: AVSampleBufferVideoRenderer?
@@ -51,9 +54,13 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
     }
 
     public var lastConversionSnapshot: AnnexBConversionOutput? {
+        #if DEBUG
         stateLock.lock()
         defer { stateLock.unlock() }
         return latestConvertedOutput
+        #else
+        return nil
+        #endif
     }
 
     /// 注册渲染器需要新关键帧（队列溢出丢 P 帧或解码层进入 `.failed` / `requiresFlushToResumeDecoding`）时的回调。
@@ -194,7 +201,9 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         awaitingKeyframe = true
         pendingFrames.removeAll(keepingCapacity: false)
         countRendered = 0
+        #if DEBUG
         latestConvertedOutput = nil
+        #endif
         #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
         let renderer = videoRenderer
         currentFormatDescription = nil
@@ -238,7 +247,9 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
             #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
             let submitted = submitConvertedFrameToAppleRenderer(frame: frame, converted: converted)
             stateLock.lock()
+            #if DEBUG
             latestConvertedOutput = converted
+            #endif
             if submitted {
                 awaitingKeyframe = false
                 countRendered += 1
@@ -251,7 +262,9 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
             }
             #else
             stateLock.lock()
+            #if DEBUG
             latestConvertedOutput = converted
+            #endif
             awaitingKeyframe = false
             countRendered += 1
             stateLock.unlock()

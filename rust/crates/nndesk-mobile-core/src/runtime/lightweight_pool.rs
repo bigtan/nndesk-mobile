@@ -168,7 +168,16 @@ impl TransportEndpoint for MobileTransportHub {
     }
 
     async fn apply_relay_policy(&self, policy: RelayPolicy) -> Result<(), AppError> {
-        self.current_transport().apply_relay_policy(policy).await
+        let current = self.current_transport();
+        // 保留当前已生效的自定义 QAD 端口与证书固定提示，避免经由 trait 方法更新策略时清空 CustomRelayHint。
+        let preserved_hint = if matches!(policy, RelayPolicy::Custom(_)) {
+            current.custom_relay_hint()
+        } else {
+            CustomRelayHint::default()
+        };
+        current
+            .apply_relay_policy_with_hint(policy, preserved_hint)
+            .await
     }
 
     async fn connect(

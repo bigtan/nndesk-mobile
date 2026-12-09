@@ -2,7 +2,7 @@
 //! - 统一采用 `rustls`（`ring` 加密引擎 + `webpki-roots` Mozilla 根证书库 + 可选服务器自签 PEM 固定）构造 `tls_backend_preconfigured`，
 //!   彻底根治 Android 无 `rustls-platform-verifier` Java 类导致的 HTTPS 握手崩溃；
 //! - 原生对接 `@server-auth` 的 `os = "ios" | "android", role = "controller"` 绑定与 `DELETE /api/v1/devices/{endpoint_id}` 退出吊销，
-//!   同时对未升级旧版 `nndesk-server` 返回的 HTTP 400 实现自动优雅降级（仅拉取主机列表不阻断登录）。
+//!   同时对未升级旧版 `nndesk-server` 返回的 HTTP 400 / 422 实现自动优雅降级（仅拉取主机列表不阻断登录）。
 //!
 //! @author kongweiguang
 
@@ -94,6 +94,7 @@ pub struct ServerAuthDto {
 pub struct ServerMeDto {
     pub id: String,
     pub username: String,
+    #[serde(default)]
     pub device_count: u64,
 }
 
@@ -118,6 +119,7 @@ pub struct ServerDeviceDto {
 /// `GET /api/v1/devices` 响应外层信封。
 #[derive(Clone, Debug, Deserialize)]
 pub struct ServerDevicesEnvelope {
+    #[serde(default)]
     pub devices: Vec<ServerDeviceDto>,
     #[serde(default)]
     pub controller_endpoint_ids: Vec<String>,
@@ -135,7 +137,7 @@ pub struct RegisterControllerRequest {
     pub direct_addrs: Vec<String>,
 }
 
-/// 移动端注册为主控节点的结果：区分新版服务端成功绑定与旧版服务端 400 优雅降级。
+/// 移动端注册为主控节点的结果：区分新版服务端成功绑定与旧版服务端 400/422 优雅降级。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControllerRegisterOutcome {
     Registered,
@@ -265,8 +267,12 @@ impl MobileServerClient {
         .await
     }
 
-    /// 将本移动设备以 `os = "ios" | "android", role = "controller"` 幂等注册至自建服以注入同账号免 PIN 信任；
-    /// 若服务端为尚未升级 v2 的旧版本并返回 `400 Bad Request`，自动优雅降级返回 `LegacyServerFallback`。
+    /// 将本移动设备以 `os = "ios" | "android", role = "controller"` 幂等注册至自建服以注入同账号免 PIN 信任。
+    ///
+    /// 设计原因与约束：
+    /// - 尚未升级支持移动端枚举的旧版 `nndesk-server`（如 v0.1.0）在 Axum `Json<RegisterDeviceRequest>` 反序列化阶段
+    ///   拒绝 `os = "ios" | "android"` 或 `role = "controller"` 时，会返回 `422 Unprocessable Entity`（纯文本错误体）或 `400 Bad Request`；
+    /// - 对 `400` 与 `422` 统一优雅降级返回 `LegacyServerFallback`，保证移动端正常完成登录并拉取受控主机列表。
     pub async fn register_controller_device(
         &self,
         server_url: &str,
@@ -292,7 +298,10 @@ impl MobileServerClient {
         if status.is_success() {
             return Ok(ControllerRegisterOutcome::Registered);
         }
-        if status == StatusCode::BAD_REQUEST {
+        if matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ) {
             return Ok(ControllerRegisterOutcome::LegacyServerFallback);
         }
         let body = resp.bytes().await.unwrap_or_default();

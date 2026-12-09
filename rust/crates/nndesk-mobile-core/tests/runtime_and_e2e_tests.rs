@@ -12,7 +12,13 @@ use nndesk_application::ports::transport::{RelayPolicy, TransportEndpoint};
 use nndesk_mobile_core::{
     MobileCoreRuntime, MobileInteractionMode, MobileMasterKeyProvider, MobileQualityPreset,
     MobileRelayMode, MobileRuntimeConfig, MobileSettings, MobileThemeMode,
-    runtime::lightweight_pool::build_viewer_only_endpoint_config,
+    runtime::{
+        helpers::{
+            merge_and_prioritize_direct_addrs, resolve_effective_relay_policy_and_hint,
+            urls_contain_relay,
+        },
+        lightweight_pool::build_viewer_only_endpoint_config,
+    },
 };
 use nndesk_transport::{CustomRelayHint, IrohTransportEndpoint};
 use tempfile::tempdir;
@@ -247,4 +253,281 @@ fn pollster_block_on<F: std::future::Future>(fut: F) -> F::Output {
         .build()
         .unwrap();
     rt.block_on(fut)
+}
+
+#[test]
+fn effective_relay_policy_only_attaches_hint_when_custom_urls_match_advertised_relay() {
+    let adv_url = "https://relay.example.internal:3340/".to_owned();
+    let adv_hint = CustomRelayHint {
+        quic_port: Some(7842),
+        extra_root_certs_der: vec![vec![0x30, 0x82, 0x01, 0x0A]],
+    };
+
+    assert!(urls_contain_relay(
+        &["https://RELAY.example.internal:3340".to_owned()],
+        &adv_url
+    ));
+    assert!(!urls_contain_relay(
+        &["https://other-relay.example.com".to_owned()],
+        &adv_url
+    ));
+
+    // 1. 用户自定义列表包含自建服中继（忽略大小写与末尾斜杠）时必须携带 QAD 端口与证书固定提示
+    let (matched_policy, matched_hint) = resolve_effective_relay_policy_and_hint(
+        RelayPolicy::Custom(vec![
+            "https://backup.example.net".to_owned(),
+            "https://RELAY.EXAMPLE.INTERNAL:3340".to_owned(),
+        ]),
+        Some(adv_url.clone()),
+        adv_hint.clone(),
+    );
+    assert!(matches!(matched_policy, RelayPolicy::Custom(ref u) if u.len() == 2));
+    assert_eq!(matched_hint, adv_hint);
+
+    // 2. 用户自定义列表不包含自建服中继时绝不附加自建服证书/QAD 端口提示，防止污染第三方中继
+    let (unmatched_policy, unmatched_hint) = resolve_effective_relay_policy_and_hint(
+        RelayPolicy::Custom(vec!["https://thirdparty.relay.org".to_owned()]),
+        Some(adv_url.clone()),
+        adv_hint.clone(),
+    );
+    assert_eq!(
+        unmatched_policy,
+        RelayPolicy::Custom(vec!["https://thirdparty.relay.org".to_owned()])
+    );
+    assert_eq!(unmatched_hint, CustomRelayHint::default());
+
+    // 3. DefaultN0 模式下自动接管自建服通告中继与证书提示；Disabled 模式清空提示
+    let (auto_policy, auto_hint) = resolve_effective_relay_policy_and_hint(
+        RelayPolicy::DefaultN0,
+        Some(adv_url.clone()),
+        adv_hint.clone(),
+    );
+    assert_eq!(auto_policy, RelayPolicy::Custom(vec![adv_url.clone()]));
+    assert_eq!(auto_hint, adv_hint);
+
+    let (disabled_policy, disabled_hint) = resolve_effective_relay_policy_and_hint(
+        RelayPolicy::Disabled,
+        Some(adv_url),
+        adv_hint,
+    );
+    assert_eq!(disabled_policy, RelayPolicy::Disabled);
+    assert_eq!(disabled_hint, CustomRelayHint::default());
+}
+
+#[test]
+fn resolve_peer_direct_addrs_prioritizes_live_mdns_and_lan_ahead_of_stale_wan() {
+    let live_mdns = vec!["192.168.50.22:51000".to_owned()];
+    let ticket_addrs = vec![
+        "203.0.113.45:40001".to_owned(),
+        "10.0.0.15:40002".to_owned(),
+    ];
+    let cloud_addrs = vec![
+        "198.51.100.9:49999".to_owned(),
+        "192.168.50.22:51000".to_owned(),
+        "172.16.8.4:40003".to_owned(),
+    ];
+
+    let ordered =
+        merge_and_prioritize_direct_addrs(&live_mdns, &[&ticket_addrs, &cloud_addrs]);
+    assert_eq!(
+        ordered,
+        vec![
+            "192.168.50.22:51000".to_owned(),
+            "10.0.0.15:40002".to_owned(),
+            "172.16.8.4:40003".to_owned(),
+            "203.0.113.45:40001".to_owned(),
+            "198.51.100.9:49999".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn refreshed_health_qad_metadata_persists_to_vault_across_sync() {
+    let dir = tempdir().expect("tempdir");
+    let keystore = Arc::new(MemoryKeystoreMock::default());
+    let cfg = MobileRuntimeConfig {
+        files_dir: dir.path().join("files").to_string_lossy().into_owned(),
+        cache_dir: dir.path().join("cache").to_string_lossy().into_owned(),
+        device_name: "Pixel QAD".to_owned(),
+        client_os: Some("android".to_owned()),
+    };
+    let rt = MobileCoreRuntime::create(cfg.clone(), keystore.clone()).expect("create rt");
+    let mobile_ep = rt.local_endpoint_id();
+
+    let health_port = Arc::new(std::sync::atomic::AtomicU16::new(7842));
+    let health_port_srv = Arc::clone(&health_port);
+    let mobile_ep_srv = mobile_ep.clone();
+    let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let sys = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        sys.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            addr_tx.send(listener.local_addr().unwrap()).unwrap();
+            while let Ok(Ok((mut sock, _))) =
+                tokio::time::timeout(Duration::from_secs(6), listener.accept()).await
+            {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let first_line = req_str.lines().next().unwrap_or("");
+                let qad_port = health_port_srv.load(std::sync::atomic::Ordering::SeqCst);
+
+                let body = if first_line.starts_with("POST /api/v1/auth/login") {
+                    r#"{"token":"tok_qad","expires_at":"2030-01-01T00:00:00Z","user":{"id":"u_qad","username":"kong"}}"#
+                        .to_owned()
+                } else if first_line.starts_with("GET /api/v1/health") {
+                    format!(
+                        r#"{{"status":"ok","version":"0.2.0","relay_url":"http://127.0.0.1:3340","relay_quic_port":{qad_port},"relay_quic_cert_pem":null,"embedded_relay_enabled":true,"registration_mode":"open"}}"#
+                    )
+                } else if first_line.starts_with("GET /api/v1/auth/me") {
+                    r#"{"id":"u_qad","username":"kong"}"#.to_owned()
+                } else if first_line.starts_with("POST /api/v1/devices/register") {
+                    format!(
+                        r#"{{"endpoint_id":"{mobile_ep_srv}","name":"Pixel QAD","os":"android","role":"controller","favorite":false,"wol_mac":null,"wol_broadcast":null,"relay_url":null,"direct_addrs":[],"last_seen_at":"2026-12-09T00:00:00Z","online":true}}"#
+                    )
+                } else if first_line.starts_with("GET /api/v1/devices") {
+                    r#"{"devices":[],"controller_endpoint_ids":[]}"#.to_owned()
+                } else {
+                    r#"{"ok":true}"#.to_owned()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+    });
+
+    let srv_addr = addr_rx.recv().unwrap();
+    let base_url = format!("http://{srv_addr}");
+
+    let snap1 = pollster_block_on(Arc::clone(&rt).login_account(
+        base_url,
+        "kong".to_owned(),
+        "secret123".to_owned(),
+    ))
+    .expect("login");
+    assert_eq!(snap1.relay_quic_port, Some(7842));
+
+    // 模拟服务端轮换 QAD 端口后执行同步：新端口必须持久化回 Vault，供重启冷启动直接加载
+    health_port.store(7999, std::sync::atomic::Ordering::SeqCst);
+    let _ = pollster_block_on(Arc::clone(&rt).sync_account_devices()).expect("sync devices");
+    assert_eq!(rt.account_snapshot().relay_quic_port, Some(7999));
+    drop(rt);
+
+    // 冷启动重建 Runtime 并等待后台恢复读取 Vault（即便仅读取 Vault 缓存也必须看到 7999）
+    let rt2 = MobileCoreRuntime::create(cfg, keystore).expect("reopen rt2");
+    for _ in 0..30 {
+        if rt2.account_snapshot().relay_quic_port == Some(7999) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(rt2.account_snapshot().relay_quic_port, Some(7999));
+}
+
+#[test]
+fn login_and_sync_gracefully_complete_when_legacy_server_returns_http_422_on_register() {
+    let dir = tempdir().expect("tempdir");
+    let keystore = Arc::new(MemoryKeystoreMock::default());
+    let rt = MobileCoreRuntime::create(
+        MobileRuntimeConfig {
+            files_dir: dir.path().join("files").to_string_lossy().into_owned(),
+            cache_dir: dir.path().join("cache").to_string_lossy().into_owned(),
+            device_name: "iPhone 16 Pro".to_owned(),
+            client_os: Some("ios".to_owned()),
+        },
+        keystore,
+    )
+    .expect("create runtime");
+    let desktop_ep = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899";
+
+    let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let sys = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        sys.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            addr_tx.send(listener.local_addr().unwrap()).unwrap();
+            while let Ok(Ok((mut sock, _))) =
+                tokio::time::timeout(Duration::from_secs(6), listener.accept()).await
+            {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let first_line = req_str.lines().next().unwrap_or("");
+
+                let (status, content_type, body) = if first_line.starts_with("POST /api/v1/auth/login")
+                {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"token":"tok_v010","expires_at":"2030-01-01T00:00:00Z","user":{"id":"u1","username":"kong"}}"#
+                            .to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/v1/health") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"status":"ok","version":"0.1.0","relay_url":null,"embedded_relay_enabled":false,"registration_mode":"open"}"#
+                            .to_owned(),
+                    )
+                } else if first_line.starts_with("POST /api/v1/devices/register") {
+                    // 模拟旧版 nndesk-server v0.1.0 Axum Json<RegisterDeviceRequest> 拒绝 os="ios" 返回 422 纯文本
+                    (
+                        "422 Unprocessable Entity",
+                        "text/plain; charset=utf-8",
+                        "Failed to deserialize the JSON body into the target type: os: unknown variant `ios`".to_owned(),
+                    )
+                } else if first_line.starts_with("GET /api/v1/devices") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        format!(
+                            r#"{{"devices":[{{"endpoint_id":"{desktop_ep}","name":"Office-Win11","os":"windows","favorite":true,"wol_mac":null,"wol_broadcast":null,"relay_url":null,"direct_addrs":["192.168.1.20:9999"],"last_seen_at":"2026-12-09T00:00:00Z","online":true}}]}}"#
+                        ),
+                    )
+                } else {
+                    ("200 OK", "application/json", r#"{"ok":true}"#.to_owned())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+    });
+
+    let srv_addr = addr_rx.recv().unwrap();
+    let base_url = format!("http://{srv_addr}");
+
+    let snap = pollster_block_on(Arc::clone(&rt).login_account(
+        base_url,
+        "kong".to_owned(),
+        "secret123".to_owned(),
+    ))
+    .expect("iOS login against legacy v0.1.0 server returning HTTP 422 must succeed");
+    assert!(snap.signed_in);
+    assert_eq!(snap.synced_host_count, 1);
+    assert!(
+        snap.sync_summary.contains("兼容旧服只读列表"),
+        "sync_summary should clearly report legacy fallback mode, got: {}",
+        snap.sync_summary
+    );
+
+    let synced_devices =
+        pollster_block_on(Arc::clone(&rt).sync_account_devices()).expect("sync devices");
+    assert_eq!(synced_devices.len(), 1);
+    assert_eq!(synced_devices[0].endpoint_id, desktop_ep);
+    assert!(
+        !synced_devices[0].same_account_trusted,
+        "legacy server without controller registration must keep same_account_trusted = false"
+    );
 }
