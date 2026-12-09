@@ -113,7 +113,7 @@ class FakeConsoleBridge(
         }
     }
 
-    override fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand) {
+    override fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand, pinOrPassword: String) {
         val label = when (command) {
             RemotePowerCommand.RESTART -> "重启"
             RemotePowerCommand.SHUTDOWN -> "关机"
@@ -323,7 +323,7 @@ class FakeConsoleBridge(
     ): PortForwardController =
         FakePortForwardController(peerName = peerName, endpointId = endpointOrTicket)
 
-    override fun refreshRemoteApps(device: DeviceCardUi) {
+    override fun refreshRemoteApps(device: DeviceCardUi, pinOrPassword: String) {
         val epKey = device.endpointId.trim().lowercase()
         _state.update { cur ->
             val existing = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()

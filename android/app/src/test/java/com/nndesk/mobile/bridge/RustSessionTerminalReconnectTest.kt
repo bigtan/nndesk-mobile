@@ -124,7 +124,17 @@ class RustSessionTerminalReconnectTest {
             assertFalse(adapter.state.value.inputElevationRequired)
             assertFalse(adapter.state.value.inputElevationPending)
 
-            // 6. 单窗就地自适应、连续 A-/100%/A+ 缩放严格 FIFO 保序与会话白话链路诊断全链路透传
+            // 6. 先验证旧版主机（supportsMobileViewportFit = false）严格拦截零发包，再升格 v3 主机验证 FIFO 保序与链路诊断
+            listeners[2].onSessionSnapshotChanged(sampleSnapshot(MobileSessionPhase.STREAMING, supportsWindowFit = false))
+            assertFalse(adapter.state.value.capabilities.supportsMobileViewportFit)
+            adapter.setMobileWindowFit(true, 412, 915, 275, false)
+            adapter.adjustRemoteFontZoom(1)
+            assertFalse(adapter.state.value.mobileWindowFitEnabled)
+            assertEquals(0, sessions[2].windowFitCalls.get())
+            assertTrue(sessions[2].fontZoomDeltas.isEmpty())
+
+            listeners[2].onSessionSnapshotChanged(sampleSnapshot(MobileSessionPhase.STREAMING, supportsWindowFit = true))
+            assertTrue(adapter.state.value.capabilities.supportsMobileViewportFit)
             adapter.setMobileWindowFit(true, 412, 915, 275, false)
             val expectedOrder = listOf(1, 1, -1, 0, 1, 0, -1, 0)
             expectedOrder.forEach { adapter.adjustRemoteFontZoom(it) }
@@ -164,7 +174,10 @@ class RustSessionTerminalReconnectTest {
         maxScreenFps = 120,
     )
 
-    private fun sampleSnapshot(phase: MobileSessionPhase) = MobileSessionSnapshot(
+    private fun sampleSnapshot(
+        phase: MobileSessionPhase,
+        supportsWindowFit: Boolean = true,
+    ) = MobileSessionSnapshot(
         sessionId = "sid-1",
         phase = phase,
         reconnectAttempt = 0,
@@ -197,6 +210,7 @@ class RustSessionTerminalReconnectTest {
             supportsMicPassthrough = true,
             supportsDisplayScaleSwitch = true,
             supportsRemoteTerminal = true,
+            supportsMobileViewportFit = supportsWindowFit,
             missingPermissions = emptyList(),
         ),
         telemetry = MobileTelemetry(

@@ -151,7 +151,7 @@ class ConsoleParityTest {
         assertEquals("https://relay.company.internal/", connectReq.relayUrl)
         assertEquals(MobileAuthKind.TEMPORARY_PIN, connectReq.authKind)
         assertEquals("847291", connectReq.credential)
-        assertEquals(MobileInteractionMode.DIRECT_TOUCH, connectReq.initialInteractionMode)
+        assertEquals(MobileInteractionMode.TOUCH_SCROLL, connectReq.initialInteractionMode)
         assertEquals(60, connectReq.targetFps)
         assertEquals(120, connectReq.maxScreenFps)
 

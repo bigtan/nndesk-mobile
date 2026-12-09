@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -113,29 +114,16 @@ internal fun QuickLaunchAppTile(
             }
 
             if (app.isRunning) {
-                Row(
+                // 对齐 iOS 极简右上角描边绿点角标，不遮挡 50dp 图标主体
+                Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .align(Alignment.TopEnd)
+                        .offset(x = 2.dp, y = (-2).dp)
+                        .size(11.dp)
                         .clip(NnDeskTheme.shapes.pill)
-                        .background(colors.successPillBg)
-                        .border(0.75.dp, colors.successPillBorder, NnDeskTheme.shapes.pill)
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(5.dp)
-                            .clip(NnDeskTheme.shapes.pill)
-                            .background(colors.successDot),
-                    )
-                    Text(
-                        text = "运行中",
-                        style = NnDeskTheme.typography.micro,
-                        color = colors.primaryForeground,
-                        maxLines = 1,
-                    )
-                }
+                        .background(colors.successDot)
+                        .border(2.dp, colors.surface, NnDeskTheme.shapes.pill),
+                )
             }
         }
         Spacer(modifier = Modifier.height(6.dp))

@@ -6,7 +6,6 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -56,6 +55,7 @@ fun TouchGestureEngine(
     onExternalKeyboardDetected: () -> Unit,
     modifier: Modifier = Modifier,
     longPressDragEnabled: Boolean = false,
+    suspendTouchInput: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current.density
@@ -81,15 +81,19 @@ fun TouchGestureEngine(
     val refs = remember { TouchGestureRuntimeRefs() }
     refs.trackpadMachine.longPressDragEnabled = longPressDragEnabled
 
-    // 模式切换、发送权丧失、退后台或组件销毁时无条件幂等释放左键拖拽与外设按键
-    DisposableEffect(controller, interactionMode, canSendRemoteInput) {
-        if (!canSendRemoteInput || interactionMode == SessionInteractionMode.VIEW_ONLY) {
-            refs.releaseAllHeldInputs(controller, latestDisplayId.value, latestCursorU.value, latestCursorV.value)
-        }
-        onDispose {
-            refs.releaseAllHeldInputs(controller, latestDisplayId.value, latestCursorU.value, latestCursorV.value)
-        }
-    }
+    // 模式切换、开抽屉/弹键盘、旋转尺寸变化、退后台或组件销毁时立即刹停惯性并释放全部按键
+    TouchGestureLifecycleBrakeEffect(
+        refs = refs,
+        controller = controller,
+        interactionMode = interactionMode,
+        canSendRemoteInput = canSendRemoteInput,
+        suspendTouchInput = suspendTouchInput,
+        containerWidthPx = geometry.containerWidthPx,
+        containerHeightPx = geometry.containerHeightPx,
+        getDisplayId = { latestDisplayId.value },
+        getCursorU = { latestCursorU.value },
+        getCursorV = { latestCursorV.value },
+    )
 
     Box(
         modifier = modifier
@@ -230,27 +234,22 @@ fun TouchGestureEngine(
                                             singleTouchLongPressDragArmed &&
                                                 (nowMs - singleDownMs) >= DIRECT_TOUCH_LONG_PRESS_MS &&
                                                 allowRemote -> {
-                                                geo.containerToNormalized(singleDownX, singleDownY, true)?.let { norm ->
-                                                    ctrl.sendMouseMove(dispId, norm.x, norm.y)
-                                                    ctrl.sendMouseButton(RemoteMouseButton.RIGHT, true, dispId, norm.x, norm.y)
-                                                    ctrl.sendMouseButton(RemoteMouseButton.RIGHT, false, dispId, norm.x, norm.y)
-                                                    latestOnRemoteClickCompleted.value()
-                                                }
+                                                dispatchContainerClick(
+                                                    geo, singleDownX, singleDownY, true, RemoteMouseButton.RIGHT, dispId, ctrl,
+                                                    onClickCompleted = latestOnRemoteClickCompleted.value,
+                                                )
                                             }
                                             !singleTouchPanningViewport &&
                                                 !singleTouchLongPressed &&
                                                 !singleTouchLongPressDragArmed &&
                                                 !refs.momentumBrake.shouldSwallowTap() &&
                                                 allowRemote -> {
-                                                geo.containerToUnit(singleDownX, singleDownY, false)?.let { (u, v) ->
-                                                    val norm = SessionNormalizedCoord.fromUnit(u, v)
-                                                    latestOnCursorMoved.value(u, v)
-                                                    latestOnTapRipple.value(singleDownX, singleDownY)
-                                                    ctrl.sendMouseMove(dispId, norm.x, norm.y)
-                                                    ctrl.sendMouseButton(RemoteMouseButton.LEFT, true, dispId, norm.x, norm.y)
-                                                    ctrl.sendMouseButton(RemoteMouseButton.LEFT, false, dispId, norm.x, norm.y)
-                                                    latestOnRemoteClickCompleted.value()
-                                                }
+                                                dispatchContainerClick(
+                                                    geo, singleDownX, singleDownY, false, RemoteMouseButton.LEFT, dispId, ctrl,
+                                                    onCursorMoved = latestOnCursorMoved.value,
+                                                    onTapRipple = latestOnTapRipple.value,
+                                                    onClickCompleted = latestOnRemoteClickCompleted.value,
+                                                )
                                             }
                                         }
                                     }
@@ -295,6 +294,7 @@ fun TouchGestureEngine(
                                         dispId = dispId,
                                         ctrl = ctrl,
                                         refs = refs,
+                                        onCursorMoved = latestOnCursorMoved.value,
                                         onTransformChanged = latestOnTransformChanged.value,
                                     )
                                     event.changes.forEach { it.consume() }
@@ -392,16 +392,11 @@ fun TouchGestureEngine(
                                                         ) {
                                                             singleTouchLongPressed = true
                                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            latestGeometry.value
-                                                                .containerToNormalized(singleDownX, singleDownY, true)
-                                                                ?.let { norm ->
-                                                                    val c = latestController.value
-                                                                    val dId = latestDisplayId.value
-                                                                    c.sendMouseMove(dId, norm.x, norm.y)
-                                                                    c.sendMouseButton(RemoteMouseButton.RIGHT, true, dId, norm.x, norm.y)
-                                                                    c.sendMouseButton(RemoteMouseButton.RIGHT, false, dId, norm.x, norm.y)
-                                                                    latestOnRemoteClickCompleted.value()
-                                                                }
+                                                            dispatchContainerClick(
+                                                                latestGeometry.value, singleDownX, singleDownY, true, RemoteMouseButton.RIGHT,
+                                                                latestDisplayId.value, latestController.value,
+                                                                onClickCompleted = latestOnRemoteClickCompleted.value,
+                                                            )
                                                         }
                                                     }
                                                 }
@@ -423,15 +418,17 @@ fun TouchGestureEngine(
                                                             ctrl.sendMouseButton(RemoteMouseButton.LEFT, true, dispId, s.x, s.y)
                                                         }
                                                     }
-                                                    keyboardOccluding -> singleTouchPanningViewport = true
                                                     mode == SessionInteractionMode.SCROLL && allowRemote -> {
                                                         singleTouchScrolling = true
                                                         refs.wheelAccumulator.reset()
                                                         refs.scrollVelocityTracker.reset()
-                                                        geo.containerToNormalized(singleDownX, singleDownY, true)?.let { s ->
+                                                        geo.containerToUnit(singleDownX, singleDownY, true)?.let { (u, v) ->
+                                                            latestOnCursorMoved.value(u, v)
+                                                            val s = SessionNormalizedCoord.fromUnit(u, v)
                                                             ctrl.sendMouseMove(dispId, s.x, s.y)
                                                         }
                                                     }
+                                                    keyboardOccluding -> singleTouchPanningViewport = true
                                                     mode == SessionInteractionMode.TOUCH && allowRemote -> {
                                                         refs.directTouchDragging = true
                                                         geo.containerToNormalized(singleDownX, singleDownY, true)?.let { s ->
@@ -444,37 +441,28 @@ fun TouchGestureEngine(
                                             val dx = x - prevSingleX
                                             val dy = y - prevSingleY
                                             when {
-                                                singleTouchPanningViewport -> {
-                                                    latestOnTransformChanged.value(geo.applyPinchAndPan(x, y, 1f, dx, dy))
-                                                }
+                                                singleTouchPanningViewport -> latestOnTransformChanged.value(geo.applyPinchAndPan(x, y, 1f, dx, dy))
                                                 singleTouchScrolling && allowRemote -> {
                                                     refs.scrollVelocityTracker.addSample(nowMs, dx, dy, density)
-                                                    refs.wheelAccumulator.consumePanDelta(dx, dy, density)?.let { step ->
-                                                        ctrl.sendMouseWheel(step.first, step.second, highRes = true)
+                                                    refs.wheelAccumulator.consumePanDelta(dx, dy, density)?.let { (wx, wy) ->
+                                                        ctrl.sendMouseWheel(wx, wy, highRes = true)
                                                     }
                                                 }
-                                                refs.directTouchDragging && allowRemote -> {
-                                                    geo.containerToNormalized(x, y, clampToBounds = true)?.let { cur ->
-                                                        ctrl.sendMouseMove(dispId, cur.x, cur.y)
-                                                    }
+                                                refs.directTouchDragging && allowRemote -> geo.containerToNormalized(x, y, true)?.let {
+                                                    ctrl.sendMouseMove(dispId, it.x, it.y)
                                                 }
                                             }
-                                            prevSingleX = x
-                                            prevSingleY = y
+                                            prevSingleX = x; prevSingleY = y
                                         }
                                     }
 
                                     SessionInteractionMode.VIEW_ONLY -> {
                                         if (!finger.previousPressed) {
                                             refs.brakeMomentum()
-                                            prevSingleX = x
-                                            prevSingleY = y
+                                            prevSingleX = x; prevSingleY = y
                                         } else if (geo.canPanViewport) {
-                                            latestOnTransformChanged.value(
-                                                geo.applyPinchAndPan(x, y, 1f, x - prevSingleX, y - prevSingleY),
-                                            )
-                                            prevSingleX = x
-                                            prevSingleY = y
+                                            latestOnTransformChanged.value(geo.applyPinchAndPan(x, y, 1f, x - prevSingleX, y - prevSingleY))
+                                            prevSingleX = x; prevSingleY = y
                                         }
                                     }
                                 }
@@ -483,12 +471,7 @@ fun TouchGestureEngine(
                         }
                     } finally {
                         holdCheckJob?.cancel()
-                        refs.releaseAllHeldInputs(
-                            controller = latestController.value,
-                            displayId = latestDisplayId.value,
-                            cursorU = latestCursorU.value,
-                            cursorV = latestCursorV.value,
-                        )
+                        refs.releaseAllHeldInputs(latestController.value, latestDisplayId.value, latestCursorU.value, latestCursorV.value)
                     }
                 }
             },

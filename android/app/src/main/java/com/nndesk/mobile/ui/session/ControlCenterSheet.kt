@@ -28,25 +28,13 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Keyboard
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.ScreenRotation
-import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.ZoomOutMap
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,7 +46,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -356,25 +343,21 @@ private fun ControlCenterHeader(
 }
 
 /**
- * 四态操控模式分段选择器：鼠标指针 | 触屏直点 | 单指滚屏 | 观看模式。
- *
- * 取舍：四项均分 336dp 抽屉宽度时每项约 72dp，采用 `typography.xs` 单行不折行以防止中文词条断行。
+ * 四态操控模式分段选择器：指针 | 触屏 | 滚屏 | 观看。
+ * 设计原因：336dp 抽屉四等分每格净宽约 72dp，二字词条在 1.5x 系统字号下依然零折行零截断。
  */
 @Composable
 private fun ControlModeSegmentedSelector(
     currentMode: SessionInteractionMode,
     onSelectMode: (SessionInteractionMode) -> Unit,
 ) {
-    val colors = NnDeskTheme.colors
-    val typography = NnDeskTheme.typography
-    val shapes = NnDeskTheme.shapes
-    val metrics = NnDeskTheme.metrics
-
+    val colors = NnDeskTheme.colors; val typography = NnDeskTheme.typography
+    val shapes = NnDeskTheme.shapes; val metrics = NnDeskTheme.metrics
     val options = listOf(
-        SessionInteractionMode.POINTER to "鼠标指针",
-        SessionInteractionMode.TOUCH to "触屏直点",
-        SessionInteractionMode.SCROLL to "单指滚屏",
-        SessionInteractionMode.VIEW_ONLY to "观看模式",
+        SessionInteractionMode.POINTER to "指针",
+        SessionInteractionMode.TOUCH to "触屏",
+        SessionInteractionMode.SCROLL to "滚屏",
+        SessionInteractionMode.VIEW_ONLY to "观看",
     )
 
     Row(
@@ -408,96 +391,5 @@ private fun ControlModeSegmentedSelector(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun QuickActionMatrixSection(
-    landscapeLocked: Boolean,
-    isCanvasZoomed: Boolean,
-    supportsTerminal: Boolean,
-    onVirtualKeyboard: () -> Unit,
-    onSyncClipboard: () -> Unit,
-    onOpenFileTransfer: () -> Unit,
-    onOpenTerminal: () -> Unit,
-    onToggleOrientation: () -> Unit,
-    onRefreshIdr: () -> Unit,
-    onResetZoom: () -> Unit,
-    onOpenPortForward: (() -> Unit)? = null,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QuickToolTile(Icons.Outlined.Keyboard, "虚拟键盘", Modifier.weight(1f), onClick = onVirtualKeyboard)
-            QuickToolTile(Icons.Outlined.ContentPaste, "剪贴板同步", Modifier.weight(1f), onClick = onSyncClipboard)
-            QuickToolTile(Icons.Outlined.FolderOpen, "文件传输", Modifier.weight(1f), onClick = onOpenFileTransfer)
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QuickToolTile(Icons.Outlined.Terminal, "远程终端", Modifier.weight(1f), supportsTerminal, onOpenTerminal)
-            if (onOpenPortForward != null) {
-                QuickToolTile(Icons.Outlined.SwapHoriz, "端口映射", Modifier.weight(1f), onClick = onOpenPortForward)
-            } else {
-                QuickToolTile(
-                    icon = Icons.Outlined.ScreenRotation,
-                    label = if (landscapeLocked) "切为竖屏" else "切为横屏",
-                    modifier = Modifier.weight(1f),
-                    onClick = onToggleOrientation,
-                )
-            }
-            if (isCanvasZoomed) {
-                QuickToolTile(Icons.Outlined.ZoomOutMap, "复位视角", Modifier.weight(1f), onClick = onResetZoom)
-            } else {
-                QuickToolTile(Icons.Outlined.Refresh, "刷新画面", Modifier.weight(1f), onClick = onRefreshIdr)
-            }
-        }
-        if (onOpenPortForward != null) {
-            Row(modifier = Modifier.fillMaxWidth()) {
-                QuickToolTile(
-                    icon = Icons.Outlined.ScreenRotation,
-                    label = if (landscapeLocked) "切换为竖屏视图" else "切换为横屏视图",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onToggleOrientation,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickToolTile(
-    icon: ImageVector,
-    label: String,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val colors = NnDeskTheme.colors
-    val typography = NnDeskTheme.typography
-    val shapes = NnDeskTheme.shapes
-    val metrics = NnDeskTheme.metrics
-
-    Column(
-        modifier = modifier
-            .heightIn(min = 56.dp)
-            .clip(shapes.ctrl)
-            .background(colors.surfaceSubtle)
-            .border(metrics.hairline, colors.border, shapes.ctrl)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (enabled) colors.foreground else colors.subtle,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = label,
-            style = typography.micro,
-            color = if (enabled) colors.foreground else colors.subtle,
-            maxLines = 1,
-        )
     }
 }

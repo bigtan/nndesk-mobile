@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
@@ -39,7 +41,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.nndesk.mobile.bridge.DeviceAppsSectionUi
 import com.nndesk.mobile.bridge.RemoteAppItemUi
@@ -77,6 +82,8 @@ internal fun QuickLaunchAppsSection(
     val colors = NnDeskTheme.colors
     val spacing = NnDeskTheme.spacing
     val motionAllowed = NnDeskTheme.motionAllowed
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable(endpointId) { mutableStateOf("") }
@@ -125,17 +132,47 @@ internal fun QuickLaunchAppsSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 标题行：快速启动 + [⊞ 刷新应用] 胶囊
+        // 标题行：快速启动（含运行中计数）+ [⊞ 刷新应用] 胶囊
+        val runningCount = mergedApps.count { it.isRunning }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "快速启动",
-                style = NnDeskTheme.typography.heading,
-                color = colors.foreground,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "快速启动",
+                    style = NnDeskTheme.typography.heading,
+                    color = colors.foreground,
+                )
+                if (runningCount > 0) {
+                    Row(
+                        modifier = Modifier
+                            .clip(NnDeskTheme.shapes.pill)
+                            .background(colors.surface)
+                            .border(1.dp, colors.border, NnDeskTheme.shapes.pill)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(NnDeskTheme.shapes.pill)
+                                .background(colors.successDot),
+                        )
+                        Text(
+                            text = "${runningCount} 项运行中",
+                            style = NnDeskTheme.typography.micro,
+                            color = colors.muted,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
 
             Box(
                 modifier = Modifier
@@ -214,6 +251,13 @@ internal fun QuickLaunchAppsSection(
                 },
                 textStyle = NnDeskTheme.typography.sm.copy(color = colors.foreground),
                 shape = NnDeskTheme.shapes.ctrl,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                    },
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -238,17 +282,41 @@ internal fun QuickLaunchAppsSection(
                     .padding(horizontal = 12.dp, vertical = 9.dp),
             )
         } else if (filteredApps.isEmpty()) {
-            Text(
-                text = "未找到匹配「${searchQuery.trim()}」的应用，请尝试其他关键字或拼音首字母。",
-                style = NnDeskTheme.typography.xs,
-                color = colors.muted,
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(NnDeskTheme.shapes.ctrl)
                     .background(colors.surface)
                     .border(1.dp, colors.border, NnDeskTheme.shapes.ctrl)
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-            )
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "未找到匹配「${searchQuery.trim()}」的应用",
+                    style = NnDeskTheme.typography.xs,
+                    color = colors.muted,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = spacing.minTouchTarget, minHeight = spacing.minTouchTarget)
+                        .clip(NnDeskTheme.shapes.ctrl)
+                        .clickable(role = Role.Button) {
+                            searchQuery = ""
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "清空搜索",
+                        style = NnDeskTheme.typography.xs,
+                        color = colors.accent,
+                    )
+                }
+            }
         }
 
         // 4列/5列等宽对齐应用网格（非嵌套滚动，直接顺滑融入外层页面滚动）

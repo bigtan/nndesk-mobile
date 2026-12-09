@@ -1,7 +1,9 @@
 // @author kongweiguang
 package com.nndesk.mobile.bridge
 
+import com.nndesk.mobile.core.MobileAuthKind
 import com.nndesk.mobile.core.MobileDiagHealthLevel
+import com.nndesk.mobile.core.MobileInteractionMode
 import com.nndesk.mobile.core.MobileLinkDiagnosis
 import com.nndesk.mobile.core.MobileLinkPathMode
 import com.nndesk.mobile.core.MobileLinkQualityVerdict
@@ -105,7 +107,13 @@ class MobileCoreV2UiModelsTest {
         assertEquals(LinkDiagHealthUi.WARNING, ui.level)
         assertEquals("加密中继转发 (Relay)", ui.pathLabel)
         assertTrue(ui.proxyRulesFor(ProxyRuleFlavorUi.CLASH_MIHOMO).contains("PROCESS-NAME"))
-        assertTrue(ui.proxyRulesFor(ProxyRuleFlavorUi.CLASH_MIHOMO).contains("fake-ip-filter"))
+        assertEquals(1, Regex("fake-ip-filter").findAll(ui.proxyRulesFor(ProxyRuleFlavorUi.CLASH_MIHOMO)).count())
+        // 预嵌了 fake-ip-filter 段时必须幂等，绝不重复输出两份
+        val preEmbedded = ui.copy(
+            clashMihomoRules = "rules:\n  - PROCESS-NAME,nndesk-desktop.exe,DIRECT\n\ndns:\n  fake-ip-filter:\n    - '*.nndesk.local'",
+            clashFakeIpFilter = "    - '*.nndesk.local'",
+        )
+        assertEquals(1, Regex("fake-ip-filter").findAll(preEmbedded.proxyRulesFor(ProxyRuleFlavorUi.CLASH_MIHOMO)).count())
         assertEquals("PROCESS-NAME,nndesk-desktop,DIRECT", ui.proxyRulesFor(ProxyRuleFlavorUi.SURGE))
         assertEquals("{\"outbound\":\"direct\"}", ui.proxyRulesFor(ProxyRuleFlavorUi.SING_BOX))
         assertEquals("AGENT_PROMPT_BODY", ui.aiPromptFor(AiPromptRoleUi.AGENT))
@@ -135,5 +143,51 @@ class MobileCoreV2UiModelsTest {
 
         controller.runLinkDiagnosis()
         assertEquals(LinkDiagHealthUi.GOOD, controller.state.value.linkDiagnosis?.level)
+    }
+
+    @Test
+    fun `one shot power uses full control mode with credential and custom apps inherit remote running metadata`() {
+        val device = DeviceCardUi(
+            deviceId = "d-pwr",
+            endpointId = "ep-pwr",
+            name = "Office-PC",
+            lanAddresses = listOf("192.168.10.2:19190", "203.0.113.8:19190"),
+            relayUrl = "https://relay.example.com/",
+        )
+        val powerReq = RustSystemHelpers.buildOneShotPowerRequest(device, pinOrPassword = "847291")
+        assertEquals(MobileInteractionMode.MOUSE_POINTER, powerReq.initialInteractionMode)
+        assertEquals(MobileAuthKind.TEMPORARY_PIN, powerReq.authKind)
+        assertEquals("847291", powerReq.credential)
+        assertEquals(device.lanAddresses, powerReq.directAddrs)
+        assertEquals("https://relay.example.com/", powerReq.relayUrl)
+
+        val customWeChat = RemoteAppItemUi(
+            name = "我的微信",
+            executablePath = "C:\\Program Files\\Tencent\\WeChat\\WeChat.exe",
+            isCustom = true,
+        )
+        val remoteWeChat = RemoteAppItemUi(
+            name = "微信",
+            executablePath = "c:\\program files\\tencent\\wechat\\wechat.exe",
+            englishName = "WeChat",
+            isRunning = true,
+            windowTitles = listOf("项目群"),
+        )
+        val merged = DeviceAppsSectionUi(remoteApps = listOf(remoteWeChat), customApps = listOf(customWeChat)).mergedApps
+        assertEquals(1, merged.size)
+        assertTrue(merged[0].isCustom)
+        assertTrue(merged[0].isRunning)
+        assertEquals("WeChat", merged[0].englishName)
+        assertEquals(listOf("项目群"), merged[0].windowTitles)
+        assertEquals(RemoteAppCategoryUi.CHAT_SOCIAL, merged[0].category)
+
+        // P0-1：默认操控模式为「单指滚屏」时建连请求必须 1:1 透传 TOUCH_SCROLL，绝不降级 DIRECT_TOUCH
+        val scrollReq = buildMobileConnectRequest(
+            params = ConnectSessionParams(targetTicketOrEndpoint = "ep-scroll"),
+            matchedCard = device,
+            preferences = MobilePreferencesUi(defaultInteractionMode = SessionInteractionMode.SCROLL),
+            maxScreenFps = 120,
+        )
+        assertEquals(MobileInteractionMode.TOUCH_SCROLL, scrollReq.initialInteractionMode)
     }
 }

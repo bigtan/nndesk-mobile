@@ -77,18 +77,19 @@ data class LinkDiagnosisUi(
     val aiChatPrompt: String = "",
 ) {
     /**
-     * 按选定代理软件风格生成可直接粘贴的直连规则文本（Clash/Mihomo 自动附带 `fake-ip-filter`）。
+     * 按选定代理软件风格生成可直接粘贴的直连规则文本（Clash/Mihomo 对齐 iOS 幂等守卫，避免重复拼接两份 `fake-ip-filter`）。
      */
     fun proxyRulesFor(flavor: ProxyRuleFlavorUi): String =
         when (flavor) {
-            ProxyRuleFlavorUi.CLASH_MIHOMO -> buildString {
-                if (clashMihomoRules.isNotBlank()) appendLine(clashMihomoRules.trim())
-                if (clashFakeIpFilter.isNotBlank()) {
-                    if (isNotEmpty()) appendLine()
-                    appendLine("# fake-ip-filter:")
-                    append(clashFakeIpFilter.trim())
+            ProxyRuleFlavorUi.CLASH_MIHOMO -> {
+                val base = clashMihomoRules.trim()
+                val fakeIp = clashFakeIpFilter.trim()
+                when {
+                    fakeIp.isEmpty() || base.contains("fake-ip-filter", ignoreCase = true) -> base
+                    base.isEmpty() -> "dns:\n  fake-ip-filter:\n$fakeIp"
+                    else -> "$base\n\ndns:\n  fake-ip-filter:\n$fakeIp"
                 }
-            }.trim()
+            }
             ProxyRuleFlavorUi.SURGE -> surgeRules.trim()
             ProxyRuleFlavorUi.SING_BOX -> singBoxRules.trim()
         }

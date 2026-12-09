@@ -37,7 +37,7 @@ interface MobileRuntimeBackend {
     fun configureDeviceWol(deviceId: String, macAddress: String, broadcastAddr: String, port: Int)
     fun wakeDevice(deviceId: String)
     fun deleteDevice(deviceId: String)
-    fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand)
+    fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand, pinOrPassword: String = "")
     fun parseAssistInput(rawText: String): ParsedAssistInputUi
     fun toggleRecentPeerFavorite(endpointId: String)
     fun removeRecentPeer(endpointId: String)
@@ -57,7 +57,7 @@ interface MobileRuntimeBackend {
     fun openTerminal(endpointOrTicket: String, peerName: String, pinOrPassword: String): TerminalController
     fun openFileTransfer(endpointOrTicket: String, peerName: String, pinOrPassword: String): FileTransferController
     fun openPortForward(endpointOrTicket: String, peerName: String, pinOrPassword: String): PortForwardController
-    fun refreshRemoteApps(device: DeviceCardUi)
+    fun refreshRemoteApps(device: DeviceCardUi, pinOrPassword: String = "")
     fun runLocalLinkDiagnosis()
     fun disconnectAllSessions(reason: String)
 }
@@ -225,8 +225,8 @@ class AndroidConsoleBridge(
     override fun wakeDevice(deviceId: String) = withBackendOrRetry { it.wakeDevice(deviceId) }
     override fun deleteDevice(deviceId: String) = withBackendOrRetry { it.deleteDevice(deviceId) }
 
-    override fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand) =
-        withBackendOrRetry { it.triggerRemotePower(device, command) }
+    override fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand, pinOrPassword: String) =
+        withBackendOrRetry { it.triggerRemotePower(device, command, pinOrPassword) }
 
     override fun parseAssistInput(rawText: String): ParsedAssistInputUi =
         backendRef?.parseAssistInput(rawText) ?: AssistTicketParser.parse(rawText)
@@ -361,7 +361,8 @@ class AndroidConsoleBridge(
             }
         }
 
-    override fun refreshRemoteApps(device: DeviceCardUi) = withBackendOrRetry { it.refreshRemoteApps(device) }
+    override fun refreshRemoteApps(device: DeviceCardUi, pinOrPassword: String) =
+        withBackendOrRetry { it.refreshRemoteApps(device, pinOrPassword) }
 
     override fun addCustomRemoteApp(endpointId: String, name: String, executablePath: String, args: List<String>) {
         val cleanName = name.trim()

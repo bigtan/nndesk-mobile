@@ -65,9 +65,9 @@ internal fun DeviceDetailScreen(
     onBack: () -> Unit,
     onEnterDesktop: (mode: SessionInteractionMode?, launchApp: RemoteAppItemUi?, pinOrPassword: String) -> Unit,
     onReturnActiveSession: () -> Unit,
-    onOpenFileTransfer: () -> Unit,
-    onOpenTerminal: () -> Unit,
-    onOpenPortForward: () -> Unit,
+    onOpenFileTransfer: (pinOrPassword: String) -> Unit,
+    onOpenTerminal: (pinOrPassword: String) -> Unit,
+    onOpenPortForward: (pinOrPassword: String) -> Unit,
     modifier: Modifier = Modifier,
     activeSessionEndpointId: String? = null,
     cachedCredential: String? = null,
@@ -95,8 +95,8 @@ internal fun DeviceDetailScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showWolDialog by remember { mutableStateOf(false) }
     var pendingPowerConfirm by remember { mutableStateOf<RemotePowerCommand?>(null) }
-    var pendingCredentialLaunch by remember(device.endpointId) {
-        mutableStateOf<Pair<SessionInteractionMode?, RemoteAppItemUi?>?>(null)
+    var pendingCredentialAction by remember(device.endpointId) {
+        mutableStateOf<PendingDeviceCredentialAction?>(null)
     }
     var offlineHint by remember { mutableStateOf<String?>(null) }
 
@@ -106,6 +106,24 @@ internal fun DeviceDetailScreen(
             action()
         } else {
             offlineHint = "「${device.name}」当前离线，无法打开$featureName"
+        }
+    }
+
+    /** 统一凭据闭环：同账号信任/活跃会话/已缓存凭据直接执行，否则弹出凭据抽屉验证后再执行。 */
+    fun runWithCredential(action: PendingDeviceCredentialAction) {
+        if (needsQuickLaunchCredential) {
+            pendingCredentialAction = action
+        } else {
+            dispatchCredentialAction(
+                action = action,
+                credential = reusableCredential,
+                device = device,
+                bridge = bridge,
+                onEnterDesktop = onEnterDesktop,
+                onOpenFileTransfer = onOpenFileTransfer,
+                onOpenTerminal = onOpenTerminal,
+                onOpenPortForward = onOpenPortForward,
+            )
         }
     }
 
@@ -120,7 +138,7 @@ internal fun DeviceDetailScreen(
             onRefreshAll = {
                 bridge.refreshDevices()
                 if (isOnline) {
-                    bridge.refreshRemoteApps(device)
+                    runWithCredential(PendingDeviceCredentialAction.RefreshApps)
                 }
             },
             onRename = { showRenameDialog = true },
@@ -179,11 +197,7 @@ internal fun DeviceDetailScreen(
                         previewHeight = heroHeight,
                         topCornerRadius = 12.dp,
                         onEnterDesktop = {
-                            if (needsQuickLaunchCredential) {
-                                pendingCredentialLaunch = null to null
-                            } else {
-                                onEnterDesktop(null, null, reusableCredential)
-                            }
+                            runWithCredential(PendingDeviceCredentialAction.EnterDesktop(mode = null, app = null))
                         },
                         onReturnActiveSession = onReturnActiveSession,
                         onWakeDevice = { bridge.wakeDevice(device.deviceId) },
@@ -202,7 +216,7 @@ internal fun DeviceDetailScreen(
                             icon = Icons.Outlined.FolderOpen,
                             label = "文件传输",
                             dimmed = !isOnline,
-                            onClick = { requireOnlineOrHint("文件传输", onOpenFileTransfer) },
+                            onClick = { requireOnlineOrHint("文件传输") { runWithCredential(PendingDeviceCredentialAction.OpenFileTransfer) } },
                             modifier = Modifier.weight(1f),
                         )
                         CenteredActionDivider()
@@ -212,11 +226,7 @@ internal fun DeviceDetailScreen(
                             dimmed = !isOnline,
                             onClick = {
                                 requireOnlineOrHint("观看模式") {
-                                    if (needsQuickLaunchCredential) {
-                                        pendingCredentialLaunch = SessionInteractionMode.VIEW_ONLY to null
-                                    } else {
-                                        onEnterDesktop(SessionInteractionMode.VIEW_ONLY, null, reusableCredential)
-                                    }
+                                    runWithCredential(PendingDeviceCredentialAction.EnterDesktop(SessionInteractionMode.VIEW_ONLY, null))
                                 }
                             },
                             modifier = Modifier.weight(1f),
@@ -226,7 +236,7 @@ internal fun DeviceDetailScreen(
                             icon = Icons.Outlined.Terminal,
                             label = "终端",
                             dimmed = !isOnline,
-                            onClick = { requireOnlineOrHint("终端", onOpenTerminal) },
+                            onClick = { requireOnlineOrHint("终端") { runWithCredential(PendingDeviceCredentialAction.OpenTerminal) } },
                             modifier = Modifier.weight(1f),
                         )
                         if (isWideTablet) {
@@ -235,7 +245,7 @@ internal fun DeviceDetailScreen(
                                 icon = Icons.Outlined.SwapHoriz,
                                 label = "端口映射",
                                 dimmed = !isOnline,
-                                onClick = { requireOnlineOrHint("端口映射", onOpenPortForward) },
+                                onClick = { requireOnlineOrHint("端口映射") { runWithCredential(PendingDeviceCredentialAction.OpenPortForward) } },
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -259,18 +269,14 @@ internal fun DeviceDetailScreen(
                     autoRefreshOnAppear = !needsQuickLaunchCredential,
                     onRefreshApps = {
                         if (isOnline) {
-                            bridge.refreshRemoteApps(device)
+                            runWithCredential(PendingDeviceCredentialAction.RefreshApps)
                         } else {
                             offlineHint = "「${device.name}」当前离线，待电脑上线后即可刷新加载应用"
                         }
                     },
                     onLaunchApp = { app ->
                         requireOnlineOrHint("应用「${app.name}」") {
-                            if (needsQuickLaunchCredential) {
-                                pendingCredentialLaunch = null to app
-                            } else {
-                                onEnterDesktop(null, app, reusableCredential)
-                            }
+                            runWithCredential(PendingDeviceCredentialAction.EnterDesktop(mode = null, app = app))
                         }
                     },
                     onAddCustomApp = { name, path, args ->
@@ -291,12 +297,12 @@ internal fun DeviceDetailScreen(
             onDismiss = { showMoreDrawer = false },
             onOpenPortForward = {
                 showMoreDrawer = false
-                requireOnlineOrHint("端口映射", onOpenPortForward)
+                requireOnlineOrHint("端口映射") { runWithCredential(PendingDeviceCredentialAction.OpenPortForward) }
             },
             onLockRemoteScreen = {
                 showMoreDrawer = false
                 requireOnlineOrHint("远程锁屏") {
-                    bridge.triggerRemotePower(device, RemotePowerCommand.LOCK_SCREEN)
+                    runWithCredential(PendingDeviceCredentialAction.PowerAction(RemotePowerCommand.LOCK_SCREEN))
                 }
             },
             onWakeOnLan = {
@@ -360,23 +366,27 @@ internal fun DeviceDetailScreen(
         )
     }
 
-    pendingCredentialLaunch?.let { (targetMode, targetApp) ->
-        val actionTitle = when {
-            targetApp != null -> "连接并启动"
-            targetMode == SessionInteractionMode.VIEW_ONLY -> "进入观看模式"
-            else -> "进入远程桌面"
-        }
+    pendingCredentialAction?.let { action ->
         QuickLaunchCredentialSheet(
             deviceName = device.name,
-            appName = targetApp?.name.orEmpty(),
+            appName = (action as? PendingDeviceCredentialAction.EnterDesktop)?.app?.name.orEmpty(),
             initialCredential = cachedCredential.orEmpty(),
-            actionTitle = actionTitle,
+            actionTitle = action.confirmLabel(),
             legacyServerMode = legacyServerMode,
-            onDismiss = { pendingCredentialLaunch = null },
+            onDismiss = { pendingCredentialAction = null },
             onConfirm = { enteredCredential ->
                 onCacheCredential(enteredCredential)
-                pendingCredentialLaunch = null
-                onEnterDesktop(targetMode, targetApp, enteredCredential)
+                pendingCredentialAction = null
+                dispatchCredentialAction(
+                    action = action,
+                    credential = enteredCredential,
+                    device = device,
+                    bridge = bridge,
+                    onEnterDesktop = onEnterDesktop,
+                    onOpenFileTransfer = onOpenFileTransfer,
+                    onOpenTerminal = onOpenTerminal,
+                    onOpenPortForward = onOpenPortForward,
+                )
             },
         )
     }
@@ -388,12 +398,53 @@ internal fun DeviceDetailScreen(
             message = "确定立即${actionText}「${device.name}」吗？远端未保存的工作可能会丢失。",
             confirmLabel = "确认$actionText",
             onConfirm = {
-                bridge.triggerRemotePower(device, cmd)
                 pendingPowerConfirm = null
+                runWithCredential(PendingDeviceCredentialAction.PowerAction(cmd))
             },
             onDismiss = { pendingPowerConfirm = null },
         )
     }
+}
+
+/** 设备详情页所有需要凭据鉴权的远端操作联合模型（桌面/应用/独立工具/刷新应用/远程电源）。 */
+private sealed interface PendingDeviceCredentialAction {
+    data class EnterDesktop(val mode: SessionInteractionMode?, val app: RemoteAppItemUi?) : PendingDeviceCredentialAction
+    data object OpenFileTransfer : PendingDeviceCredentialAction
+    data object OpenTerminal : PendingDeviceCredentialAction
+    data object OpenPortForward : PendingDeviceCredentialAction
+    data object RefreshApps : PendingDeviceCredentialAction
+    data class PowerAction(val command: RemotePowerCommand) : PendingDeviceCredentialAction
+
+    fun confirmLabel(): String = when (this) {
+        is EnterDesktop -> when {
+            app != null -> "连接并启动"
+            mode == SessionInteractionMode.VIEW_ONLY -> "进入观看模式"
+            else -> "进入远程桌面"
+        }
+        OpenFileTransfer -> "连接并打开文件"
+        OpenTerminal -> "连接并打开终端"
+        OpenPortForward -> "连接并端口映射"
+        RefreshApps -> "验证并刷新应用"
+        is PowerAction -> "验证并执行指令"
+    }
+}
+
+private fun dispatchCredentialAction(
+    action: PendingDeviceCredentialAction,
+    credential: String,
+    device: DeviceCardUi,
+    bridge: ConsoleBridge,
+    onEnterDesktop: (SessionInteractionMode?, RemoteAppItemUi?, String) -> Unit,
+    onOpenFileTransfer: (String) -> Unit,
+    onOpenTerminal: (String) -> Unit,
+    onOpenPortForward: (String) -> Unit,
+) = when (action) {
+    is PendingDeviceCredentialAction.EnterDesktop -> onEnterDesktop(action.mode, action.app, credential)
+    PendingDeviceCredentialAction.OpenFileTransfer -> onOpenFileTransfer(credential)
+    PendingDeviceCredentialAction.OpenTerminal -> onOpenTerminal(credential)
+    PendingDeviceCredentialAction.OpenPortForward -> onOpenPortForward(credential)
+    PendingDeviceCredentialAction.RefreshApps -> bridge.refreshRemoteApps(device, credential)
+    is PendingDeviceCredentialAction.PowerAction -> bridge.triggerRemotePower(device, action.command, credential)
 }
 
 @Composable

@@ -47,6 +47,7 @@ class FakeRemoteSessionController(
             width = 2560,
             height = 1440,
         ),
+        capabilities = HostCapabilityUi(supportsMobileViewportFit = true),
     ),
     private val onDisconnected: () -> Unit = {},
 ) : RemoteSessionController {

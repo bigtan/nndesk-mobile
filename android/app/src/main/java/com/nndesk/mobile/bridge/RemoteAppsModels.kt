@@ -41,10 +41,15 @@ data class RemoteAppItemUi(
         get() = executablePath.trim().lowercase()
 
     /**
-     * 根据协议 `iconKey`、应用名与可执行文件名综合推断最贴切的矢量分类图标。
+     * 根据协议 `iconKey`、应用名、英文名与可执行文件名综合推断最贴切的矢量分类图标。
      */
     val category: RemoteAppCategoryUi
-        get() = classifyRemoteApp(iconKey = iconKey, name = name, executablePath = executablePath)
+        get() = classifyRemoteApp(
+            iconKey = iconKey,
+            name = name,
+            executablePath = executablePath,
+            englishName = englishName,
+        )
 }
 
 /**
@@ -60,14 +65,31 @@ data class DeviceAppsSectionUi(
     val errorMessage: String? = null,
 ) {
     /**
-     * 合并用户自定义启动项与远端自动发现的已安装应用：去重后将「运行中」应用稳定置顶，其余保留原序。
+     * 合并用户自定义启动项与远端自动发现的已安装应用：
+     * 1. 自定义项与远端同名路径重合时，自动合并远端实时 `isRunning / englishName / windowTitles` 元数据；
+     * 2. 去重后将「运行中」应用稳定置顶，其余保留原序。
      */
     val mergedApps: List<RemoteAppItemUi>
         get() {
+            val remoteByKey = remoteApps.associateBy { it.stableKey }
             val seen = HashSet<String>()
             val result = ArrayList<RemoteAppItemUi>(customApps.size + remoteApps.size)
             for (item in customApps) {
-                if (seen.add(item.stableKey)) result.add(item)
+                if (seen.add(item.stableKey)) {
+                    val matched = remoteByKey[item.stableKey]
+                    result.add(
+                        if (matched != null) {
+                            item.copy(
+                                isRunning = item.isRunning || matched.isRunning,
+                                englishName = item.englishName ?: matched.englishName,
+                                windowTitles = item.windowTitles.ifEmpty { matched.windowTitles },
+                                iconKey = item.iconKey ?: matched.iconKey,
+                            )
+                        } else {
+                            item
+                        },
+                    )
+                }
             }
             for (item in remoteApps) {
                 if (seen.add(item.stableKey)) result.add(item)
@@ -141,9 +163,11 @@ fun classifyRemoteApp(
     iconKey: String?,
     name: String,
     executablePath: String,
+    englishName: String? = null,
 ): RemoteAppCategoryUi {
     val key = iconKey?.trim()?.lowercase().orEmpty()
-    val haystack = "$key ${name.lowercase()} ${executablePath.substringAfterLast('\\').substringAfterLast('/').lowercase()}"
+    val eng = englishName?.trim()?.lowercase().orEmpty()
+    val haystack = "$key ${name.lowercase()} $eng ${executablePath.substringAfterLast('\\').substringAfterLast('/').lowercase()}"
 
     return when {
         containsAny(haystack, "browser", "edge", "msedge", "chrome", "firefox", "brave", "safari", "arc", "浏览器") ->

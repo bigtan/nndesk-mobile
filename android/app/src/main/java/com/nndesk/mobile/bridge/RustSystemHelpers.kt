@@ -37,26 +37,17 @@ internal object RustSystemHelpers {
         }.getOrDefault(60)
 
     /**
-     * 建立短生命周期控制连接并执行一次性电源指令（锁屏/重启/关机），透传完整直连地址与单设备中继提示。
+     * 建立短生命周期控制连接并执行一次性电源指令（锁屏/重启/关机），透传完整直连地址、单设备中继提示与鉴权凭据。
+     *
+     * 约束：被控端 `control_router` 对 `PowerAction` 强制校验 `FullControl`，绝不可使用 `VIEW_ONLY` 握手。
      */
     suspend fun executeOneShotPower(
         runtime: MobileCoreRuntime,
         device: DeviceCardUi,
         command: RemotePowerCommand,
+        pinOrPassword: String = "",
     ) {
-        val req = MobileConnectRequest(
-            ticketOrEndpoint = device.endpointId,
-            deviceId = device.deviceId,
-            directAddrs = device.lanAddresses,
-            relayUrl = device.relayUrl?.trim()?.ifEmpty { null },
-            authKind = resolveAuthKind(""),
-            credential = "",
-            initialInteractionMode = SessionInteractionMode.VIEW_ONLY.toCoreMode(),
-            qualityPreset = MobileQualityPreset.SMOOTH,
-            targetFps = 30,
-            audioEnabled = false,
-            maxScreenFps = 60,
-        )
+        val req = buildOneShotPowerRequest(device = device, pinOrPassword = pinOrPassword)
         val oneShot = runtime.connectSession(req, NoOpSessionListener)
         try {
             oneShot.sendPowerAction(command.toCorePower())
@@ -64,6 +55,27 @@ internal object RustSystemHelpers {
             runCatching { oneShot.disconnect("power_command_done") }
             runCatching { oneShot.close() }
         }
+    }
+
+    /** 构造一次性电源指令连接请求（纯函数，保证强制 `FullControl` 且正确透传凭据与直连地址）。 */
+    fun buildOneShotPowerRequest(
+        device: DeviceCardUi,
+        pinOrPassword: String = "",
+    ): MobileConnectRequest {
+        val cleanCred = pinOrPassword.trim()
+        return MobileConnectRequest(
+            ticketOrEndpoint = device.endpointId,
+            deviceId = device.deviceId,
+            directAddrs = device.lanAddresses,
+            relayUrl = device.relayUrl?.trim()?.ifEmpty { null },
+            authKind = resolveAuthKind(cleanCred),
+            credential = cleanCred,
+            initialInteractionMode = SessionInteractionMode.POINTER.toCoreMode(),
+            qualityPreset = MobileQualityPreset.SMOOTH,
+            targetFps = 30,
+            audioEnabled = false,
+            maxScreenFps = 60,
+        )
     }
 
     private object NoOpSessionListener : MobileSessionListener {

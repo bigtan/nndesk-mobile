@@ -365,8 +365,8 @@ interface ConsoleBridge {
     /** 删除指定已保存设备。 */
     fun deleteDevice(deviceId: String)
 
-    /** 向已在线设备发起远程电源操作（重启/关机/锁屏）。 */
-    fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand)
+    /** 向已在线设备发起远程电源操作（重启/关机/锁屏，非同账号设备可传入验证码或无人值守密码）。 */
+    fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand, pinOrPassword: String = "")
 
     /** 智能拆填 `nnd1:` 分享票据或整段微信/飞书协助口令。 */
     fun parseAssistInput(rawText: String): ParsedAssistInputUi
@@ -451,8 +451,8 @@ interface ConsoleBridge {
         pinOrPassword: String = "",
     ): PortForwardController
 
-    /** 异步拉取或刷新指定受控电脑的已安装桌面应用列表（驱动设备详情页「快速启动」网格）。 */
-    fun refreshRemoteApps(device: DeviceCardUi)
+    /** 异步拉取或刷新指定受控电脑的已安装桌面应用列表（非同账号设备可透传凭据）。 */
+    fun refreshRemoteApps(device: DeviceCardUi, pinOrPassword: String = "")
 
     /** 为指定受控电脑添加自定义快速启动程序路径并本地持久化。 */
     fun addCustomRemoteApp(

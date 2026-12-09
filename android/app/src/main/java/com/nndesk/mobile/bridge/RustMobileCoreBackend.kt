@@ -179,7 +179,7 @@ class RustMobileCoreBackend(
         }
     }
 
-    override fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand) {
+    override fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand, pinOrPassword: String) {
         val live = activeSession
         if (live != null && live.state.value.endpointId.equals(device.endpointId, ignoreCase = true)) {
             live.sendPowerCommand(command)
@@ -187,7 +187,7 @@ class RustMobileCoreBackend(
         }
         scope.launch {
             runCatching {
-                executeOneShotPower(runtime, device, command)
+                executeOneShotPower(runtime, device, command, pinOrPassword)
                 emitBanner("已向「${device.name}」发送电源指令", isError = false)
             }.onFailure { emitBanner(readableError(it), isError = true) }
         }
@@ -356,18 +356,13 @@ class RustMobileCoreBackend(
             clipboardBridge = clipboardBridge,
         )
 
-    override fun refreshRemoteApps(device: DeviceCardUi) {
+    override fun refreshRemoteApps(device: DeviceCardUi, pinOrPassword: String) {
         val epKey = device.endpointId.trim().lowercase()
         if (epKey.isEmpty()) return
         if (device.reachability != DeviceReachability.ONLINE) {
             _state.update { cur ->
                 val prev = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
-                cur.copy(
-                    deviceApps = cur.deviceApps + (epKey to prev.copy(
-                        loading = false,
-                        errorMessage = "电脑当前离线，上线后可刷新加载应用列表",
-                    )),
-                )
+                cur.copy(deviceApps = cur.deviceApps + (epKey to prev.copy(loading = false, errorMessage = "电脑当前离线，上线后可刷新加载应用列表")))
             }
             return
         }
@@ -376,12 +371,7 @@ class RustMobileCoreBackend(
             cur.copy(deviceApps = cur.deviceApps + (epKey to prev.copy(loading = true, errorMessage = null)))
         }
         scope.launch {
-            val target = createMobileToolTarget(
-                endpointOrTicket = device.endpointId,
-                pinOrPassword = "",
-                activeSession = activeSession,
-                devices = knownDevices(),
-            )
+            val target = createMobileToolTarget(device.endpointId, pinOrPassword, activeSession, knownDevices())
             runCatching {
                 runtime.listRemoteAppsV2(target).map { it.toUiApp() }
             }.onSuccess { fetchedApps ->
@@ -415,19 +405,17 @@ class RustMobileCoreBackend(
         if (_state.value.localLinkDiagnosing) return
         _state.update { it.copy(localLinkDiagnosing = true) }
         scope.launch {
-            runCatching { runtime.diagnoseLocalLink().toUiDiagnosis() }
-                .onSuccess { diag ->
-                    _state.update { it.copy(localLinkDiagnosis = diag, localLinkDiagnosing = false) }
-                }
-                .onFailure { err ->
-                    _state.update {
-                        it.copy(
-                            localLinkDiagnosing = false,
-                            bannerMessage = "本机网络体检失败：${readableError(err)}",
-                            bannerIsError = true,
-                        )
-                    }
-                }
+            val liveHandle = activeSession?.takeIf { it.state.value.phase == SessionLifecyclePhase.STREAMING }
+                ?.activeNativeHandleOrNull()?.takeIf { it != 0L }
+            runCatching {
+                val raw = liveHandle?.let { runCatching { runtime.diagnoseSessionLink(it) }.getOrNull() }
+                    ?: runtime.diagnoseLocalLink()
+                raw.toUiDiagnosis()
+            }.onSuccess { diag ->
+                _state.update { it.copy(localLinkDiagnosis = diag, localLinkDiagnosing = false) }
+            }.onFailure { err ->
+                _state.update { it.copy(localLinkDiagnosing = false, bannerMessage = "网络体检失败：${readableError(err)}", bannerIsError = true) }
+            }
         }
     }
 

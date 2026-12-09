@@ -209,38 +209,6 @@ fun SessionTopStatusOverlay(
                     onDismiss = onDismissInputElevation,
                 )
             }
-
-            if (!bannerMessage.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .clip(shapes.pill)
-                        .background(colors.hudSurface)
-                        .border(metrics.hairline, colors.hudBorder, shapes.pill)
-                        .padding(start = 14.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = bannerMessage,
-                        style = typography.xs,
-                        color = colors.hudForeground,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(shapes.pill)
-                            .clickable(role = Role.Button, onClick = onDismissBanner),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "关闭提示",
-                            tint = colors.muted,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-            }
         }
     }
 }

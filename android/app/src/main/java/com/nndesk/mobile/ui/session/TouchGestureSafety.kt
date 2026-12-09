@@ -1,12 +1,19 @@
 // @author kongweiguang
 package com.nndesk.mobile.ui.session
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nndesk.mobile.bridge.RemoteMouseButton
 import com.nndesk.mobile.bridge.RemoteSessionController
 import com.nndesk.mobile.bridge.SessionInteractionMode
+import kotlin.math.roundToInt
 import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -156,6 +163,7 @@ internal class TwoFingerGestureTracker {
         dispId: Int,
         ctrl: RemoteSessionController,
         refs: TouchGestureRuntimeRefs,
+        onCursorMoved: (Float, Float) -> Unit,
         onTransformChanged: (ViewportTransform) -> Unit,
     ) {
         val span = hypot(x1 - x0, y1 - y0)
@@ -195,7 +203,11 @@ internal class TwoFingerGestureTracker {
             }
             TwoFingerIntent.WheelScroll -> if (allowRemote) {
                 if (mode == SessionInteractionMode.TOUCH || mode == SessionInteractionMode.SCROLL) {
-                    geo.containerToNormalized(cx, cy, true)?.let { ctrl.sendMouseMove(dispId, it.x, it.y) }
+                    geo.containerToUnit(cx, cy, true)?.let { (u, v) ->
+                        onCursorMoved(u, v)
+                        val norm = SessionNormalizedCoord.fromUnit(u, v)
+                        ctrl.sendMouseMove(dispId, norm.x, norm.y)
+                    }
                 }
                 refs.scrollVelocityTracker.addSample(nowMs, dx, dy, density)
                 refs.wheelAccumulator.consumePanDelta(dx, dy, density)?.let { (wx, wy) ->
@@ -213,6 +225,61 @@ internal class TwoFingerGestureTracker {
     fun reset() {
         active = false
         intent = TwoFingerIntent.Undecided
+    }
+}
+
+/**
+ * 触控惯性与长按拖拽全生命周期刹停守卫：
+ * 在打开抽屉/弹出键盘（[suspendTouchInput]）、发送权失效、切入观看模式、屏幕旋转尺寸变化、
+ * Activity `ON_PAUSE/ON_STOP/ON_DESTROY` 或组件销毁瞬间立即刹停惯性协程并释放全部拖拽左键与外设按键，
+ * 根治退后台后重回前台 `withFrameNanos` 僵尸惯性复活继续滚屏。
+ */
+@Composable
+internal fun TouchGestureLifecycleBrakeEffect(
+    refs: TouchGestureRuntimeRefs,
+    controller: RemoteSessionController,
+    interactionMode: SessionInteractionMode,
+    canSendRemoteInput: Boolean,
+    suspendTouchInput: Boolean,
+    containerWidthPx: Float,
+    containerHeightPx: Float,
+    getDisplayId: () -> Int,
+    getCursorU: () -> Float,
+    getCursorV: () -> Float,
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val widthKey = containerWidthPx.roundToInt()
+    val heightKey = containerHeightPx.roundToInt()
+
+    fun brakeAndRelease() {
+        refs.releaseAllHeldInputs(controller, getDisplayId(), getCursorU(), getCursorV())
+    }
+
+    DisposableEffect(lifecycleOwner, controller, interactionMode, canSendRemoteInput) {
+        if (!canSendRemoteInput || interactionMode == SessionInteractionMode.VIEW_ONLY) {
+            brakeAndRelease()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE ||
+                event == Lifecycle.Event.ON_STOP ||
+                event == Lifecycle.Event.ON_DESTROY
+            ) {
+                brakeAndRelease()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            brakeAndRelease()
+        }
+    }
+
+    LaunchedEffect(suspendTouchInput, widthKey, heightKey) {
+        if (suspendTouchInput) {
+            brakeAndRelease()
+        } else {
+            refs.brakeMomentum()
+        }
     }
 }
 
@@ -260,4 +327,27 @@ internal fun dispatchTrackpadActions(
             }
         }
     }
+}
+
+/** 将容器点坐标反算为归一化远端坐标并发送一次鼠标按键点击（用于触屏/滚屏单指点击与长按右键）。 */
+internal fun dispatchContainerClick(
+    geo: SessionViewportGeometry,
+    x: Float,
+    y: Float,
+    clampToBounds: Boolean,
+    button: RemoteMouseButton,
+    dispId: Int,
+    ctrl: RemoteSessionController,
+    onCursorMoved: ((Float, Float) -> Unit)? = null,
+    onTapRipple: ((Float, Float) -> Unit)? = null,
+    onClickCompleted: () -> Unit,
+) {
+    val (u, v) = geo.containerToUnit(x, y, clampToBounds) ?: return
+    val norm = SessionNormalizedCoord.fromUnit(u, v)
+    onCursorMoved?.invoke(u, v)
+    onTapRipple?.invoke(x, y)
+    ctrl.sendMouseMove(dispId, norm.x, norm.y)
+    ctrl.sendMouseButton(button, true, dispId, norm.x, norm.y)
+    ctrl.sendMouseButton(button, false, dispId, norm.x, norm.y)
+    onClickCompleted()
 }

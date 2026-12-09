@@ -138,49 +138,6 @@ class PointerAccelerationCurve(
     }
 }
 
-/**
- * 高精度平滑滚轮累积器（统一用于双指滚轮、单指滚屏、惯性尾段与虚拟鼠标滚轮条）：
- * 按协议高精度微步（`120` 微步 = `1` 标准刻度）保留浮点余数；极性统一为自然滚动：
- * 手指上滑（`dyPx < 0`）发出负向 `deltaY`（页面向下滚动），手指下滑（`dyPx > 0`）发出正向 `deltaY`（向上滚动）。
- */
-class WheelScrollAccumulator(
-    private val dpPerWheelNotch: Float = 34f,
-) {
-    private var remainderMicroX: Float = 0f
-    private var remainderMicroY: Float = 0f
-
-    /** 输入手指位移 `(dxPx, dyPx)`，返回 `(deltaX, deltaY)` 高精度滚轮微步；不足 1 微步时暂存余数返回 `null`。 */
-    fun consumePanDelta(
-        dxPx: Float,
-        dyPx: Float,
-        density: Float,
-    ): Pair<Int, Int>? {
-        if (!dxPx.isFinite() || !dyPx.isFinite()) return null
-        val safeDensity = if (density.isFinite() && density > 0f) density else 2.75f
-        val scale = MICRO_STEPS_PER_NOTCH / (dpPerWheelNotch * safeDensity)
-
-        val totalX = dxPx * scale + remainderMicroX
-        val totalY = dyPx * scale + remainderMicroY
-        val outX = totalX.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-        val outY = totalY.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-        remainderMicroX = totalX - outX.toFloat()
-        remainderMicroY = totalY - outY.toFloat()
-
-        if (outX == 0 && outY == 0) return null
-        return outX to outY
-    }
-
-    /** 手势结束或切换捏合缩放时清空滚轮微步余数。 */
-    fun reset() {
-        remainderMicroX = 0f
-        remainderMicroY = 0f
-    }
-
-    companion object {
-        const val MICRO_STEPS_PER_NOTCH: Float = 120f
-    }
-}
-
 /** 双指手势意图分类。 */
 enum class TwoFingerIntent {
     Undecided,

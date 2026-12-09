@@ -10,9 +10,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,6 +38,7 @@ import com.nndesk.mobile.bridge.RemoteSessionController
 import com.nndesk.mobile.bridge.SessionInteractionMode
 import com.nndesk.mobile.bridge.SessionLifecyclePhase
 import com.nndesk.mobile.theme.NnDeskTheme
+import com.nndesk.mobile.ui.components.StableTopBanner
 import kotlinx.coroutines.launch
 
 /**
@@ -103,21 +109,7 @@ fun RemoteSessionScreen(
 
     fun dispatchKeyboardWireCommands(commands: List<KeyboardWireCommand>) {
         if (commands.isEmpty()) return
-        for (cmd in commands) {
-            when (cmd) {
-                is KeyboardWireCommand.HidKey -> {
-                    if (canSendInput || !cmd.pressed) {
-                        controller.sendKeyHid(cmd.hidUsage, cmd.pressed, cmd.modifiersMask)
-                    }
-                }
-                is KeyboardWireCommand.UnicodeText -> {
-                    if (canSendInput) controller.sendText(cmd.text)
-                }
-                KeyboardWireCommand.ReleaseAllModifiers -> {
-                    controller.releaseAllModifiers()
-                }
-            }
-        }
+        dispatchSessionKeyboardCommands(commands, canSendInput, controller)
         modifierStates = stickyMachine.snapshot()
     }
 
@@ -194,35 +186,29 @@ fun RemoteSessionScreen(
         val fullWidthPx = with(density) { maxWidth.toPx() }
         val fullHeightPx = with(density) { maxHeight.toPx() }
 
+        SessionWindowFitAutoSyncEffect(
+            enabled = uiState.mobileWindowFitEnabled,
+            supportsMobileViewportFit = uiState.capabilities.supportsMobileViewportFit,
+            userOverridden = uiState.mobileWindowFitUserOverridden,
+            fullWidthPx = fullWidthPx,
+            fullHeightPx = fullHeightPx,
+            controller = controller,
+        )
+
         var measuredVisibleHeightPx by remember(fullHeightPx) { mutableFloatStateOf(fullHeightPx) }
         val rawBottomOccludedPx = (fullHeightPx - measuredVisibleHeightPx).coerceAtLeast(0f)
 
-        // 当键盘收起且未放大时自动复位平移；当键盘展开缩小可视高度时自动按当前光标 Y 平滑上移聚焦！
-        val isKeyboardOccluding = rawBottomOccludedPx > 8f
-        LaunchedEffect(isKeyboardOccluding, rawBottomOccludedPx) {
-            if (!isKeyboardOccluding) {
-                if (!viewportTransform.isZoomed && (viewportTransform.panX != 0f || viewportTransform.panY != 0f)) {
-                    viewportTransform = ViewportTransform()
-                }
-            } else {
-                val probeGeo = SessionViewportGeometry(
-                    containerWidthPx = fullWidthPx,
-                    containerHeightPx = fullHeightPx,
-                    rawRemoteWidth = uiState.videoWidth,
-                    rawRemoteHeight = uiState.videoHeight,
-                    rawTransform = viewportTransform,
-                    rawBottomOccludedPx = rawBottomOccludedPx,
-                )
-                val followed = probeGeo.followCursorInVisibleViewport(
-                    cursorU = cursorU,
-                    cursorV = cursorV,
-                    marginFraction = 0.14f,
-                )
-                if (followed != viewportTransform) {
-                    viewportTransform = followed
-                }
-            }
-        }
+        SessionKeyboardOcclusionSyncEffect(
+            fullWidthPx = fullWidthPx,
+            fullHeightPx = fullHeightPx,
+            rawBottomOccludedPx = rawBottomOccludedPx,
+            videoWidth = uiState.videoWidth,
+            videoHeight = uiState.videoHeight,
+            cursorU = cursorU,
+            cursorV = cursorV,
+            viewportTransform = viewportTransform,
+            onTransformChanged = { viewportTransform = it },
+        )
 
         // 平滑过渡键盘开合带来的垂直避让偏移，手势拖拽中保持即时响应
         val animatedPanY by animateFloatAsState(
@@ -312,6 +298,7 @@ fun RemoteSessionScreen(
                         }
                     },
                     longPressDragEnabled = longPressDragEnabled,
+                    suspendTouchInput = anyOverlayOpen || effectiveKeyboardMode != SessionKeyboardMode.HIDDEN,
                 ) {
                     VideoSurfaceCanvas(
                         controller = controller,
@@ -475,6 +462,16 @@ fun RemoteSessionScreen(
                     minimize()
                 }
             },
+        )
+
+        // 第 9 层：顶层自动消隐提示条（位于控制中心抽屉之上，确保抽屉内复制/报错实时可见且 48dp 可关）
+        val cutout = WindowInsets.displayCutout.asPaddingValues()
+        StableTopBanner(
+            message = uiState.bannerMessage,
+            onDismiss = { controller.dismissBanner() },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(cutout),
         )
     }
 }

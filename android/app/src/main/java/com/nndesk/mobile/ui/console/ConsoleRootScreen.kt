@@ -92,9 +92,9 @@ fun ConsoleRootScreen(
     bridge: ConsoleBridge,
     onNavigateToSession: (ConnectSessionParams) -> Unit,
     onReturnActiveSession: () -> Unit,
-    onNavigateToTerminal: (endpointOrTicket: String, peerName: String) -> Unit,
-    onNavigateToFileTransfer: (endpointOrTicket: String, peerName: String) -> Unit,
-    onNavigateToPortForward: (endpointOrTicket: String, peerName: String) -> Unit = { _, _ -> },
+    onNavigateToTerminal: (endpointOrTicket: String, peerName: String, pinOrPassword: String) -> Unit,
+    onNavigateToFileTransfer: (endpointOrTicket: String, peerName: String, pinOrPassword: String) -> Unit,
+    onNavigateToPortForward: (endpointOrTicket: String, peerName: String, pinOrPassword: String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val state by bridge.state.collectAsStateWithLifecycle()
@@ -189,14 +189,14 @@ fun ConsoleRootScreen(
                         )
                     },
                     onReturnActiveSession = onReturnActiveSession,
-                    onOpenFileTransfer = {
-                        onNavigateToFileTransfer(activeDetail.endpointId, activeDetail.name)
+                    onOpenFileTransfer = { pinOrPassword ->
+                        onNavigateToFileTransfer(activeDetail.endpointId, activeDetail.name, pinOrPassword)
                     },
-                    onOpenTerminal = {
-                        onNavigateToTerminal(activeDetail.endpointId, activeDetail.name)
+                    onOpenTerminal = { pinOrPassword ->
+                        onNavigateToTerminal(activeDetail.endpointId, activeDetail.name, pinOrPassword)
                     },
-                    onOpenPortForward = {
-                        onNavigateToPortForward(activeDetail.endpointId, activeDetail.name)
+                    onOpenPortForward = { pinOrPassword ->
+                        onNavigateToPortForward(activeDetail.endpointId, activeDetail.name, pinOrPassword)
                     },
                 )
             } else {

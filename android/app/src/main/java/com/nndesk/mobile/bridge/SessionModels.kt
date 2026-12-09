@@ -49,10 +49,7 @@ enum class SessionLifecyclePhase {
 }
 
 /**
- * 移动端触控交互模式（鼠标指针 / 触屏直点 / 单指滚屏 / 观看防误触模式）。
- *
- * 设计取舍：`SCROLL`（单指滚屏）是纯客户端手势映射——单指拖动即远端滚轮、轻点即落点左键，
- * 对 Rust 内核仍按 `DIRECT_TOUCH` 绝对坐标语义上报，因此快照回流时需保留本地 `SCROLL` 选择。
+ * 移动端触控交互四态模式（鼠标指针 / 触屏直点 / 单指滚屏 / 观看防误触模式），与 Rust `MobileInteractionMode` 1:1 透传。
  */
 enum class SessionInteractionMode {
     POINTER,
@@ -206,6 +203,8 @@ data class HostCapabilityUi(
     val supportsMicPassthrough: Boolean = true,
     val supportsDpiScale: Boolean = true,
     val supportsRemoteTerminal: Boolean = true,
+    /** 被控端是否宣告 `FEAT_MOBILE_VIEWPORT_FIT`（旧版 `<= v0.1.10` 主机为 `false`）。 */
+    val supportsMobileViewportFit: Boolean = false,
     val missingPermissions: List<String> = emptyList(),
 )
 

@@ -23,6 +23,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +40,43 @@ import com.nndesk.mobile.bridge.RemoteSessionController
 import com.nndesk.mobile.bridge.RemoteSessionUiState
 import com.nndesk.mobile.theme.NnDeskTheme
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+
+/**
+ * 监听横竖屏/折叠屏净画布宽高变化（排除软键盘临时遮挡），在开启「单窗就地自适应」且未被远端手动接管时，
+ * 经 `120ms` 防抖自动通知内核重算远端活动窗口比例，防止转屏后窗口长宽比反置。
+ */
+@Composable
+internal fun SessionWindowFitAutoSyncEffect(
+    enabled: Boolean,
+    supportsMobileViewportFit: Boolean,
+    userOverridden: Boolean,
+    fullWidthPx: Float,
+    fullHeightPx: Float,
+    controller: RemoteSessionController,
+) {
+    val density = LocalDensity.current.density.coerceAtLeast(1f)
+    val widthPt = (fullWidthPx / density).roundToInt().coerceAtLeast(320)
+    val heightPt = (fullHeightPx / density).roundToInt().coerceAtLeast(240)
+    val dprX100 = (density * 100f).roundToInt().coerceIn(100, 500)
+    val isTablet = minOf(widthPt, heightPt) >= 600
+    var lastSyncedDims by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+
+    LaunchedEffect(enabled, supportsMobileViewportFit, userOverridden, widthPt, heightPt) {
+        if (!enabled || !supportsMobileViewportFit || userOverridden) {
+            lastSyncedDims = null
+            return@LaunchedEffect
+        }
+        val current = widthPt to heightPt
+        val prev = lastSyncedDims
+        lastSyncedDims = current
+        // 首次记录当前尺寸，仅在尺寸真正变化（如横竖屏旋转/折叠屏展开）时 120ms 防抖重发
+        if (prev != null && prev != current) {
+            delay(120L)
+            controller.setMobileWindowFit(true, widthPt, heightPt, dprX100, isTablet)
+        }
+    }
+}
 
 /**
  * 控制中心「屏幕管理」分区与抽屉通用高对比开关/胶囊控件（`ControlCenterDisplaySection.kt`）：
@@ -104,31 +146,45 @@ internal fun DisplayManagementSection(
             }
         }
 
+        val canWindowFit = uiState.capabilities.supportsMobileViewportFit
+        val invokeWindowFit: (Boolean) -> Unit = { enable ->
+            val widthPt = (containerWidthPx / density).roundToInt().coerceAtLeast(320)
+            val heightPt = (containerHeightPx / density).roundToInt().coerceAtLeast(240)
+            val dprX100 = (density * 100f).roundToInt().coerceIn(100, 500)
+            val isTablet = minOf(widthPt, heightPt) >= 600
+            controller.setMobileWindowFit(
+                enabled = enable,
+                canvasWidthPt = widthPt,
+                canvasHeightPt = heightPt,
+                devicePixelRatioX100 = dprX100,
+                isTablet = isTablet,
+            )
+        }
+
         ControlSwitchRow(
             title = "单窗就地自适应（免驱动）",
             subtitle = when {
-                uiState.mobileWindowFitUserOverridden -> "检测到远端手动拖窗，已自动让出控制权"
+                !canWindowFit -> "升级远端电脑至新版后可用"
+                uiState.mobileWindowFitUserOverridden -> "远端已手动调整窗口，可点下方按钮一键重新接管"
                 !uiState.mobileWindowFitDetail.isNullOrBlank() -> uiState.mobileWindowFitDetail
                 uiState.mobileWindowFitActive -> "正将远端活动窗口贴合至手机画布比例"
                 else -> "跨平台在原物理屏就地缩放活动窗口，无需安装虚拟屏驱动"
             },
-            checked = uiState.mobileWindowFitEnabled,
-            onCheckedChange = { enable ->
-                val widthPt = (containerWidthPx / density).roundToInt().coerceAtLeast(320)
-                val heightPt = (containerHeightPx / density).roundToInt().coerceAtLeast(240)
-                val dprX100 = (density * 100f).roundToInt().coerceIn(100, 500)
-                val isTablet = minOf(widthPt, heightPt) >= 600
-                controller.setMobileWindowFit(
-                    enabled = enable,
-                    canvasWidthPt = widthPt,
-                    canvasHeightPt = heightPt,
-                    devicePixelRatioX100 = dprX100,
-                    isTablet = isTablet,
-                )
-            },
+            checked = canWindowFit && uiState.mobileWindowFitEnabled,
+            enabled = canWindowFit,
+            onCheckedChange = invokeWindowFit,
         )
 
-        // 远端活动窗口字号缩放快捷条（A- / 100% / A+）与一键还原
+        if (canWindowFit && uiState.mobileWindowFitUserOverridden) {
+            SelectableChipButton(
+                text = "重新接管适配",
+                selected = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { invokeWindowFit(true) },
+            )
+        }
+
+        // 远端活动窗口字号缩放快捷条：三等分 A- / 100% / A+，不支持时灰态禁用；还原单独占行
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -137,6 +193,7 @@ internal fun DisplayManagementSection(
             SelectableChipButton(
                 text = "A-",
                 selected = false,
+                enabled = canWindowFit,
                 modifier = Modifier.weight(1f),
                 onClick = { controller.adjustRemoteFontZoom(-1) },
             )
@@ -147,24 +204,27 @@ internal fun DisplayManagementSection(
             }
             SelectableChipButton(
                 text = zoomResetLabel,
-                selected = uiState.remoteFontZoomSteps == 0,
-                modifier = Modifier.weight(1.3f),
+                selected = canWindowFit && uiState.remoteFontZoomSteps == 0,
+                enabled = canWindowFit,
+                modifier = Modifier.weight(1.2f),
                 onClick = { controller.adjustRemoteFontZoom(0) },
             )
             SelectableChipButton(
                 text = "A+",
                 selected = false,
+                enabled = canWindowFit,
                 modifier = Modifier.weight(1f),
                 onClick = { controller.adjustRemoteFontZoom(1) },
             )
-            if (uiState.mobileWindowFitEnabled || uiState.mobileWindowFitActive || uiState.remoteFontZoomSteps != 0) {
-                SelectableChipButton(
-                    text = "还原",
-                    selected = false,
-                    modifier = Modifier.weight(0.9f),
-                    onClick = { controller.restoreAllRemoteWindows() },
-                )
-            }
+        }
+
+        if (canWindowFit && (uiState.mobileWindowFitEnabled || uiState.mobileWindowFitActive || uiState.remoteFontZoomSteps != 0)) {
+            SelectableChipButton(
+                text = "还原全部远端窗口与字号",
+                selected = false,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { controller.restoreAllRemoteWindows() },
+            )
         }
 
         ControlSwitchRow(
@@ -269,6 +329,7 @@ internal fun SelectableChipButton(
     text: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val colors = NnDeskTheme.colors
@@ -280,20 +341,24 @@ internal fun SelectableChipButton(
         modifier = modifier
             .heightIn(min = metrics.minTouchTarget)
             .clip(shapes.ctrl)
-            .background(if (selected) colors.selected else colors.surfaceSubtle)
+            .background(if (enabled && selected) colors.selected else colors.surfaceSubtle)
             .border(
                 width = metrics.hairline,
-                color = if (selected) colors.accent else colors.border,
+                color = if (enabled && selected) colors.accent else colors.border,
                 shape = shapes.ctrl,
             )
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             style = typography.xs,
-            color = if (selected) colors.accent else colors.foreground,
+            color = when {
+                !enabled -> colors.subtle
+                selected -> colors.accent
+                else -> colors.foreground
+            },
             maxLines = 1,
         )
     }

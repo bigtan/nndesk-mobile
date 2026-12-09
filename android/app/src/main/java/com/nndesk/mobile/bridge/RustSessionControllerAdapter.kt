@@ -71,7 +71,7 @@ internal class RustSessionControllerAdapter(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // 独立单通道 FIFO 队列：严格按用户操作顺序串行送达控制指令，避免并发乱序且不阻塞建连与诊断
     private val controlQueue = Channel<Pair<Long, suspend (MobileRemoteSessionInterface) -> Unit>>(Channel.UNLIMITED)
-    private val surfaceLock = Any()
+    private val surfaceSlot = SessionSurfaceSlot(attachVideoSurfaceFn, detachVideoSurfaceFn)
     private val closed = AtomicBoolean(false)
     private val pendingInitialLaunchApp = AtomicReference(initialLaunchApp)
     private val connectGeneration = AtomicLong(0L)
@@ -79,12 +79,7 @@ internal class RustSessionControllerAdapter(
     @Volatile
     private var lastConnectRequest: MobileConnectRequest = connectRequest
 
-    private var pendingSurface: Surface? = null
-    private var pendingSurfaceWidth: Int = 0
-    private var pendingSurfaceHeight: Int = 0
-
-    @Volatile
-    private var rustSession: MobileRemoteSessionInterface? = null
+    private val rustSession: MobileRemoteSessionInterface? get() = surfaceSlot.session
 
     private var connectJob: Job? = null
     private var timerJob: Job? = null
@@ -155,14 +150,14 @@ internal class RustSessionControllerAdapter(
                     retireSession(session, "cancelled_during_handshake")
                     return@onSuccess
                 }
-                rustSession = session
+                surfaceSlot.setSession(session)
                 val snap = session.snapshot()
                 _state.update { snap.mergeIntoUiState(it) }
                 if (_state.value.phase == SessionLifecyclePhase.FAILED) {
                     onTerminalFailure(gen)
                     return@onSuccess
                 }
-                bindPendingSurfaceIfPresent(session.nativeHandle())
+                if (surfaceSlot.bindPendingIfPresent(session.nativeHandle())) requestIdr()
                 syncAudioAndForegroundService(session.nativeHandle())
                 pendingInitialLaunchApp.getAndSet(null)?.let { launchAppOn(session, it, "已为您拉起「${it.name}」") }
                 startElapsedTimer()
@@ -183,12 +178,7 @@ internal class RustSessionControllerAdapter(
             .onFailure { err -> _state.update { it.copy(bannerMessage = "启动应用失败：${readableError(err)}") } }
     }
 
-    /** 原子摘下当前句柄（置空 `rustSession`），返回被摘下的句柄供回收。 */
-    private fun detachCurrentSession(): MobileRemoteSessionInterface? = synchronized(surfaceLock) {
-        val old = rustSession
-        rustSession = null
-        old
-    }
+    private fun detachCurrentSession(): MobileRemoteSessionInterface? = surfaceSlot.takeSession()
 
     /**
      * 回收一个不再使用的会话句柄：先同步停音频泵（等待线程退出，避免 JNI 拉流命中已释放句柄），
@@ -217,28 +207,10 @@ internal class RustSessionControllerAdapter(
     }
 
     override fun attachSurface(surface: Surface, width: Int, height: Int) {
-        if (!surface.isValid || closed.get()) return
-        val handle = synchronized(surfaceLock) {
-            pendingSurface = surface; pendingSurfaceWidth = width; pendingSurfaceHeight = height
-            rustSession?.nativeHandle()
-        }
-        if (handle != null && handle != 0L) {
-            attachVideoSurfaceFn(handle, surface, width, height)
-            requestIdr()
-        }
+        if (!closed.get() && surfaceSlot.attach(surface, width, height)) requestIdr()
     }
 
-    override fun detachSurface() {
-        val session = synchronized(surfaceLock) {
-            pendingSurface = null; pendingSurfaceWidth = 0; pendingSurfaceHeight = 0
-            rustSession
-        }
-        if (session != null) {
-            val handle = runCatching { session.nativeHandle() }.getOrDefault(0L)
-            if (handle != 0L) detachVideoSurfaceFn(handle)
-            runCatching { session.detachSurface() }
-        }
-    }
+    override fun detachSurface() = surfaceSlot.detach()
 
     override fun sendMouseMove(displayId: Int, xNorm: Int, yNorm: Int) {
         val ux = (xNorm.coerceIn(0, 65535) / 65535f).coerceIn(0f, 1f)
@@ -342,22 +314,25 @@ internal class RustSessionControllerAdapter(
         _state.update { it.copy(inputElevationRequired = false) }
     }
 
-    override fun setMobileWindowFit(
-        enabled: Boolean,
-        canvasWidthPt: Int,
-        canvasHeightPt: Int,
-        devicePixelRatioX100: Int,
-        isTablet: Boolean,
-    ) {
+    override fun setMobileWindowFit(enabled: Boolean, canvasWidthPt: Int, canvasHeightPt: Int, devicePixelRatioX100: Int, isTablet: Boolean) {
+        if (!_state.value.capabilities.supportsMobileViewportFit) {
+            _state.update { it.copy(bannerMessage = "远端电脑版本暂不支持单窗就地自适应，请升级至新版") }
+            return
+        }
         _state.update { it.copy(mobileWindowFitEnabled = enabled) }
         launchControl { it.setMobileWindowFit(enabled, canvasWidthPt, canvasHeightPt, devicePixelRatioX100, isTablet) }
     }
 
-    override fun adjustRemoteFontZoom(delta: Int) = launchControl { it.adjustRemoteFontZoom(delta) }
+    override fun adjustRemoteFontZoom(delta: Int) {
+        if (_state.value.capabilities.supportsMobileViewportFit) launchControl { it.adjustRemoteFontZoom(delta) }
+    }
 
-    override fun restoreAllRemoteWindows() = launchControl {
-        it.restoreAllRemoteWindows()
-        _state.update { cur -> cur.copy(bannerMessage = "已请求还原被控端全部窗口几何与字号") }
+    override fun restoreAllRemoteWindows() {
+        if (!_state.value.capabilities.supportsMobileViewportFit) return
+        launchControl {
+            it.restoreAllRemoteWindows()
+            _state.update { cur -> cur.copy(bannerMessage = "已请求还原被控端全部窗口几何与字号") }
+        }
     }
 
     override fun runLinkDiagnosis() {
@@ -367,16 +342,8 @@ internal class RustSessionControllerAdapter(
         _state.update { it.copy(linkDiagnosing = true) }
         scope.launch {
             runCatching { session.diagnoseSessionLink().toUiDiagnosis() }
-                .onSuccess { diag ->
-                    if (gen == connectGeneration.get()) {
-                        _state.update { it.copy(linkDiagnosis = diag, linkDiagnosing = false) }
-                    }
-                }
-                .onFailure { err ->
-                    if (gen == connectGeneration.get()) {
-                        _state.update { it.copy(linkDiagnosing = false, bannerMessage = "链路诊断失败：${readableError(err)}") }
-                    }
-                }
+                .onSuccess { d -> if (gen == connectGeneration.get()) _state.update { it.copy(linkDiagnosis = d, linkDiagnosing = false) } }
+                .onFailure { e -> if (gen == connectGeneration.get()) _state.update { it.copy(linkDiagnosing = false, bannerMessage = "链路诊断失败：${readableError(e)}") } }
         }
     }
 
@@ -478,11 +445,6 @@ internal class RustSessionControllerAdapter(
             val uipi = SessionElevationPolicy.looksLikeUipiBlock(message)
             _state.update { it.copy(bannerMessage = message, inputElevationRequired = it.inputElevationRequired || uipi) }
         }
-    }
-
-    private fun bindPendingSurfaceIfPresent(handle: Long) {
-        val (surf, w, h) = synchronized(surfaceLock) { Triple(pendingSurface, pendingSurfaceWidth, pendingSurfaceHeight) }
-        if (surf != null && surf.isValid && handle != 0L) { attachVideoSurfaceFn(handle, surf, w, h); requestIdr() }
     }
 
     private fun syncAudioAndForegroundService(handle: Long) {

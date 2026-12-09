@@ -3,7 +3,8 @@ package com.nndesk.mobile.service
 
 import com.nndesk.mobile.bridge.RemoteMouseButton
 import com.nndesk.mobile.bridge.RemoteSessionUiState
-import com.nndesk.mobile.bridge.RustCoreMappers.mergeUiMode
+import com.nndesk.mobile.bridge.RustCoreMappers.toCoreMode
+import com.nndesk.mobile.bridge.RustCoreMappers.toUiMode
 import com.nndesk.mobile.bridge.SessionElevationCoordinator
 import com.nndesk.mobile.bridge.SessionElevationPolicy
 import com.nndesk.mobile.bridge.SessionInteractionMode
@@ -181,7 +182,7 @@ class SessionResilienceAndAudioTest {
     }
 
     @Test
-    fun `session close flush bounds wait time and mergeUiMode preserves snug scroll`() {
+    fun `session close flush bounds wait time and interaction modes roundtrip 1 to 1 with core`() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val completed = AtomicBoolean(false)
@@ -206,14 +207,11 @@ class SessionResilienceAndAudioTest {
             scope.cancel()
         }
 
-        // 内核 DIRECT_TOUCH 快照回流时必须保留本地 SCROLL 选择
-        assertEquals(
-            SessionInteractionMode.SCROLL,
-            MobileInteractionMode.DIRECT_TOUCH.mergeUiMode(SessionInteractionMode.SCROLL),
-        )
-        assertEquals(
-            SessionInteractionMode.POINTER,
-            MobileInteractionMode.MOUSE_POINTER.mergeUiMode(SessionInteractionMode.SCROLL),
-        )
+        // 四态操控模式（含 SCROLL <-> TOUCH_SCROLL）严格 1:1 往返无降级
+        assertEquals(MobileInteractionMode.TOUCH_SCROLL, SessionInteractionMode.SCROLL.toCoreMode())
+        assertEquals(SessionInteractionMode.SCROLL, MobileInteractionMode.TOUCH_SCROLL.toUiMode())
+        assertEquals(SessionInteractionMode.TOUCH, MobileInteractionMode.DIRECT_TOUCH.toUiMode())
+        assertEquals(SessionInteractionMode.POINTER, MobileInteractionMode.MOUSE_POINTER.toUiMode())
+        assertEquals(SessionInteractionMode.VIEW_ONLY, MobileInteractionMode.VIEW_ONLY.toUiMode())
     }
 }

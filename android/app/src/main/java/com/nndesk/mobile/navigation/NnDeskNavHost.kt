@@ -114,23 +114,23 @@ fun NnDeskNavHost(
                         }
                     }
                 },
-                onNavigateToTerminal = { endpointOrTicket, peerName ->
+                onNavigateToTerminal = { endpointOrTicket, peerName, pinOrPassword ->
                     standaloneTerminalController?.close()
-                    standaloneTerminalController = bridge.openTerminal(endpointOrTicket, peerName)
+                    standaloneTerminalController = bridge.openTerminal(endpointOrTicket, peerName, pinOrPassword)
                     navController.navigate(NnDeskRoutes.STANDALONE_TERMINAL) {
                         launchSingleTop = true
                     }
                 },
-                onNavigateToFileTransfer = { endpointOrTicket, peerName ->
+                onNavigateToFileTransfer = { endpointOrTicket, peerName, pinOrPassword ->
                     standaloneTransferController?.close()
-                    standaloneTransferController = bridge.openFileTransfer(endpointOrTicket, peerName)
+                    standaloneTransferController = bridge.openFileTransfer(endpointOrTicket, peerName, pinOrPassword)
                     navController.navigate(NnDeskRoutes.STANDALONE_TRANSFER) {
                         launchSingleTop = true
                     }
                 },
-                onNavigateToPortForward = { endpointOrTicket, peerName ->
+                onNavigateToPortForward = { endpointOrTicket, peerName, pinOrPassword ->
                     standalonePortForwardController?.close()
-                    standalonePortForwardController = bridge.openPortForward(endpointOrTicket, peerName)
+                    standalonePortForwardController = bridge.openPortForward(endpointOrTicket, peerName, pinOrPassword)
                     navController.navigate(NnDeskRoutes.STANDALONE_PORT_FORWARD) {
                         launchSingleTop = true
                     }

@@ -161,23 +161,15 @@ internal object RustCoreMappers {
         when (this) {
             SessionInteractionMode.POINTER -> MobileInteractionMode.MOUSE_POINTER
             SessionInteractionMode.TOUCH -> MobileInteractionMode.DIRECT_TOUCH
-            SessionInteractionMode.SCROLL -> MobileInteractionMode.DIRECT_TOUCH
+            SessionInteractionMode.SCROLL -> MobileInteractionMode.TOUCH_SCROLL
             SessionInteractionMode.VIEW_ONLY -> MobileInteractionMode.VIEW_ONLY
         }
-
-    /**
-     * 将内核回流的交互模式与本地当前选择合并：内核无 `SCROLL` 概念（按 `DIRECT_TOUCH` 上报），
-     * 本地已选单指滚屏时保留 `SCROLL`，避免每次快照刷新把用户选择打回触屏直点。
-     */
-    fun MobileInteractionMode.mergeUiMode(prev: SessionInteractionMode): SessionInteractionMode {
-        val core = toUiMode()
-        return if (prev == SessionInteractionMode.SCROLL && core == SessionInteractionMode.TOUCH) prev else core
-    }
 
     fun MobileInteractionMode.toUiMode(): SessionInteractionMode =
         when (this) {
             MobileInteractionMode.MOUSE_POINTER -> SessionInteractionMode.POINTER
             MobileInteractionMode.DIRECT_TOUCH -> SessionInteractionMode.TOUCH
+            MobileInteractionMode.TOUCH_SCROLL -> SessionInteractionMode.SCROLL
             MobileInteractionMode.VIEW_ONLY -> SessionInteractionMode.VIEW_ONLY
         }
 
@@ -259,7 +251,7 @@ internal object RustCoreMappers {
                 MobileSessionPhase.FAILED -> SessionLifecyclePhase.FAILED
             },
             reconnectAttempt = reconnectAttempt,
-            interactionMode = interactionMode.mergeUiMode(prev.interactionMode),
+            interactionMode = interactionMode.toUiMode(),
             qualityTier = qualityPreset.toUiTier(),
             targetFps = targetFps,
             forceRelay = forceRelay,
@@ -307,6 +299,7 @@ internal object RustCoreMappers {
                 supportsMicPassthrough = capabilities.supportsMicPassthrough,
                 supportsDpiScale = capabilities.supportsDisplayScaleSwitch,
                 supportsRemoteTerminal = capabilities.supportsRemoteTerminal,
+                supportsMobileViewportFit = capabilities.supportsMobileViewportFit,
                 missingPermissions = capabilities.missingPermissions,
             ),
             bannerMessage = adjustmentReasons.firstOrNull() ?: prev.bannerMessage,
