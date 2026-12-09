@@ -1,204 +1,51 @@
-//! 移动端可热重绑传输枢纽与免视频流 Plane 0+3 轻量连接池：
-//! - 封装 `RwLock<Arc<IrohTransportEndpoint>>` 实现 `TransportEndpoint`，强制锁定 `accept_incoming = false`（纯主控永不开放被控入站）；
-//! - 在 Android `ConnectivityManager` 检测到 Wi-Fi ↔ 5G 切换触发 `rebind_on_network_change` 时，
-//!   以原 Ed25519 私钥原地重绑全新 UDP 端点并回收旧套接字；
-//! - 为首页秒开「远程终端」「文件传输」「端口映射」与「快速启动」按需建立并复用 `supported_codecs = []` 的轻量 QUIC 连接。
+//! 免视频流 Plane 0+3 轻量连接池（`LightweightTransportPool`）：
+//! - 为设备详情页并发拉取应用列表、打开远程终端、文件传输与端口映射提供按 `endpoint_id` 异步单飞合并建链，
+//!   根治同一目标并发拨号互相 `close("replaced")` 轰断在途流的竞态；
+//! - 对高版本被控端发来的未知 `ControlMessage` 安全跳过并保持连接不断开。
 //!
 //! @author kongweiguang
 
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use nndesk_application::{
     AppError, ShutdownDeadline, ViewerConnectRequest,
-    ports::transport::{PeerAddress, PeerTransport, RelayPolicy, TransportEndpoint},
+    ports::transport::{PeerAddress, PeerTransport, TransportEndpoint},
     viewer::handshake::{execute_viewer_auth, execute_viewer_stream_negotiation},
 };
 use nndesk_domain::{AccessMode, DeviceOs, EndpointIdentity, StreamProfile};
-use nndesk_protocol::{AuthMethod, CodecCapabilities, ControlMessage, SystemControlKind};
-use nndesk_transport::{
-    CustomRelayHint, EndpointConfig, IrohTransportEndpoint, LanDiscoveryConfig, MdnsLanDiscovery,
+use nndesk_protocol::{
+    AuthMethod, CodecCapabilities, ControlMessage, PeerCapabilitiesExtInfo, ProtocolError,
+    SystemControlKind,
 };
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
+use tracing::warn;
 
 use crate::runtime::control_rpc::ControlRpcHub;
+pub use crate::runtime::transport_hub::{MobileTransportHub, build_viewer_only_endpoint_config};
 
-/// 移动端纯主控 `EndpointConfig` 统一构造器：无条件锁定 `accept_incoming = false`！
-pub fn build_viewer_only_endpoint_config(
-    secret_key: [u8; 32],
-    relay_policy: RelayPolicy,
-    custom_hint: CustomRelayHint,
-) -> EndpointConfig {
-    let mut cfg = EndpointConfig::default()
-        .with_secret_key(secret_key)
-        .with_relay_policy(relay_policy)
-        .with_custom_relay_hint(custom_hint)
-        .with_mdns(false)
-        .with_online_timeout(Duration::from_millis(2_500))
-        .with_strict_online_check(false);
-    cfg.accept_incoming = false;
-    cfg
-}
-
-/// 支持 Wi-Fi ↔ 5G 无缝热重绑与按需 mDNS 开关的移动端传输枢纽（实现 `TransportEndpoint`）。
-pub struct MobileTransportHub {
-    secret_key: [u8; 32],
-    local_id: EndpointIdentity,
-    active_endpoint: RwLock<Arc<IrohTransportEndpoint>>,
-    rebind_lock: AsyncMutex<()>,
-    lan_discovery: AsyncMutex<Option<Arc<MdnsLanDiscovery>>>,
-}
-
-impl MobileTransportHub {
-    /// 以持久 Ed25519 节点私钥启动纯主控传输端点（默认关闭 mDNS，仅在页面请求时挂载）。
-    pub async fn bind_initial(
-        secret_key: [u8; 32],
-        relay_policy: RelayPolicy,
-        custom_hint: CustomRelayHint,
-    ) -> Result<Arc<Self>, AppError> {
-        let cfg = build_viewer_only_endpoint_config(secret_key, relay_policy, custom_hint);
-        let endpoint = Arc::new(IrohTransportEndpoint::bind(cfg).await?);
-        let local_id = endpoint.local_endpoint_id();
-        Ok(Arc::new(Self {
-            secret_key,
-            local_id,
-            active_endpoint: RwLock::new(endpoint),
-            rebind_lock: AsyncMutex::new(()),
-            lan_discovery: AsyncMutex::new(None),
-        }))
-    }
-
-    /// 返回当前活跃的底层 `IrohTransportEndpoint` 引用。
-    pub fn current_transport(&self) -> Arc<IrohTransportEndpoint> {
-        self.active_endpoint
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-    }
-
-    /// 采样当前本机 `PeerAddress`（含直连 IP 与活跃中继 URL）。
-    pub fn local_peer_address(&self) -> PeerAddress {
-        self.current_transport()
-            .local_peer_address()
-            .unwrap_or_else(|_| PeerAddress::from_endpoint(self.local_id.clone()))
-    }
-
-    /// 返回可读中继连接诊断摘要。
-    pub fn relay_summary(&self) -> String {
-        let snap = self.current_transport().relay_connection_snapshot();
-        match (snap.connected, snap.home_relay_url) {
-            (true, Some(url)) => format!(
-                "connected ({url}, pub_addrs={})",
-                snap.observed_public_addrs
-            ),
-            (false, Some(url)) => format!("reconnecting ({url})"),
-            _ => format!("direct/minimal (pub_addrs={})", snap.observed_public_addrs),
+/// 判定 `recv_control` 返回的错误是否属于「完整帧已从流中读出、仅因高版本扩展枚举变体而反序列化失败」的可安全跳过错误。
+///
+/// 设计原因与约束：
+/// - 仅放行 `ProtocolError::InvalidTag` 与 `ProtocolError::Codec` 中由 `postcard` 枚举变体不识别（`enum`/`variant`）触发的单帧错误；
+/// - 绝不放行 `PayloadTooLarge`、`BufferTooShort` 或 `AppError::Transport`（流 EOF / QUIC 断流），确保帧失步或断网仍立即回收重连。
+pub fn is_skippable_unknown_control_error(err: &AppError) -> bool {
+    match err {
+        AppError::Protocol(ProtocolError::InvalidTag { .. }) => true,
+        AppError::Protocol(ProtocolError::Codec(detail)) => {
+            let lower = detail.to_ascii_lowercase();
+            lower.contains("enum")
+                || lower.contains("variant")
+                || lower.contains("serde deserialization")
         }
-    }
-
-    /// 动态启用或释放被动局域网 mDNS 发现（`advertise = false`，绝不将手机广播为受控主机）。
-    pub async fn set_lan_discovery_enabled(&self, enabled: bool) -> Result<(), AppError> {
-        let mut guard = self.lan_discovery.lock().await;
-        if enabled {
-            if guard.is_none() {
-                let current = self.current_transport();
-                let mdns =
-                    MdnsLanDiscovery::attach_to_transport(&current, LanDiscoveryConfig::default())
-                        .await?;
-                *guard = Some(mdns);
-            }
-        } else if let Some(existing) = guard.take() {
-            drop(existing);
-        }
-        Ok(())
-    }
-
-    /// 读取当前局域网 mDNS 已发现的附近受控电脑列表（未开启 mDNS 时返回空列表）。
-    pub async fn discovered_lan_peers(
-        &self,
-    ) -> Vec<nndesk_application::ports::transport::DiscoveredLanPeer> {
-        let maybe_mdns = self.lan_discovery.lock().await.clone();
-        match maybe_mdns {
-            Some(mdns) => mdns.discovered_peers_at(Instant::now()),
-            None => Vec::new(),
-        }
-    }
-
-    /// 响应网络切换或中继策略变更：以完全相同的 `secret_key` 绑定新 UDP 套接字并热重挂 mDNS（若处于开启态）。
-    pub async fn force_rebind(
-        &self,
-        relay_policy: RelayPolicy,
-        custom_hint: CustomRelayHint,
-    ) -> Result<(), AppError> {
-        let _guard = self.rebind_lock.lock().await;
-        let mut cfg = build_viewer_only_endpoint_config(self.secret_key, relay_policy, custom_hint);
-        cfg.online_timeout = Duration::from_millis(1_500);
-        let next = Arc::new(IrohTransportEndpoint::bind(cfg).await?);
-
-        if let Some(mdns) = self.lan_discovery.lock().await.as_ref()
-            && let Ok(raw_ep) = next.current_endpoint()
-        {
-            mdns.reattach_endpoint(raw_ep);
-        }
-
-        let prev = {
-            let mut slot = self
-                .active_endpoint
-                .write()
-                .unwrap_or_else(|p| p.into_inner());
-            std::mem::replace(&mut *slot, next)
-        };
-        let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(2));
-        let _ = prev.shutdown(deadline.as_instant()).await;
-        Ok(())
-    }
-}
-
-#[async_trait::async_trait]
-impl TransportEndpoint for MobileTransportHub {
-    fn local_endpoint_id(&self) -> EndpointIdentity {
-        self.local_id.clone()
-    }
-
-    async fn apply_relay_policy(&self, policy: RelayPolicy) -> Result<(), AppError> {
-        let current = self.current_transport();
-        // 保留当前已生效的自定义 QAD 端口与证书固定提示，避免经由 trait 方法更新策略时清空 CustomRelayHint。
-        let preserved_hint = if matches!(policy, RelayPolicy::Custom(_)) {
-            current.custom_relay_hint()
-        } else {
-            CustomRelayHint::default()
-        };
-        current
-            .apply_relay_policy_with_hint(policy, preserved_hint)
-            .await
-    }
-
-    async fn connect(
-        &self,
-        target: PeerAddress,
-        deadline: Instant,
-    ) -> Result<Box<dyn PeerTransport>, AppError> {
-        self.current_transport().connect(target, deadline).await
-    }
-
-    async fn accept(&self) -> Result<Box<dyn PeerTransport>, AppError> {
-        Err(AppError::PermissionDenied(
-            "移动端纯主控节点严格禁用入站被控连接 (accept_incoming = false)".to_owned(),
-        ))
-    }
-
-    async fn shutdown(&self, deadline: Instant) -> Result<(), AppError> {
-        if let Some(mdns) = self.lan_discovery.lock().await.take() {
-            drop(mdns);
-        }
-        self.current_transport().shutdown(deadline).await
+        _ => false,
     }
 }
 
@@ -213,6 +60,7 @@ struct CachedLightweightConn {
 #[derive(Default)]
 pub struct LightweightTransportPool {
     entries: Arc<Mutex<HashMap<EndpointIdentity, CachedLightweightConn>>>,
+    inflight: Mutex<HashMap<EndpointIdentity, Arc<AsyncMutex<()>>>>,
     next_generation: AtomicU64,
 }
 
@@ -255,19 +103,106 @@ impl LightweightTransportPool {
         credential: Vec<u8>,
         client_name: String,
     ) -> Result<(Arc<dyn PeerTransport>, Arc<ControlRpcHub>), AppError> {
-        if let Some(existing) = self
-            .entries
+        self.get_or_connect_via_endpoint(
+            hub.as_ref(),
+            runtime_handle,
+            target,
+            auth_method,
+            credential,
+            client_name,
+        )
+        .await
+    }
+
+    /// 基于任意 `TransportEndpoint` 执行按 `endpoint_id` 单飞合并的轻量连接获取或拨号。
+    ///
+    /// 设计原因与约束：
+    /// - 快路径直接命中活跃缓存，零异步锁开销；
+    /// - 未命中时按 `endpoint_id` 获取独立 `AsyncMutex` 串行化同目标并发建链，持锁后二次检查缓存，
+    ///   确保并发打开应用列表与文件/终端时只拨号一次、共享同一连接，绝不触发自相残杀的 `close("replaced")`；
+    /// - 不同 `endpoint_id` 拥有各自独立的异步锁，慢节点握手不会阻塞其他设备秒开。
+    pub async fn get_or_connect_via_endpoint(
+        &self,
+        endpoint: &dyn TransportEndpoint,
+        runtime_handle: &tokio::runtime::Handle,
+        target: PeerAddress,
+        auth_method: AuthMethod,
+        credential: Vec<u8>,
+        client_name: String,
+    ) -> Result<(Arc<dyn PeerTransport>, Arc<ControlRpcHub>), AppError> {
+        if let Some(existing) = self.lookup_active(&target.endpoint_id) {
+            return Ok(existing);
+        }
+
+        let gate = self.acquire_endpoint_gate(&target.endpoint_id);
+        let singleflight_guard = gate.lock().await;
+        let result = self
+            .connect_under_endpoint_gate(
+                endpoint,
+                runtime_handle,
+                target.clone(),
+                auth_method,
+                credential,
+                client_name,
+            )
+            .await;
+        drop(singleflight_guard);
+        self.cleanup_endpoint_gate_if_idle(&target.endpoint_id, &gate);
+        result
+    }
+
+    fn lookup_active(
+        &self,
+        endpoint_id: &EndpointIdentity,
+    ) -> Option<(Arc<dyn PeerTransport>, Arc<ControlRpcHub>)> {
+        self.entries
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .get(&target.endpoint_id)
+            .get(endpoint_id)
             .filter(|c| !c.cancel.is_cancelled())
             .map(|c| (Arc::clone(&c.transport), Arc::clone(&c.rpc_hub)))
+    }
+
+    fn acquire_endpoint_gate(&self, endpoint_id: &EndpointIdentity) -> Arc<AsyncMutex<()>> {
+        let mut guard = self.inflight.lock().unwrap_or_else(|p| p.into_inner());
+        Arc::clone(
+            guard
+                .entry(endpoint_id.clone())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+        )
+    }
+
+    fn cleanup_endpoint_gate_if_idle(
+        &self,
+        endpoint_id: &EndpointIdentity,
+        gate: &Arc<AsyncMutex<()>>,
+    ) {
+        let mut guard = self.inflight.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(mapped) = guard.get(endpoint_id)
+            && Arc::ptr_eq(mapped, gate)
+            && Arc::strong_count(gate) == 2
         {
+            guard.remove(endpoint_id);
+        }
+    }
+
+    async fn connect_under_endpoint_gate(
+        &self,
+        endpoint: &dyn TransportEndpoint,
+        runtime_handle: &tokio::runtime::Handle,
+        target: PeerAddress,
+        auth_method: AuthMethod,
+        credential: Vec<u8>,
+        client_name: String,
+    ) -> Result<(Arc<dyn PeerTransport>, Arc<ControlRpcHub>), AppError> {
+        if let Some(existing) = self.lookup_active(&target.endpoint_id) {
             return Ok(existing);
         }
 
         let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(12));
-        let conn = hub.connect(target.clone(), deadline.as_instant()).await?;
+        let conn = endpoint
+            .connect(target.clone(), deadline.as_instant())
+            .await?;
         let transport: Arc<dyn PeerTransport> = Arc::from(conn);
 
         let mut caps = CodecCapabilities::baseline();
@@ -298,16 +233,27 @@ impl LightweightTransportPool {
             let _ = transport.close("auth failed", deadline.as_instant()).await;
             return Err(err);
         }
-        if let Err(err) = execute_viewer_stream_negotiation(&transport, &req, deadline).await {
-            let _ = transport
-                .close("negotiation failed", deadline.as_instant())
-                .await;
-            return Err(err);
-        }
+        let bootstrap = match execute_viewer_stream_negotiation(&transport, &req, deadline).await {
+            Ok(b) => b,
+            Err(err) => {
+                let _ = transport
+                    .close("negotiation failed", deadline.as_instant())
+                    .await;
+                return Err(err);
+            }
+        };
 
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let cancel = CancellationToken::new();
         let rpc_hub = Arc::new(ControlRpcHub::new());
+        if let Some(ext) = bootstrap.remote_capabilities_ext {
+            rpc_hub.on_peer_capabilities_ext(ext);
+            let _ = transport
+                .send_control(
+                    &crate::runtime::diagnostics::mobile_viewer_capabilities_ext().to_message(),
+                )
+                .await;
+        }
 
         let replaced = self
             .entries
@@ -437,8 +383,44 @@ fn spawn_lightweight_control_pump(
                 _ = cancel.cancelled() => break,
                 inbound = transport.recv_control() => {
                     match inbound {
+                        Ok(Some(ControlMessage::PeerCapabilitiesExt {
+                            feature_bits,
+                            hw_encode,
+                            capture_backend,
+                        })) => {
+                            let first_time = rpc_hub.remote_capabilities_ext().is_none();
+                            rpc_hub.on_peer_capabilities_ext(PeerCapabilitiesExtInfo {
+                                feature_bits,
+                                hw_encode,
+                                capture_backend,
+                            });
+                            if first_time {
+                                let _ = transport
+                                    .send_control(
+                                        &crate::runtime::diagnostics::mobile_viewer_capabilities_ext()
+                                            .to_message(),
+                                    )
+                                    .await;
+                            }
+                        }
                         Ok(Some(ControlMessage::InstalledAppsList { apps })) => {
                             rpc_hub.on_installed_apps(apps);
+                        }
+                        Ok(Some(ControlMessage::AppsCatalogV2 { apps })) => {
+                            rpc_hub.on_apps_catalog_v2(apps);
+                        }
+                        Ok(Some(ControlMessage::DiagProbeResponse {
+                            probe_id,
+                            client_send_us,
+                            host_env,
+                            downlink_payload,
+                        })) => {
+                            rpc_hub.on_diag_probe_response(
+                                probe_id,
+                                client_send_us,
+                                host_env,
+                                downlink_payload.len(),
+                            );
                         }
                         Ok(Some(ControlMessage::SystemControlAck {
                             action: SystemControlKind::LaunchApp,
@@ -456,10 +438,16 @@ fn spawn_lightweight_control_pump(
                                 })
                                 .await;
                         }
-                        Ok(Some(ControlMessage::SessionClosing { .. })) | Ok(None) | Err(_) => {
+                        Ok(Some(ControlMessage::SessionClosing { .. })) | Ok(None) => {
                             break;
                         }
                         Ok(Some(_)) => {}
+                        Err(err) if is_skippable_unknown_control_error(&err) => {
+                            warn!("轻量控制流跳过高版本未知控制消息：{err}");
+                        }
+                        Err(_) => {
+                            break;
+                        }
                     }
                 }
             }

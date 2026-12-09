@@ -8,15 +8,18 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use nndesk_application::{AppError, ShutdownDeadline, ports::transport::PeerConnectionStats};
-use nndesk_domain::{SessionGeneration, TelemetrySnapshot, VideoCodecKind};
+use nndesk_domain::{SessionGeneration, compute_rtt_stats};
 use nndesk_protocol::{
-    ClipboardPayload, ControlMessage, DatagramPacket, IdrReason, SystemControlKind,
-    compute_frame_delay_ms,
+    ClipboardPayload, ControlMessage, DatagramPacket, IdrReason, PeerCapabilitiesExtInfo,
+    SystemControlKind,
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::session::MobileRemoteSession;
+pub use crate::session::telemetry::{
+    TelemetryExtFields, TelemetryMediaSample, build_telemetry_snapshot,
+    build_telemetry_snapshot_with_ext, is_service_takeover_ack,
+};
+use crate::session::{MobileRemoteSession, telemetry::refresh_session_telemetry};
 
 /// 两次自动 `RequestIdr` 之间的最小节流窗口，避免弱网抖动时连续风暴刷爆关键帧。
 const IDR_REQUEST_THROTTLE: Duration = Duration::from_millis(350);
@@ -67,9 +70,7 @@ async fn run_control_pump(
         };
         match inbound {
             Ok(Some(ControlMessage::SessionClosing { reason })) => {
-                session
-                    .on_remote_session_closing(generation, reason)
-                    .await;
+                session.on_remote_session_closing(generation, reason).await;
                 break;
             }
             Ok(Some(msg)) => handle_inbound_control(&session, &transport, generation, msg).await,
@@ -78,6 +79,11 @@ async fn run_control_pump(
                     .on_transport_dropped(generation, "远端已关闭控制连接")
                     .await;
                 break;
+            }
+            Err(err)
+                if crate::runtime::lightweight_pool::is_skippable_unknown_control_error(&err) =>
+            {
+                tracing::warn!("远控会话控制流跳过高版本未知控制消息：{err}");
             }
             Err(err) => {
                 session
@@ -97,11 +103,15 @@ async fn handle_inbound_control(
 ) {
     match msg {
         ControlMessage::DisplayTopology(displays) => {
-            let maybe_virtual_switch = session.note_virtual_display_from_topology(&displays);
+            let action = session.with_adaptive(|state| state.on_topology(&displays));
             let _ = session.orchestrator.update_displays(generation, displays);
-            if let Some(vid) = maybe_virtual_switch {
-                let _ = session.orchestrator.switch_display(vid).await;
+            if matches!(
+                action,
+                crate::session::adaptive::AdaptiveTopologyAction::SwitchTo(_)
+            ) {
+                session.media_engine.notify_display_switching();
             }
+            session.run_adaptive_topology_action(action).await;
             session.emit_snapshot_changed();
         }
         ControlMessage::NegotiateStream(negotiated) => {
@@ -143,6 +153,60 @@ async fn handle_inbound_control(
         ControlMessage::InstalledAppsList { apps } => {
             session.rpc_hub.on_installed_apps(apps);
         }
+        ControlMessage::AppsCatalogV2 { apps } => {
+            session.rpc_hub.on_apps_catalog_v2(apps);
+        }
+        ControlMessage::PeerCapabilitiesExt {
+            feature_bits,
+            hw_encode,
+            capture_backend,
+        } => {
+            let first_time = session.rpc_hub.remote_capabilities_ext().is_none();
+            let ext = PeerCapabilitiesExtInfo {
+                feature_bits,
+                hw_encode,
+                capture_backend,
+            };
+            session.rpc_hub.on_peer_capabilities_ext(ext.clone());
+            let _ = session
+                .orchestrator
+                .update_remote_capabilities_ext(generation, ext);
+            if first_time {
+                let _ = session
+                    .orchestrator
+                    .send_peer_capabilities_ext(
+                        crate::runtime::diagnostics::mobile_viewer_capabilities_ext(),
+                    )
+                    .await;
+            }
+            refresh_session_telemetry(session, transport, generation);
+        }
+        ControlMessage::DiagProbeResponse {
+            probe_id,
+            client_send_us,
+            host_env,
+            downlink_payload,
+        } => {
+            session.rpc_hub.on_diag_probe_response(
+                probe_id,
+                client_send_us,
+                host_env,
+                downlink_payload.len(),
+            );
+        }
+        ControlMessage::MobileViewportFitAck {
+            active,
+            user_overridden,
+            detail,
+        } => {
+            session.on_mobile_viewport_fit_ack(active, user_overridden, detail.clone());
+            session.listener.on_system_control_ack(
+                "MobileViewportFit".to_owned(),
+                active && !user_overridden,
+                detail,
+            );
+            session.emit_snapshot_changed();
+        }
         ControlMessage::SystemControlAck {
             action,
             accepted,
@@ -150,6 +214,15 @@ async fn handle_inbound_control(
         } => {
             if action == SystemControlKind::LaunchApp {
                 session.rpc_hub.on_launch_app_ack(accepted, detail.clone());
+            }
+            if !accepted
+                && matches!(
+                    action,
+                    SystemControlKind::VirtualDisplay | SystemControlKind::AttachVirtualDisplay
+                )
+                && session.with_adaptive(|state| state.on_attach_rejected())
+            {
+                session.emit_snapshot_changed();
             }
             if is_service_takeover_ack(action, accepted, detail.as_deref()) {
                 session.arm_service_takeover_deadline();
@@ -210,6 +283,16 @@ async fn run_datagram_and_ping_pump(
                         let now_us = now_unix_micros();
                         let rtt_ms = (now_us.saturating_sub(client_ts_us) / 1_000) as u32;
                         session.latest_rtt_ms.store(rtt_ms, Ordering::Relaxed);
+                        {
+                            let mut hist = session.rtt_history_ms.lock().unwrap_or_else(|p| p.into_inner());
+                            if hist.len() >= 16 {
+                                hist.pop_front();
+                            }
+                            hist.push_back(rtt_ms);
+                            let slices: Vec<u32> = hist.iter().copied().collect();
+                            let jitter = compute_rtt_stats(&slices).jitter_ms;
+                            session.latest_jitter_ms.store(jitter, Ordering::Relaxed);
+                        }
                         if host_encode_us > 0 {
                             session.latest_encode_us.store(host_encode_us, Ordering::Relaxed);
                         }
@@ -344,150 +427,6 @@ async fn run_video_pump(
             // 消除 0.95s 与 1.0s 双定时器交错导致的重复 UniFFI 快照与 SwiftUI 冗余重绘。
         }
     }
-}
-
-/// 判定一条 `SystemControlAck` 是否表示被控端即将退出桌面进程并由高权限系统服务接管托管。
-///
-/// 设计原因与约束：优先识别结构化 `SystemControlKind::HostServiceTakeover`，同时兼容旧版通过
-/// `InputElevationRequired` 携带“自动切换至服务托管”文案的过渡回执。
-pub fn is_service_takeover_ack(
-    action: SystemControlKind,
-    accepted: bool,
-    detail: Option<&str>,
-) -> bool {
-    if !accepted {
-        return false;
-    }
-    action == SystemControlKind::HostServiceTakeover
-        || (action == SystemControlKind::InputElevationRequired
-            && detail.is_some_and(|text| text.contains("自动切换至服务托管")))
-}
-
-/// 构造诚实的会话遥测快照，严格透传底层传输层的真实 `path_kind` 与 `remote_addr`。
-///
-/// 设计原因与约束：切勿在 `TransportPathKind::Connecting` 阶段仅凭收到 RTT 心跳就伪造 `DirectLan`，
-/// 避免中继握手或打洞未完成期间向移动端 HUD 误报“LAN P2P”；同时对齐共享 `nndesk-domain` 的
-/// `TelemetrySnapshot` 新增地址字段，移动端暂不暴露本机出口 IP（`local_addr: None`）以保持零 ABI 变更。
-pub fn build_telemetry_snapshot(
-    stats: &PeerConnectionStats,
-    rtt_ms: u32,
-    encode_us: u32,
-    decode_us: u32,
-    fps: f32,
-    bitrate_kbps: u32,
-    video_meta: (u32, u32, Option<VideoCodecKind>, bool),
-) -> TelemetrySnapshot {
-    let effective_rtt = if rtt_ms > 0 { rtt_ms } else { stats.rtt_ms };
-    let (w, h, codec, hw_accel) = video_meta;
-    TelemetrySnapshot {
-        path_kind: stats.path_kind,
-        rtt_ms: effective_rtt,
-        encode_ms: encode_us as f32 / 1_000.0,
-        decode_ms: decode_us as f32 / 1_000.0,
-        e2e_est_ms: effective_rtt / 2 + compute_frame_delay_ms(encode_us, decode_us) as u32,
-        fps,
-        bitrate_kbps,
-        packet_loss_pct: stats.packet_loss_pct,
-        width: w,
-        height: h,
-        codec,
-        hw_accelerated: hw_accel,
-        chroma: None,
-        remote_addr: stats.remote_addr.clone(),
-        local_addr: None,
-    }
-}
-
-fn refresh_session_telemetry(
-    session: &Arc<MobileRemoteSession>,
-    transport: &Arc<dyn nndesk_application::ports::transport::PeerTransport>,
-    generation: SessionGeneration,
-) {
-    let stats = transport.stats();
-    let rtt_ms = session.latest_rtt_ms.load(Ordering::Relaxed);
-    let enc_us = session.latest_encode_us.load(Ordering::Relaxed);
-    let dec_us = session.latest_decode_us.load(Ordering::Relaxed);
-    let fps = session.latest_fps_x10.load(Ordering::Relaxed) as f32 / 10.0;
-    let kbps = session.latest_bitrate_kbps.load(Ordering::Relaxed);
-    let video_meta = session.media_engine.video_telemetry_meta();
-
-    let snap = build_telemetry_snapshot(&stats, rtt_ms, enc_us, dec_us, fps, kbps, video_meta);
-    let _ = session.orchestrator.record_telemetry(generation, snap);
-    session.emit_snapshot_changed();
-}
-
-/// 服务托管自动重连单飞 RAII 守卫：确保后台重试协程无论正常返回、取消或错误退出均归零单飞标志。
-struct ServiceTakeoverReconnectGuard(Arc<MobileRemoteSession>);
-
-impl Drop for ServiceTakeoverReconnectGuard {
-    fn drop(&mut self) {
-        self.0
-            .service_takeover_in_flight
-            .store(false, Ordering::Release);
-    }
-}
-
-/// 在被控端发出 `HostServiceTakeover` 移交服务托管后，以单飞有界递增退避自动重连至新托管端点。
-///
-/// 设计原因、约束与取舍：
-/// - 退避序列 `[400, 1000, 1500, 2000, 2500, 3000]` ms（总计约 10.4s）与桌面端对齐，覆盖 Windows 服务接管与 Iroh 重绑窗口；
-/// - 遇 `AppError::AuthFailed` 立即中止并转为可读 `Failed` 错误提示重新验证，避免无意义盲重试；
-/// - 监听 `session_closed_cancel` 确保用户随时点击退出时零等待中止。
-pub(crate) fn spawn_service_takeover_auto_reconnect(session: Arc<MobileRemoteSession>) {
-    if session
-        .service_takeover_in_flight
-        .swap(true, Ordering::AcqRel)
-    {
-        return;
-    }
-    let handle = session.runtime.tokio_rt.handle().clone();
-    handle.spawn(async move {
-        let _guard = ServiceTakeoverReconnectGuard(Arc::clone(&session));
-        const RETRY_DELAYS_MS: [u64; 6] = [400, 1000, 1500, 2000, 2500, 3000];
-        let mut last_err: Option<String> = None;
-
-        for (idx, delay_ms) in RETRY_DELAYS_MS.into_iter().enumerate() {
-            tokio::select! {
-                biased;
-                _ = session.session_closed_cancel.cancelled() => return,
-                _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
-            }
-            if session.closed_by_user.load(Ordering::Acquire) {
-                return;
-            }
-            session
-                .service_takeover_attempt
-                .store((idx + 1) as u32, Ordering::Release);
-            session.emit_snapshot_changed();
-
-            let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(6));
-            match session.attempt_service_takeover_reconnect(deadline).await {
-                Ok(true) => return,
-                Ok(false) => return,
-                Err(AppError::AuthFailed(err)) => {
-                    last_err = Some(format!(
-                        "被控端已切入高权限系统服务，请重新验证后重连：{err}"
-                    ));
-                    break;
-                }
-                Err(err) => {
-                    if session.closed_by_user.load(Ordering::Acquire) {
-                        return;
-                    }
-                    last_err = Some(err.to_string());
-                }
-            }
-        }
-
-        if !session.closed_by_user.load(Ordering::Acquire)
-            && !session.session_closed_cancel.is_cancelled()
-        {
-            let final_reason = last_err.unwrap_or_else(|| {
-                "被控端切换高权限系统服务后自动重连超时，请点击重新连接".to_owned()
-            });
-            session.fail_session_from_remote(final_reason).await;
-        }
-    });
 }
 
 fn now_unix_micros() -> u64 {

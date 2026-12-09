@@ -249,6 +249,24 @@ pub struct MobileTelemetry {
     pub packet_loss_pct: f32,
     pub codec_name: String,
     pub hw_accelerated: bool,
+    /// 当前活跃路径的对端 IP 或中继主机名。
+    #[uniffi(default = None)]
+    pub remote_addr: Option<String>,
+    /// 与当前活跃路径作用域匹配的手机本机出口 IP。
+    #[uniffi(default = None)]
+    pub local_addr: Option<String>,
+    /// 相邻 RTT 样本一阶差分抖动（ms）。
+    #[uniffi(default = 0)]
+    pub jitter_ms: i32,
+    /// 手机上行实测发送码率（kbps）。
+    #[uniffi(default = 0)]
+    pub tx_bitrate_kbps: i32,
+    /// 被控端真实硬件编码状态（旧版对端未上报时为 `None`）。
+    #[uniffi(default = None)]
+    pub host_hw_encode: Option<bool>,
+    /// 被控端屏幕采集后端名称（如 `DXGI` / `WGC` / `SCK`）。
+    #[uniffi(default = None)]
+    pub capture_backend: Option<String>,
 }
 
 /// 远控会话完整响应式快照（供 UI 控制中心、悬浮球与画布统一订阅）。
@@ -280,6 +298,21 @@ pub struct MobileSessionSnapshot {
     pub telemetry: MobileTelemetry,
     pub adjustment_reasons: Vec<String>,
     pub last_error: Option<String>,
+    /// 原物理屏免驱动「单窗就地自适应」用户开关状态。
+    #[uniffi(default = false)]
+    pub mobile_window_fit_enabled: bool,
+    /// 被控端当前是否正对活动窗口生效几何适配。
+    #[uniffi(default = false)]
+    pub mobile_window_fit_active: bool,
+    /// 宿主机前是否有人手动拖拽了窗口（已自动让出控制权）。
+    #[uniffi(default = false)]
+    pub mobile_window_fit_user_overridden: bool,
+    /// 被控端回传的窗口适配状态说明或未授权辅助功能提示。
+    #[uniffi(default = None)]
+    pub mobile_window_fit_detail: Option<String>,
+    /// 当前累计注入的远端字号缩放步数（`0` 表示 `100%`）。
+    #[uniffi(default = 0)]
+    pub remote_font_zoom_steps: i32,
 }
 
 /// 远端硬件光标位图快照（RGBA8888 字节数组，供 Compose 0ms 绘制）。

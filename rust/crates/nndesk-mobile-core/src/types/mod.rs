@@ -4,10 +4,12 @@
 
 pub mod apps_ports;
 pub mod console;
+pub mod diagnostics;
 pub mod session;
 pub mod tools;
 
 pub use apps_ports::*;
 pub use console::*;
+pub use diagnostics::*;
 pub use session::*;
 pub use tools::*;

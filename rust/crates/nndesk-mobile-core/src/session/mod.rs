@@ -3,11 +3,17 @@
 //!
 //! @author kongweiguang
 
+pub mod adaptive;
 pub mod controls;
+pub mod hid_keymap;
 pub mod lifecycle;
 pub mod pumps;
+pub mod reconnect;
+pub mod telemetry;
+pub mod viewport_fit;
 
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32},
@@ -15,9 +21,9 @@ use std::{
     time::Instant,
 };
 
-use nndesk_application::ViewerSessionOrchestrator;
+use nndesk_application::{AUTO_VIRTUAL_DISPLAY_SLOT, ViewerSessionOrchestrator};
 use nndesk_domain::VirtualDisplayMode;
-use nndesk_protocol::{ControlMessage, IdrReason, KeyState, NormalizedCoord, ReliableInputEvent};
+use nndesk_protocol::{ControlMessage, IdrReason};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -30,10 +36,10 @@ use crate::{
     error::MobileError,
     media::SessionMediaEngine,
     runtime::{MobileCoreRuntime, control_rpc::ControlRpcHub},
-    session::controls::{build_hid_key_event, expand_key_combo_events},
     types::{
-        MobileInteractionMode, MobileMouseButton, MobilePowerAction, MobileQualityPreset,
-        MobileRemoteAppItem, MobileSessionListener, MobileSessionSnapshot, MobileVideoFrameSink,
+        MobileInteractionMode, MobileLinkDiagnosis, MobileMouseButton, MobilePowerAction,
+        MobileQualityPreset, MobileRemoteAppItem, MobileSessionListener, MobileSessionSnapshot,
+        MobileVideoFrameSink,
     },
 };
 
@@ -56,6 +62,8 @@ pub struct MobileRemoteSession {
     pub(crate) mirror: Mutex<SessionUiMirrorState>,
     pub(crate) input_tx: mpsc::UnboundedSender<NonBlockingInputCmd>,
     pub(crate) latest_rtt_ms: AtomicU32,
+    pub(crate) latest_jitter_ms: AtomicU32,
+    pub(crate) rtt_history_ms: Mutex<VecDeque<u32>>,
     pub(crate) latest_encode_us: AtomicU32,
     pub(crate) latest_decode_us: AtomicU32,
     pub(crate) latest_fps_x10: AtomicU32,
@@ -110,43 +118,17 @@ impl MobileRemoteSession {
 
     /// 0ms 非阻塞发送 `[0.0, 1.0]` 归一化绝对鼠标位置。
     pub fn send_mouse_move_unit(&self, display_id: i32, x_unit: f32, y_unit: f32) {
-        if !self.allows_outgoing_input() {
-            return;
-        }
-        let coord = NormalizedCoord::from_unit_f32(x_unit, y_unit);
-        let _ = self.input_tx.send(NonBlockingInputCmd::MouseMove {
-            display_id: display_id.max(0) as u16,
-            x_norm: coord.x,
-            y_norm: coord.y,
-        });
+        self.dispatch_mouse_move_unit(display_id, x_unit, y_unit);
     }
 
     /// 0ms 非阻塞发送 `0..=65535` 整数归一化绝对鼠标位置。
     pub fn send_mouse_move_norm(&self, display_id: i32, x_norm: i32, y_norm: i32) {
-        if !self.allows_outgoing_input() {
-            return;
-        }
-        let _ = self.input_tx.send(NonBlockingInputCmd::MouseMove {
-            display_id: display_id.max(0) as u16,
-            x_norm: x_norm.clamp(0, i32::from(u16::MAX)) as u16,
-            y_norm: y_norm.clamp(0, i32::from(u16::MAX)) as u16,
-        });
+        self.dispatch_mouse_move_norm(display_id, x_norm, y_norm);
     }
 
     /// 0ms 非阻塞发送相对鼠标位移增量 `(dx, dy)`。
     pub fn send_mouse_relative(&self, dx: i32, dy: i32) {
-        if !self.allows_outgoing_input() {
-            return;
-        }
-        let clamped_dx = dx.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-        let clamped_dy = dy.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-        if clamped_dx == 0 && clamped_dy == 0 {
-            return;
-        }
-        let _ = self.input_tx.send(NonBlockingInputCmd::MouseRelative {
-            dx: clamped_dx,
-            dy: clamped_dy,
-        });
+        self.dispatch_mouse_relative(dx, dy);
     }
 
     /// 0ms 非阻塞发送鼠标按键按下/抬起（可选携带归一化点击坐标）。
@@ -158,68 +140,27 @@ impl MobileRemoteSession {
         x_unit: Option<f32>,
         y_unit: Option<f32>,
     ) {
-        if !self.allows_outgoing_input() {
-            return;
-        }
-        let pos = match (x_unit, y_unit) {
-            (Some(x), Some(y)) => Some(NormalizedCoord::from_unit_f32(x, y)),
-            _ => None,
-        };
-        let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(
-            ReliableInputEvent::MouseButton {
-                button: button.into(),
-                state: if pressed {
-                    KeyState::Pressed
-                } else {
-                    KeyState::Released
-                },
-                display_id: display_id.max(0) as u16,
-                pos,
-            },
-        ));
+        self.dispatch_mouse_button(button, pressed, display_id, x_unit, y_unit);
     }
 
     /// 0ms 非阻塞发送平滑或刻度滚轮事件。
     pub fn send_mouse_wheel(&self, delta_x: i32, delta_y: i32, high_resolution: bool) {
-        if !self.allows_outgoing_input() {
-            return;
-        }
-        let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(
-            ReliableInputEvent::MouseWheel {
-                delta_x: delta_x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
-                delta_y: delta_y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
-                high_resolution,
-            },
-        ));
+        self.dispatch_mouse_wheel(delta_x, delta_y, high_resolution);
     }
 
     /// 0ms 非阻塞发送单个 USB HID 按键按下/抬起事件。
     pub fn send_hid_key(&self, hid_usage: i32, pressed: bool, modifiers_mask: i32) {
-        if !self.allows_outgoing_input() || !(1..=0xFF).contains(&hid_usage) {
-            return;
-        }
-        let ev = build_hid_key_event(hid_usage as u16, pressed, modifiers_mask as u8);
-        let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(ev));
+        self.dispatch_hid_key(hid_usage, pressed, modifiers_mask);
     }
 
     /// 0ms 非阻塞发送完整组合键序列（先顺序按下、后逆序抬起）。
     pub fn send_key_combo(&self, hid_usages: Vec<i32>) {
-        if !self.allows_outgoing_input() {
-            return;
-        }
-        for ev in expand_key_combo_events(&hid_usages) {
-            let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(ev));
-        }
+        self.dispatch_key_combo(&hid_usages);
     }
 
     /// 0ms 非阻塞发送中文输入法整句或任意 Unicode 文本。
     pub fn send_text(&self, text: String) {
-        if !self.allows_outgoing_input() || text.is_empty() {
-            return;
-        }
-        let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(
-            ReliableInputEvent::UnicodeText { text },
-        ));
+        self.dispatch_text(text);
     }
 
     /// 失焦、退后台或粘滞键重置时无条件释放远端全部修饰键。
@@ -244,7 +185,7 @@ impl MobileRemoteSession {
             .await
     }
 
-    /// 手动新增一块扩展虚拟显示器。
+    /// 手动新增一块扩展虚拟显示器（使用 `AUTO_VIRTUAL_DISPLAY_SLOT` 自动分配空闲槽位以支持多块虚拟屏并存）。
     pub async fn create_virtual_display(
         self: Arc<Self>,
         width: i32,
@@ -256,7 +197,7 @@ impl MobileRemoteSession {
             .spawn_on_tokio(async move {
                 s.orchestrator
                     .attach_virtual_display(
-                        1,
+                        AUTO_VIRTUAL_DISPLAY_SLOT,
                         width.clamp(800, 3840) as u32,
                         height.clamp(600, 2160) as u32,
                         refresh_hz.clamp(30, 120) as u32,
@@ -277,13 +218,7 @@ impl MobileRemoteSession {
         self.runtime
             .spawn_on_tokio(async move {
                 let target = display_id.max(0) as u16;
-                {
-                    let mut guard = s.mirror.lock().unwrap_or_else(|p| p.into_inner());
-                    if guard.adaptive_virtual_display_id == Some(target) {
-                        guard.adaptive_display_enabled = false;
-                        guard.adaptive_virtual_display_id = None;
-                    }
-                }
+                s.with_adaptive(|state| state.forget_if_matches(target));
                 s.orchestrator.detach_virtual_display(target).await?;
                 s.emit_snapshot_changed();
                 Ok(())
@@ -340,11 +275,15 @@ impl MobileRemoteSession {
             .await
     }
 
-    /// 切换本次会话「强制安全中转（Relay）」。
+    /// 切换本次会话「强制安全中转（Relay）」，同步锁死底层 Iroh Endpoint 出站拨号策略。
     pub async fn set_force_relay(self: Arc<Self>, enabled: bool) -> Result<(), MobileError> {
         let s = Arc::clone(&self);
         self.runtime
             .spawn_on_tokio(async move {
+                s.runtime
+                    .transport_hub
+                    .current_transport()
+                    .set_force_relay(enabled);
                 s.orchestrator.set_force_relay(enabled).await?;
                 s.emit_snapshot_changed();
                 Ok(())
@@ -463,6 +402,66 @@ impl MobileRemoteSession {
         let s = Arc::clone(&self);
         self.runtime
             .spawn_on_tokio(async move { s.list_remote_apps_inner().await })
+            .await
+    }
+
+    /// 在活跃远控会话内枚举增强应用目录（V2：含英文名、运行态与窗口标题，旧版被控端平滑降级 V1）。
+    pub async fn list_remote_apps_v2(
+        self: Arc<Self>,
+    ) -> Result<Vec<MobileRemoteAppItem>, MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move { s.list_remote_apps_v2_inner().await })
+            .await
+    }
+
+    /// 在活跃远控会话上执行 1.5s 无感白话链路诊断，输出 8 分支归因、直连规则与双角色 AI 排障提示词。
+    pub async fn diagnose_session_link(
+        self: Arc<Self>,
+    ) -> Result<MobileLinkDiagnosis, MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move { s.diagnose_session_link_inner().await })
+            .await
+    }
+
+    /// 开关或更新原物理屏免驱动「单窗就地自适应」（在 macOS 与未装虚拟屏驱动的 Windows 主机上均 100% 可用）。
+    pub async fn set_mobile_window_fit(
+        self: Arc<Self>,
+        enabled: bool,
+        canvas_width_pt: i32,
+        canvas_height_pt: i32,
+        device_pixel_ratio_x100: i32,
+        is_tablet: bool,
+    ) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move {
+                s.set_mobile_window_fit_inner(
+                    enabled,
+                    canvas_width_pt,
+                    canvas_height_pt,
+                    device_pixel_ratio_x100,
+                    is_tablet,
+                )
+                .await
+            })
+            .await
+    }
+
+    /// 步进调整被控端活动窗口字号缩放（`delta < 0` 缩小 `A-`、`delta > 0` 放大 `A+`、`delta == 0` 归零回 `100%`）。
+    pub async fn adjust_remote_font_zoom(self: Arc<Self>, delta: i32) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move { s.adjust_remote_font_zoom_inner(delta).await })
+            .await
+    }
+
+    /// 一键强制还原被控端全部被视口调整过的窗口几何尺寸、最大化态与字号缩放。
+    pub async fn restore_all_remote_windows(self: Arc<Self>) -> Result<(), MobileError> {
+        let s = Arc::clone(&self);
+        self.runtime
+            .spawn_on_tokio(async move { s.restore_all_remote_windows_inner().await })
             .await
     }
 

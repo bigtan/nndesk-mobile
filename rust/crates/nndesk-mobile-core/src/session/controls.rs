@@ -2,190 +2,88 @@
 //!
 //! @author kongweiguang
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use nndesk_application::{ShutdownDeadline, ViewerConnectRequest, ViewerSessionOrchestrator};
-use nndesk_domain::{AccessMode, DeviceOs, PrivacyScreenMode, VirtualDisplayMode};
+use nndesk_domain::{AccessMode, DeviceOs, PrivacyScreenMode};
 use nndesk_protocol::{
-    ClipboardPayload, CodecCapabilities, ControlMessage, KeyState, ModifierFlags,
-    ReliableInputEvent, RemotePowerAction,
-    hid::{HID_KEY_TABLE, usage},
+    ClipboardPayload, CodecCapabilities, ControlMessage, KeyState, NormalizedCoord,
+    ReliableInputEvent, RemotePowerAction, hid::usage,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+pub use crate::session::hid_keymap::{
+    ascii_char_to_hid_combo, build_hid_key_event, expand_key_combo_events, lookup_hid_usage_by_name,
+};
 use crate::{
     error::MobileError,
     media::SessionMediaEngine,
-    runtime::{MobileCoreRuntime, control_rpc::ControlRpcHub, helpers::parse_device_uuid},
+    runtime::{
+        MobileCoreRuntime, control_rpc::ControlRpcHub, diagnostics::mobile_viewer_capabilities_ext,
+        helpers::parse_device_uuid,
+    },
     session::{
         MobileRemoteSession,
-        lifecycle::{SessionUiMirrorState, register_session_media_engine, spawn_input_pump},
+        adaptive::AdaptiveDisplayState,
+        lifecycle::{
+            NonBlockingInputCmd, SessionUiMirrorState, register_session_media_engine,
+            spawn_input_pump,
+        },
         pumps::spawn_session_pumps,
+        viewport_fit::MobileWindowFitState,
     },
     types::{
-        MobileAsciiHidCombo, MobileConnectRequest, MobileDeviceOs, MobileInteractionMode,
+        MobileConnectRequest, MobileDeviceOs, MobileInteractionMode, MobileMouseButton,
         MobilePowerAction, MobileQualityPreset, MobileSessionListener,
         resolve_auth_wire_credential,
     },
 };
 
-/// 按标准规范键名（如 `"escape"`, `"tab"`, `"f1"`, `"control_left"`, `"arrow_up"`）查询 USB HID Usage ID。
-#[uniffi::export]
-pub fn lookup_hid_usage_by_name(key_name: String) -> Option<i32> {
-    let normalized = key_name.trim().to_ascii_lowercase();
-    match normalized.as_str() {
-        "esc" | "escape" => return Some(i32::from(usage::ESCAPE)),
-        "tab" => return Some(i32::from(usage::TAB)),
-        "enter" | "return" => return Some(i32::from(usage::ENTER)),
-        "backspace" => return Some(i32::from(usage::BACKSPACE)),
-        "space" => return Some(i32::from(usage::SPACE)),
-        "ctrl" | "control" | "ctrl_left" => return Some(i32::from(usage::CONTROL_LEFT)),
-        "alt" | "alt_left" => return Some(i32::from(usage::ALT_LEFT)),
-        "shift" | "shift_left" => return Some(i32::from(usage::SHIFT_LEFT)),
-        "win" | "meta" | "super" | "cmd" => return Some(i32::from(usage::META_LEFT)),
-        "up" | "arrow_up" => return Some(i32::from(usage::ARROW_UP)),
-        "down" | "arrow_down" => return Some(i32::from(usage::ARROW_DOWN)),
-        "left" | "arrow_left" => return Some(i32::from(usage::ARROW_LEFT)),
-        "right" | "arrow_right" => return Some(i32::from(usage::ARROW_RIGHT)),
-        "del" | "delete" => return Some(i32::from(usage::DELETE)),
-        "ins" | "insert" => return Some(i32::from(usage::INSERT)),
-        "home" => return Some(i32::from(usage::HOME)),
-        "end" => return Some(i32::from(usage::END)),
-        "pgup" | "page_up" => return Some(i32::from(usage::PAGE_UP)),
-        "pgdn" | "page_down" => return Some(i32::from(usage::PAGE_DOWN)),
-        _ => {}
-    }
-    HID_KEY_TABLE
-        .iter()
-        .find(|entry| entry.canonical_name.eq_ignore_ascii_case(&normalized))
-        .map(|entry| i32::from(entry.hid))
-}
-
-/// 将单个可打印 ASCII 字符映射为标准美式键盘的 `(hid_usage, with_shift)`，供移动端软键盘与符号条直发 HID 事件。
-#[uniffi::export]
-pub fn ascii_char_to_hid_combo(ch: String) -> Option<MobileAsciiHidCombo> {
-    let mut chars = ch.chars();
-    let c = chars.next()?;
-    if chars.next().is_some() {
-        return None;
-    }
-    let (hid, shift) = match c {
-        'a'..='z' => (usage::A + (c as u16 - b'a' as u16), false),
-        'A'..='Z' => (usage::A + (c as u16 - b'A' as u16), true),
-        '1'..='9' => (usage::DIGIT_1 + (c as u16 - b'1' as u16), false),
-        '0' => (usage::DIGIT_0, false),
-        '!' => (0x1E, true),
-        '@' => (0x1F, true),
-        '#' => (0x20, true),
-        '$' => (0x21, true),
-        '%' => (0x22, true),
-        '^' => (0x23, true),
-        '&' => (0x24, true),
-        '*' => (0x25, true),
-        '(' => (0x26, true),
-        ')' => (0x27, true),
-        '\n' | '\r' => (usage::ENTER, false),
-        '\t' => (usage::TAB, false),
-        ' ' => (usage::SPACE, false),
-        '-' => (0x2D, false),
-        '_' => (0x2D, true),
-        '=' => (0x2E, false),
-        '+' => (0x2E, true),
-        '[' => (0x2F, false),
-        '{' => (0x2F, true),
-        ']' => (0x30, false),
-        '}' => (0x30, true),
-        '\\' => (0x31, false),
-        '|' => (0x31, true),
-        ';' => (0x33, false),
-        ':' => (0x33, true),
-        '\'' => (0x34, false),
-        '"' => (0x34, true),
-        '`' => (usage::GRAVE, false),
-        '~' => (usage::GRAVE, true),
-        ',' => (0x36, false),
-        '<' => (0x36, true),
-        '.' => (0x37, false),
-        '>' => (0x37, true),
-        '/' => (0x38, false),
-        '?' => (0x38, true),
-        _ => return None,
-    };
-    Some(MobileAsciiHidCombo {
-        hid_usage: i32::from(hid),
-        with_shift: shift,
-    })
-}
-
-/// 根据 USB HID Usage Page 0x07 键码构造携带精确 Windows PS/2 Set-1 扫描码的 `ReliableInputEvent::Key`。
-pub fn build_hid_key_event(
-    hid_usage: u16,
-    pressed: bool,
-    modifiers_mask: u8,
-) -> ReliableInputEvent {
-    let scancode = HID_KEY_TABLE
-        .iter()
-        .find(|entry| entry.hid == hid_usage)
-        .and_then(|entry| entry.win)
-        .map(|win| win.to_wire_scancode())
-        .unwrap_or(0);
-    ReliableInputEvent::Key {
-        scancode,
-        hid_usage: Some(hid_usage),
-        state: if pressed {
-            KeyState::Pressed
-        } else {
-            KeyState::Released
-        },
-        modifiers: ModifierFlags(modifiers_mask & 0x0F),
-    }
-}
-
-/// 将一组组合键（如 `[CONTROL_LEFT, C]` 或 `[ALT_LEFT, TAB]`）展开为严格的先顺序按下、后逆序抬起可靠事件序列。
-pub fn expand_key_combo_events(hid_usages: &[i32]) -> Vec<ReliableInputEvent> {
-    let valid: Vec<u16> = hid_usages
-        .iter()
-        .copied()
-        .filter(|&u| (1..=0xFF).contains(&u))
-        .map(|u| u as u16)
-        .collect();
-    if valid.is_empty() {
-        return Vec::new();
-    }
-    let mut events = Vec::with_capacity(valid.len() * 2);
-    let mut active_mods = 0u8;
-    for &hid in &valid {
-        active_mods |= hid_modifier_bit(hid);
-        events.push(build_hid_key_event(hid, true, active_mods));
-    }
-    for &hid in valid.iter().rev() {
-        active_mods &= !hid_modifier_bit(hid);
-        events.push(build_hid_key_event(hid, false, active_mods));
-    }
-    events
-}
-
-fn hid_modifier_bit(hid: u16) -> u8 {
-    match hid {
-        usage::SHIFT_LEFT | usage::SHIFT_RIGHT => ModifierFlags::SHIFT,
-        usage::CONTROL_LEFT | usage::CONTROL_RIGHT => ModifierFlags::CTRL,
-        usage::ALT_LEFT | usage::ALT_RIGHT => ModifierFlags::ALT,
-        usage::META_LEFT | usage::META_RIGHT => ModifierFlags::META,
-        _ => 0,
-    }
-}
-
-/// 按手机物理横屏视口长宽比计算最适配硬件编码器（8 像素对齐、长边限制在 `1280..=2560`）的虚拟显示器分辨率。
+/// 按手机当前视口方向与长宽比计算最适配硬件编码器的虚拟显示器分辨率。
+///
+/// 设计原因与约束：
+/// - 尊重传入方向：`phone_w < phone_h`（竖屏）时返回竖屏分辨率，不再一律翻成横屏；
+/// - 长边限制在 `1280..=2560`、短边优先贴近手机实际短边（`720..=1440`），两边均 8 像素对齐；
+/// - 在目标短边附近搜索 8 对齐候选，取长宽比误差最小者，保证远端画面铺满手机时不变形。
+///
+/// 取舍：长宽比限制在 `1.0..=3.0`，极端细长屏会被截断以免虚拟屏驱动拒绝。
 pub fn compute_adaptive_mobile_virtual_resolution(phone_w: i32, phone_h: i32) -> (u32, u32) {
-    let raw_long = phone_w.max(phone_h).max(640) as f64;
-    let raw_short = phone_w.min(phone_h).max(360) as f64;
-    let aspect = (raw_long / raw_short).clamp(1.25, 2.5);
-    let target_short = raw_short.clamp(720.0, 1200.0);
-    let target_long = (target_short * aspect).clamp(1280.0, 2560.0);
-    let aligned_w = (((target_long.round() as u32) + 4) & !7).clamp(1280, 2560);
-    let aligned_h = (((target_short.round() as u32) + 4) & !7).clamp(720, 1440);
-    (aligned_w, aligned_h)
+    let portrait = phone_w < phone_h;
+    let raw_long = f64::from(phone_w.max(phone_h).max(1));
+    let raw_short = f64::from(phone_w.min(phone_h).max(1));
+    let aspect = (raw_long / raw_short).clamp(1.0, 3.0);
+    let mut target_short = raw_short.clamp(720.0, 1440.0);
+    if target_short * aspect > 2560.0 {
+        target_short = 2560.0 / aspect;
+    } else if target_short * aspect < 1280.0 {
+        target_short = 1280.0 / aspect;
+    }
+    let center = ((target_short / 8.0).round() as i64).max(1);
+    let mut best: Option<(u32, u32, f64)> = None;
+    for units in (center - 8).max(1)..=(center + 8) {
+        let short = (units * 8) as u32;
+        let long = (((f64::from(short) * aspect) / 8.0).round() as u32) * 8;
+        if !(1280..=2560).contains(&long) || short > long {
+            continue;
+        }
+        let err = (f64::from(long) / f64::from(short) - aspect).abs();
+        let distance = (f64::from(short) - target_short).abs();
+        let better = best.is_none_or(|(_, best_short, best_err)| {
+            err < best_err - 1e-9
+                || ((err - best_err).abs() <= 1e-9
+                    && distance < (f64::from(best_short) - target_short).abs())
+        });
+        if better {
+            best = Some((long, short, err));
+        }
+    }
+    let (long, short) = best.map(|(l, s, _)| (l, s)).unwrap_or((1920, 1080));
+    if portrait {
+        (short, long)
+    } else {
+        (long, short)
+    }
 }
 
 impl MobileRemoteSession {
@@ -259,6 +157,12 @@ impl MobileRemoteSession {
         let cancel = CancellationToken::new();
         let session_closed_cancel = CancellationToken::new();
         let rpc_hub = Arc::new(ControlRpcHub::new());
+        if let Some(ext) = orchestrator.remote_capabilities_ext() {
+            rpc_hub.on_peer_capabilities_ext(ext);
+            let _ = orchestrator
+                .send_peer_capabilities_ext(mobile_viewer_capabilities_ext())
+                .await;
+        }
 
         let session = Arc::new(Self {
             handle_id,
@@ -277,10 +181,8 @@ impl MobileRemoteSession {
             mirror: std::sync::Mutex::new(SessionUiMirrorState {
                 interaction_mode: req.initial_interaction_mode,
                 quality_preset: req.quality_preset,
-                adaptive_display_enabled: false,
-                adaptive_virtual_display_id: None,
-                pending_adaptive_attach: false,
-                previous_physical_display_id: snap.active_display_id,
+                adaptive: AdaptiveDisplayState::with_previous_display(snap.active_display_id),
+                window_fit: MobileWindowFitState::default(),
                 mic_passthrough_enabled: false,
                 host_audio_muted: false,
                 privacy_curtain_enabled: false,
@@ -291,6 +193,8 @@ impl MobileRemoteSession {
             }),
             input_tx,
             latest_rtt_ms: std::sync::atomic::AtomicU32::new(0),
+            latest_jitter_ms: std::sync::atomic::AtomicU32::new(0),
+            rtt_history_ms: std::sync::Mutex::new(VecDeque::with_capacity(16)),
             latest_encode_us: std::sync::atomic::AtomicU32::new(0),
             latest_decode_us: std::sync::atomic::AtomicU32::new(0),
             latest_fps_x10: std::sync::atomic::AtomicU32::new(0),
@@ -319,55 +223,6 @@ impl MobileRemoteSession {
         );
         session.emit_snapshot_changed();
         Ok(session)
-    }
-
-    pub(crate) async fn apply_adaptive_display_inner(
-        &self,
-        enabled: bool,
-        phone_width_px: i32,
-        phone_height_px: i32,
-        refresh_hz: i32,
-    ) -> Result<(), MobileError> {
-        if enabled {
-            let (w, h) =
-                compute_adaptive_mobile_virtual_resolution(phone_width_px, phone_height_px);
-            let cur_active = self.orchestrator.snapshot().active_display_id;
-            {
-                let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
-                guard.adaptive_display_enabled = true;
-                guard.pending_adaptive_attach = true;
-                if guard.previous_physical_display_id.is_none() {
-                    guard.previous_physical_display_id = cur_active;
-                }
-            }
-            self.orchestrator
-                .attach_virtual_display(
-                    0,
-                    w,
-                    h,
-                    refresh_hz.clamp(30, 120) as u32,
-                    VirtualDisplayMode::Extend,
-                )
-                .await?;
-        } else {
-            let (maybe_vid, maybe_prev) = {
-                let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
-                guard.adaptive_display_enabled = false;
-                guard.pending_adaptive_attach = false;
-                (
-                    guard.adaptive_virtual_display_id.take(),
-                    guard.previous_physical_display_id.take(),
-                )
-            };
-            if let Some(prev) = maybe_prev {
-                let _ = self.orchestrator.switch_display(prev).await;
-            }
-            if let Some(vid) = maybe_vid {
-                let _ = self.orchestrator.detach_virtual_display(vid).await;
-            }
-        }
-        self.emit_snapshot_changed();
-        Ok(())
     }
 
     pub(crate) async fn apply_stream_quality_inner(
@@ -455,5 +310,111 @@ impl MobileRemoteSession {
         }
         self.send_raw_control(ControlMessage::RequestInputElevation)
             .await
+    }
+
+    pub(crate) fn dispatch_mouse_move_unit(&self, display_id: i32, x_unit: f32, y_unit: f32) {
+        if !self.allows_outgoing_input() {
+            return;
+        }
+        let coord = NormalizedCoord::from_unit_f32(x_unit, y_unit);
+        let _ = self.input_tx.send(NonBlockingInputCmd::MouseMove {
+            display_id: display_id.max(0) as u16,
+            x_norm: coord.x,
+            y_norm: coord.y,
+        });
+    }
+
+    pub(crate) fn dispatch_mouse_move_norm(&self, display_id: i32, x_norm: i32, y_norm: i32) {
+        if !self.allows_outgoing_input() {
+            return;
+        }
+        let _ = self.input_tx.send(NonBlockingInputCmd::MouseMove {
+            display_id: display_id.max(0) as u16,
+            x_norm: x_norm.clamp(0, i32::from(u16::MAX)) as u16,
+            y_norm: y_norm.clamp(0, i32::from(u16::MAX)) as u16,
+        });
+    }
+
+    pub(crate) fn dispatch_mouse_relative(&self, dx: i32, dy: i32) {
+        if !self.allows_outgoing_input() {
+            return;
+        }
+        let clamped_dx = dx.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let clamped_dy = dy.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        if clamped_dx == 0 && clamped_dy == 0 {
+            return;
+        }
+        let _ = self.input_tx.send(NonBlockingInputCmd::MouseRelative {
+            dx: clamped_dx,
+            dy: clamped_dy,
+        });
+    }
+
+    pub(crate) fn dispatch_mouse_button(
+        &self,
+        button: MobileMouseButton,
+        pressed: bool,
+        display_id: i32,
+        x_unit: Option<f32>,
+        y_unit: Option<f32>,
+    ) {
+        if !self.allows_outgoing_input() {
+            return;
+        }
+        let pos = match (x_unit, y_unit) {
+            (Some(x), Some(y)) => Some(NormalizedCoord::from_unit_f32(x, y)),
+            _ => None,
+        };
+        let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(
+            ReliableInputEvent::MouseButton {
+                button: button.into(),
+                state: if pressed {
+                    KeyState::Pressed
+                } else {
+                    KeyState::Released
+                },
+                display_id: display_id.max(0) as u16,
+                pos,
+            },
+        ));
+    }
+
+    pub(crate) fn dispatch_mouse_wheel(&self, delta_x: i32, delta_y: i32, high_resolution: bool) {
+        if !self.allows_outgoing_input() {
+            return;
+        }
+        let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(
+            ReliableInputEvent::MouseWheel {
+                delta_x: delta_x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+                delta_y: delta_y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+                high_resolution,
+            },
+        ));
+    }
+
+    pub(crate) fn dispatch_hid_key(&self, hid_usage: i32, pressed: bool, modifiers_mask: i32) {
+        if !self.allows_outgoing_input() || !(1..=0xFF).contains(&hid_usage) {
+            return;
+        }
+        let ev = build_hid_key_event(hid_usage as u16, pressed, modifiers_mask as u8);
+        let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(ev));
+    }
+
+    pub(crate) fn dispatch_key_combo(&self, hid_usages: &[i32]) {
+        if !self.allows_outgoing_input() {
+            return;
+        }
+        for ev in expand_key_combo_events(hid_usages) {
+            let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(ev));
+        }
+    }
+
+    pub(crate) fn dispatch_text(&self, text: String) {
+        if !self.allows_outgoing_input() || text.is_empty() {
+            return;
+        }
+        let _ = self.input_tx.send(NonBlockingInputCmd::Reliable(
+            ReliableInputEvent::UnicodeText { text },
+        ));
     }
 }

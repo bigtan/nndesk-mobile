@@ -274,6 +274,7 @@ fn quick_launch_apps_and_port_forward_tunnel_work_end_to_end_over_quic() {
                     executable_path: "C:\\forbidden\\missing.exe".to_owned(),
                     icon_key: None,
                     args: Vec::new(),
+                    ..Default::default()
                 },
             )
             .await;

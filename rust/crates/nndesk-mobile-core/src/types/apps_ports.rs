@@ -2,12 +2,13 @@
 //!
 //! @author kongweiguang
 
-use nndesk_protocol::InstalledAppDescriptor;
+use nndesk_domain::matches_app_query;
+use nndesk_protocol::{AppCatalogEntryV2, InstalledAppDescriptor};
 
-/// 远端受控电脑可快速启动的已安装桌面应用或自定义启动项。
+/// 远端受控电脑可快速启动的已安装桌面应用或自定义启动项（V2 兼容扩展英文名、运行态与可见窗口标题）。
 #[derive(Clone, Debug, Default, Eq, PartialEq, uniffi::Record)]
 pub struct MobileRemoteAppItem {
-    /// 应用展示名称（如 `"Visual Studio Code"`）。
+    /// 应用展示名称（如 `"微信"` 或 `"Visual Studio Code"`）。
     pub name: String,
     /// 远端可执行文件或应用包绝对路径。
     pub executable_path: String,
@@ -17,18 +18,69 @@ pub struct MobileRemoteAppItem {
     /// 可选启动命令行参数列表。
     #[uniffi(default = [])]
     pub args: Vec<String>,
+    /// 可选英文原名（如 macOS `en.lproj` `"WeChat"`），供中英文联合检索。
+    #[uniffi(default = None)]
+    pub english_name: Option<String>,
+    /// 当前是否正在远端电脑运行（供 UI 展示「运行中」徽标并置顶）。
+    #[uniffi(default = false)]
+    pub is_running: bool,
+    /// 当前可见顶层窗口标题列表（支持按打开的文档/项目名搜索定位应用）。
+    #[uniffi(default = [])]
+    pub window_titles: Vec<String>,
 }
 
 impl From<InstalledAppDescriptor> for MobileRemoteAppItem {
-    /// 从协议层 `InstalledAppDescriptor` 映射为移动端「快速启动」条目。
+    /// 从旧版 V1 `InstalledAppDescriptor` 映射为移动端「快速启动」条目。
     fn from(value: InstalledAppDescriptor) -> Self {
         Self {
             name: value.name,
             executable_path: value.executable_path,
             icon_key: value.icon_key,
             args: Vec::new(),
+            english_name: None,
+            is_running: false,
+            window_titles: Vec::new(),
         }
     }
+}
+
+impl From<AppCatalogEntryV2> for MobileRemoteAppItem {
+    /// 从增强应用目录 V2 `AppCatalogEntryV2` 映射为移动端「快速启动」条目。
+    fn from(value: AppCatalogEntryV2) -> Self {
+        Self {
+            name: value.name,
+            executable_path: value.executable_path,
+            icon_key: value.icon_key,
+            args: Vec::new(),
+            english_name: value.english_name,
+            is_running: value.is_running,
+            window_titles: value.window_titles,
+        }
+    }
+}
+
+/// 使用纯 Rust 零依赖拼音/首字母/英文名/窗口标题联合匹配引擎过滤远端应用列表，并保持运行中应用稳定置顶。
+///
+/// 设计原因与约束：直接委托 `nndesk_domain::pinyin::matches_app_query`（支持中文全拼如 `weixin`、
+/// 首字母如 `wx`、多音字 DP、大小写不敏感英文与活动窗口标题），双端 UI 零第三方拼音库依赖。
+#[uniffi::export]
+pub fn filter_remote_apps_query(
+    apps: Vec<MobileRemoteAppItem>,
+    query: String,
+) -> Vec<MobileRemoteAppItem> {
+    let mut filtered: Vec<MobileRemoteAppItem> = apps
+        .into_iter()
+        .filter(|app| {
+            matches_app_query(
+                &query,
+                &app.name,
+                app.english_name.as_deref(),
+                &app.window_titles,
+            )
+        })
+        .collect();
+    filtered.sort_by_key(|a| std::cmp::Reverse(a.is_running));
+    filtered
 }
 
 /// 移动端本地 TCP 端口映射隧道监听状态。

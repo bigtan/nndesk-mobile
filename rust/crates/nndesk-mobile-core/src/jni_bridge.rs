@@ -6,6 +6,28 @@
 //!
 //! @author kongweiguang
 
+/// 为 Android `nativePullPlaybackPcm16` 提供跨平台可测的无锁音频拉取与静默休眠判决。
+///
+/// 设计原因与约束：
+/// - 当 `session_handle` 未命中活跃会话（已断开/无效句柄）或本地处于静音状态（`is_local_muted() == true`）时，
+///   显式返回 `0` 而不填充或拷贝全零数组，让 Android `SessionAudioPump` 进入低功耗休眠而非 100Hz 空转写入 `AudioTrack`；
+/// - 正常非静音播放期间返回实际填充的每声道帧数（`out_interleaved.len() / 2`）。
+pub fn pull_session_playback_pcm16_or_idle(
+    session_handle: i64,
+    out_interleaved: &mut [i16],
+) -> usize {
+    if out_interleaved.len() < 2 {
+        return 0;
+    }
+    let Some(engine) = crate::session::lookup_session_media_engine(session_handle) else {
+        return 0;
+    };
+    if engine.audio().is_local_muted() {
+        return 0;
+    }
+    engine.audio().pull_playback_pcm16(out_interleaved)
+}
+
 #[cfg(target_os = "android")]
 mod android_exports {
     use std::{ffi::c_void, sync::OnceLock};
@@ -124,16 +146,17 @@ mod android_exports {
         }
         let mut stack_pcm = [0i16; 3_840];
         let slice = &mut stack_pcm[..max_frames * 2];
-        if let Some(engine) = lookup_session_media_engine(session_handle) {
-            engine.audio().pull_playback_pcm16(slice);
+        let pulled_frames = super::pull_session_playback_pcm16_or_idle(session_handle, slice);
+        if pulled_frames == 0 {
+            return 0;
         }
         if env
-            .set_short_array_region(&out_interleaved_pcm16, 0, slice)
+            .set_short_array_region(&out_interleaved_pcm16, 0, &slice[..pulled_frames * 2])
             .is_err()
         {
             return 0;
         }
-        max_frames as jint
+        pulled_frames as jint
     }
 
     /// 零堆分配推入 48kHz 单声道麦克风 PCM16 样本并在满 10ms（480 样本）时触发 Opus 编码发包。

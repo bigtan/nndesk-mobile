@@ -8,6 +8,7 @@
 
 use nndesk_domain::VideoCodecKind;
 use nndesk_media::codec::annex_b::ParameterSetCache;
+use nndesk_protocol::IdrReason;
 
 /// 标准 Android 11+ 低延迟硬解键名。
 pub const KEY_LOW_LATENCY: &str = "low-latency";
@@ -102,6 +103,40 @@ fn extract_csd_buffers(
     }
 }
 
+/// 帧未能送入 `AMediaCodec`（输入队列忙或超过输入缓冲上限）后应请求的关键帧原因。
+///
+/// 设计原因：若本帧已取出更紧急的待发原因（如重绑 Surface 的 `DecoderReset`），必须原样送回，
+/// 否则一律按 `PacketLoss` 请求新关键帧修复断裂的参考链。纯函数，宿主单测可覆盖。
+pub fn idr_reason_after_input_drop(taken_pending: Option<IdrReason>) -> IdrReason {
+    taken_pending.unwrap_or(IdrReason::PacketLoss)
+}
+
+/// 根据 `OutputFormatChanged` 的 `width/height` 与 `crop-*` 键计算真实显示尺寸。
+///
+/// 设计原因：硬解器的 `width/height` 是宏块对齐后的缓冲尺寸（1080p 常报 1088），
+/// 直接使用会让画面纵向拉伸 8px、触控坐标偏移；因此 `crop-right - crop-left + 1` 与
+/// `crop-bottom - crop-top + 1` 为合法正数时优先使用，否则回退裸 `width/height`。
+pub fn resolve_output_display_size(
+    width: Option<i32>,
+    height: Option<i32>,
+    crop_left: Option<i32>,
+    crop_right: Option<i32>,
+    crop_top: Option<i32>,
+    crop_bottom: Option<i32>,
+) -> Option<(u32, u32)> {
+    let cropped_w = match (crop_left, crop_right) {
+        (Some(l), Some(r)) if l >= 0 && r >= l => r.checked_sub(l)?.checked_add(1),
+        _ => None,
+    };
+    let cropped_h = match (crop_top, crop_bottom) {
+        (Some(t), Some(b)) if t >= 0 && b >= t => b.checked_sub(t)?.checked_add(1),
+        _ => None,
+    };
+    let w = cropped_w.or(width.filter(|v| *v > 0))?;
+    let h = cropped_h.or(height.filter(|v| *v > 0))?;
+    (w > 0 && h > 0).then_some((w as u32, h as u32))
+}
+
 fn wrap_with_annex_b_start_code(raw_nal: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + raw_nal.len());
     out.extend_from_slice(&[0x00, 0x00, 0x00, 0x01]);
@@ -142,6 +177,16 @@ pub mod imp {
         codec_kind: VideoCodecKind,
         width: u32,
         height: u32,
+        /// 解码器自己通过 `OutputFormatChanged` 报告的裁剪后尺寸；上层按它更新流尺寸后不应触发重建。
+        output_size: Option<(u32, u32)>,
+    }
+
+    /// 单帧送入输入缓冲的结果。
+    enum InputQueueResult {
+        Queued,
+        Busy,
+        Oversized,
+        Fatal,
     }
 
     impl ActiveDecoder {
@@ -158,6 +203,8 @@ pub mod imp {
         pub rendered_frames: u32,
         pub output_size: Option<(u32, u32)>,
         pub fatal_codec_error: bool,
+        /// 本帧未能送入解码器（输入队列持续忙或帧超过输入缓冲），上层必须保持等待 IDR。
+        pub input_dropped: bool,
     }
 
     /// 绑定单个远控会话的 Android NDK 硬解槽位（由外层 `Mutex` 保护）。
@@ -227,8 +274,8 @@ pub mod imp {
 
             if let Some(existing) = &self.active
                 && existing.codec_kind == codec_kind
-                && existing.width == w
-                && existing.height == h
+                && ((existing.width == w && existing.height == h)
+                    || existing.output_size == Some((w, h)))
             {
                 return Ok(());
             }
@@ -280,6 +327,7 @@ pub mod imp {
                     codec_kind,
                     width: w,
                     height: h,
+                    output_size: None,
                 });
                 return Ok(());
             }
@@ -292,6 +340,7 @@ pub mod imp {
                 codec_kind,
                 width: w,
                 height: h,
+                output_size: None,
             });
             Ok(())
         }
@@ -305,38 +354,34 @@ pub mod imp {
         ) -> AndroidDecodeStep {
             let mut step = AndroidDecodeStep::default();
             let Some(dec) = self.active.as_mut() else {
+                // 解码器尚未就绪：本帧同样未送入，必须保持等待 IDR。
+                step.input_dropped = true;
                 return step;
             };
 
-            match dec
-                .codec
-                .0
-                .dequeue_input_buffer(Duration::from_micros(2_500))
-            {
-                Ok(DequeuedInputBufferResult::Buffer(mut in_buf)) => {
-                    let dst: &mut [MaybeUninit<u8>] = in_buf.buffer_mut();
-                    if annex_b.len() <= dst.len() {
-                        // SAFETY: `MaybeUninit<u8>` 与 `u8` 内存布局完全一致，仅向前 `annex_b.len()` 字节拷贝有效负载。
-                        let src_uninit: &[MaybeUninit<u8>] = unsafe {
-                            slice::from_raw_parts(annex_b.as_ptr().cast(), annex_b.len())
-                        };
-                        dst[..annex_b.len()].copy_from_slice(src_uninit);
-                        if dec
-                            .codec
-                            .0
-                            .queue_input_buffer(in_buf, 0, annex_b.len(), pts_us, 0)
-                            .is_err()
-                        {
-                            step.fatal_codec_error = true;
-                            return step;
-                        }
-                    }
+            let mut queued = try_queue_input(&dec.codec.0, annex_b, pts_us);
+            if matches!(queued, InputQueueResult::Busy) {
+                // 输入队列占满通常是输出未及时归还：先排空已就绪输出释放缓冲，再重试一次。
+                drain_ready_outputs(&dec.codec.0, &mut step, Duration::ZERO);
+                if !step.fatal_codec_error {
+                    queued = try_queue_input(&dec.codec.0, annex_b, pts_us);
                 }
-                Ok(DequeuedInputBufferResult::TryAgainLater) => {}
-                Err(_) => {
-                    step.fatal_codec_error = true;
-                    return step;
+            }
+            match queued {
+                InputQueueResult::Queued => {}
+                InputQueueResult::Busy => step.input_dropped = true,
+                InputQueueResult::Oversized => {
+                    warn!(
+                        "单帧 {} 字节超过 AMediaCodec 输入缓冲，已丢弃并请求关键帧",
+                        annex_b.len()
+                    );
+                    step.input_dropped = true;
                 }
+                InputQueueResult::Fatal => step.fatal_codec_error = true,
+            }
+            if step.fatal_codec_error {
+                self.reset_decoder();
+                return step;
             }
 
             drain_ready_outputs(&dec.codec.0, &mut step, Duration::ZERO);
@@ -353,8 +398,38 @@ pub mod imp {
 
             if step.fatal_codec_error {
                 self.reset_decoder();
+            } else if let Some(size) = step.output_size
+                && let Some(active) = self.active.as_mut()
+            {
+                active.output_size = Some(size);
             }
             step
+        }
+    }
+
+    /// 尝试取一个输入缓冲并拷入整帧 Annex-B；不修改任何上层状态，由调用方决定重试或丢帧。
+    fn try_queue_input(codec: &MediaCodec, annex_b: &[u8], pts_us: u64) -> InputQueueResult {
+        match codec.dequeue_input_buffer(Duration::from_micros(2_500)) {
+            Ok(DequeuedInputBufferResult::Buffer(mut in_buf)) => {
+                let dst: &mut [MaybeUninit<u8>] = in_buf.buffer_mut();
+                if annex_b.len() > dst.len() {
+                    // 必须把缓冲归还解码器，否则该缓冲永久泄漏；以 0 字节提交。
+                    return match codec.queue_input_buffer(in_buf, 0, 0, pts_us, 0) {
+                        Ok(_) => InputQueueResult::Oversized,
+                        Err(_) => InputQueueResult::Fatal,
+                    };
+                }
+                // SAFETY: `MaybeUninit<u8>` 与 `u8` 内存布局完全一致，仅向前 `annex_b.len()` 字节拷贝有效负载。
+                let src_uninit: &[MaybeUninit<u8>] =
+                    unsafe { slice::from_raw_parts(annex_b.as_ptr().cast(), annex_b.len()) };
+                dst[..annex_b.len()].copy_from_slice(src_uninit);
+                match codec.queue_input_buffer(in_buf, 0, annex_b.len(), pts_us, 0) {
+                    Ok(_) => InputQueueResult::Queued,
+                    Err(_) => InputQueueResult::Fatal,
+                }
+            }
+            Ok(DequeuedInputBufferResult::TryAgainLater) => InputQueueResult::Busy,
+            Err(_) => InputQueueResult::Fatal,
         }
     }
 
@@ -379,11 +454,15 @@ pub mod imp {
                 }
                 Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
                     let fmt = codec.output_format();
-                    if let (Some(w), Some(h)) = (fmt.i32("width"), fmt.i32("height"))
-                        && w > 0
-                        && h > 0
-                    {
-                        step.output_size = Some((w as u32, h as u32));
+                    if let Some(size) = super::resolve_output_display_size(
+                        fmt.i32("width"),
+                        fmt.i32("height"),
+                        fmt.i32("crop-left"),
+                        fmt.i32("crop-right"),
+                        fmt.i32("crop-top"),
+                        fmt.i32("crop-bottom"),
+                    ) {
+                        step.output_size = Some(size);
                     }
                     timeout = Duration::ZERO;
                 }

@@ -932,6 +932,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_func_lookup_hid_usage_by_name(
     ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_func_filter_remote_apps_query(
+    ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_account_snapshot(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_cache_dir_path(
@@ -948,6 +950,12 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_delete_device(
     ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_diagnose_device_link(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_diagnose_local_link(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_diagnose_session_link(
+    ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_disconnect_all_sessions(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_export_diagnostic_logs(
@@ -959,6 +967,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_list_recent_peers(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_list_remote_apps(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_list_remote_apps_v2(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_load_settings(
     ): Int
@@ -998,6 +1008,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_wake_device(
     ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_adjust_remote_font_zoom(
+    ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_attach_video_sink(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_create_virtual_display(
@@ -1006,11 +1018,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_detach_video_sink(
     ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_diagnose_session_link(
+    ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_disconnect(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_launch_remote_app(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_list_remote_apps(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_list_remote_apps_v2(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_native_handle(
     ): Int
@@ -1023,6 +1039,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_request_idr(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_request_input_elevation(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_restore_all_remote_windows(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_send_clipboard_text(
     ): Int
@@ -1061,6 +1079,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_local_audio_muted(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_mic_passthrough(
+    ): Int
+    external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_mobile_window_fit(
     ): Int
     external fun uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_privacy_curtain(
     ): Int
@@ -1211,6 +1231,12 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_delete_device(`ptr`: Long,`deviceId`: RustBuffer.ByValue,
     ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_diagnose_device_link(`ptr`: Long,`target`: RustBuffer.ByValue,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_diagnose_local_link(`ptr`: Long,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_diagnose_session_link(`ptr`: Long,`sessionHandle`: Long,
+    ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_disconnect_all_sessions(`ptr`: Long,`reason`: RustBuffer.ByValue,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_export_diagnostic_logs(`ptr`: Long,uniffi_out_err: Pointer, 
@@ -1222,6 +1248,8 @@ internal object UniffiLib {
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_list_recent_peers(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_list_remote_apps(`ptr`: Long,`target`: RustBuffer.ByValue,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_list_remote_apps_v2(`ptr`: Long,`target`: RustBuffer.ByValue,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_load_settings(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1265,6 +1293,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_free_mobileremotesession(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_adjust_remote_font_zoom(`ptr`: Long,`delta`: Int,
+    ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_attach_video_sink(`ptr`: Long,`sink`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_create_virtual_display(`ptr`: Long,`width`: Int,`height`: Int,`refreshHz`: Int,
@@ -1273,11 +1303,15 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_detach_video_sink(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_diagnose_session_link(`ptr`: Long,
+    ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_disconnect(`ptr`: Long,`reason`: RustBuffer.ByValue,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_launch_remote_app(`ptr`: Long,`app`: RustBuffer.ByValue,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_list_remote_apps(`ptr`: Long,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_list_remote_apps_v2(`ptr`: Long,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_native_handle(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Long
@@ -1290,6 +1324,8 @@ internal object UniffiLib {
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_request_idr(`ptr`: Long,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_request_input_elevation(`ptr`: Long,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_restore_all_remote_windows(`ptr`: Long,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_send_clipboard_text(`ptr`: Long,`text`: RustBuffer.ByValue,
     ): Long
@@ -1328,6 +1364,8 @@ internal object UniffiLib {
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_set_local_audio_muted(`ptr`: Long,`muted`: Byte,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_set_mic_passthrough(`ptr`: Long,`enabled`: Byte,
+    ): Long
+    external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_set_mobile_window_fit(`ptr`: Long,`enabled`: Byte,`canvasWidthPt`: Int,`canvasHeightPt`: Int,`devicePixelRatioX100`: Int,`isTablet`: Byte,
     ): Long
     external fun uniffi_nndesk_mobile_core_fn_method_mobileremotesession_set_privacy_curtain(`ptr`: Long,`enabled`: Byte,
     ): Long
@@ -1481,6 +1519,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nndesk_mobile_core_fn_func_lookup_hid_usage_by_name(`keyName`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_nndesk_mobile_core_fn_func_filter_remote_apps_query(`apps`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun ffi_nndesk_mobile_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_nndesk_mobile_core_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: Pointer, 
@@ -1603,10 +1643,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nndesk_mobile_core_checksum_func_parse_assist_input_standalone() and 0xFFFF) != 40905) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nndesk_mobile_core_checksum_func_ascii_char_to_hid_combo() and 0xFFFF) != 59323) {
+    if ((lib.uniffi_nndesk_mobile_core_checksum_func_ascii_char_to_hid_combo() and 0xFFFF) != 32254) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nndesk_mobile_core_checksum_func_lookup_hid_usage_by_name() and 0xFFFF) != 21513) {
+    if ((lib.uniffi_nndesk_mobile_core_checksum_func_lookup_hid_usage_by_name() and 0xFFFF) != 40065) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_func_filter_remote_apps_query() and 0xFFFF) != 39648) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_account_snapshot() and 0xFFFF) != 41823) {
@@ -1633,6 +1676,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_delete_device() and 0xFFFF) != 61767) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_diagnose_device_link() and 0xFFFF) != 32604) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_diagnose_local_link() and 0xFFFF) != 16289) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_diagnose_session_link() and 0xFFFF) != 44421) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_disconnect_all_sessions() and 0xFFFF) != 39956) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1649,6 +1701,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_list_remote_apps() and 0xFFFF) != 56094) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_list_remote_apps_v2() and 0xFFFF) != 40313) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_load_settings() and 0xFFFF) != 12758) {
@@ -1708,16 +1763,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobilecoreruntime_wake_device() and 0xFFFF) != 20512) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_adjust_remote_font_zoom() and 0xFFFF) != 34060) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_attach_video_sink() and 0xFFFF) != 19991) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_create_virtual_display() and 0xFFFF) != 27300) {
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_create_virtual_display() and 0xFFFF) != 39611) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_detach_surface() and 0xFFFF) != 37721) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_detach_video_sink() and 0xFFFF) != 4124) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_diagnose_session_link() and 0xFFFF) != 5691) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_disconnect() and 0xFFFF) != 53144) {
@@ -1727,6 +1788,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_list_remote_apps() and 0xFFFF) != 57316) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_list_remote_apps_v2() and 0xFFFF) != 35860) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_native_handle() and 0xFFFF) != 59505) {
@@ -1745,6 +1809,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_request_input_elevation() and 0xFFFF) != 3120) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_restore_all_remote_windows() and 0xFFFF) != 41598) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_send_clipboard_text() and 0xFFFF) != 18946) {
@@ -1792,7 +1859,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_display_dpi_scale() and 0xFFFF) != 33371) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_force_relay() and 0xFFFF) != 30905) {
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_force_relay() and 0xFFFF) != 62629) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_host_audio_muted() and 0xFFFF) != 49431) {
@@ -1802,6 +1869,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_mic_passthrough() and 0xFFFF) != 28288) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_mobile_window_fit() and 0xFFFF) != 60910) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nndesk_mobile_core_checksum_method_mobileremotesession_set_privacy_curtain() and 0xFFFF) != 58498) {
@@ -2542,6 +2612,21 @@ public interface MobileCoreRuntimeInterface {
     suspend fun `deleteDevice`(`deviceId`: kotlin.String): kotlin.Boolean
     
     /**
+     * 针对指定远端设备执行 1.5s 无感白话链路诊断（优先复用活跃会话，否则走免视频轻量连接）。
+     */
+    suspend fun `diagnoseDeviceLink`(`target`: MobileToolTarget): MobileLinkDiagnosis
+    
+    /**
+     * 面向「我的」页的无目标本机网络环境体检（无需远端凭据即可检测本机 NAT/IPv6/TUN/代理并生成规则与 AI 提示词）。
+     */
+    suspend fun `diagnoseLocalLink`(): MobileLinkDiagnosis
+    
+    /**
+     * 针对指定活跃远控会话句柄执行 1.5s 无感白话链路诊断，返回 8 分支归因、直连规则与 AI 排障提示词。
+     */
+    suspend fun `diagnoseSessionLink`(`sessionHandle`: kotlin.Long): MobileLinkDiagnosis
+    
+    /**
      * 一键优雅断开全部活跃远控会话（供前台服务 `onTaskRemoved` 兜底调用）。
      */
     suspend fun `disconnectAllSessions`(`reason`: kotlin.String)
@@ -2570,6 +2655,11 @@ public interface MobileCoreRuntimeInterface {
      * 枚举目标电脑已安装桌面应用列表（自动优先复用活跃远控会话，否则建立免视频 Plane 0 轻量连接）。
      */
     suspend fun `listRemoteApps`(`target`: MobileToolTarget): List<MobileRemoteAppItem>
+    
+    /**
+     * 枚举目标电脑增强应用目录（V2：含英文名、运行态与可见窗口标题，运行中置顶；旧版被控端自动平滑降级 V1）。
+     */
+    suspend fun `listRemoteAppsV2`(`target`: MobileToolTarget): List<MobileRemoteAppItem>
     
     /**
      * 读取当前生效的移动端偏好设置。
@@ -2940,6 +3030,80 @@ open class MobileCoreRuntime: Disposable, AutoCloseable, MobileCoreRuntimeInterf
 
     
     /**
+     * 针对指定远端设备执行 1.5s 无感白话链路诊断（优先复用活跃会话，否则走免视频轻量连接）。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `diagnoseDeviceLink`(`target`: MobileToolTarget) : MobileLinkDiagnosis {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_diagnose_device_link(
+                uniffiHandle,
+                
+        FfiConverterTypeMobileToolTarget.lower(`target`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeMobileLinkDiagnosis.lift(it) },
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 面向「我的」页的无目标本机网络环境体检（无需远端凭据即可检测本机 NAT/IPv6/TUN/代理并生成规则与 AI 提示词）。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `diagnoseLocalLink`() : MobileLinkDiagnosis {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_diagnose_local_link(
+                uniffiHandle,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeMobileLinkDiagnosis.lift(it) },
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 针对指定活跃远控会话句柄执行 1.5s 无感白话链路诊断，返回 8 分支归因、直连规则与 AI 排障提示词。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `diagnoseSessionLink`(`sessionHandle`: kotlin.Long) : MobileLinkDiagnosis {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_diagnose_session_link(
+                uniffiHandle,
+                
+        FfiConverterLong.lower(`sessionHandle`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeMobileLinkDiagnosis.lift(it) },
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * 一键优雅断开全部活跃远控会话（供前台服务 `onTaskRemoved` 兜底调用）。
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -3049,6 +3213,31 @@ open class MobileCoreRuntime: Disposable, AutoCloseable, MobileCoreRuntimeInterf
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_list_remote_apps(
+                uniffiHandle,
+                
+        FfiConverterTypeMobileToolTarget.lower(`target`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeMobileRemoteAppItem.lift(it) },
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 枚举目标电脑增强应用目录（V2：含英文名、运行态与可见窗口标题，运行中置顶；旧版被控端自动平滑降级 V1）。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `listRemoteAppsV2`(`target`: MobileToolTarget) : List<MobileRemoteAppItem> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobilecoreruntime_list_remote_apps_v2(
                 uniffiHandle,
                 
         FfiConverterTypeMobileToolTarget.lower(`target`),
@@ -5327,12 +5516,17 @@ public object FfiConverterTypeMobilePortForwardListener: FfiConverter<MobilePort
 public interface MobileRemoteSessionInterface {
     
     /**
+     * 步进调整被控端活动窗口字号缩放（`delta < 0` 缩小 `A-`、`delta > 0` 放大 `A+`、`delta == 0` 归零回 `100%`）。
+     */
+    suspend fun `adjustRemoteFontZoom`(`delta`: kotlin.Int)
+    
+    /**
      * 绑定宿主侧硬件视频帧接收器（如 iOS `VideoToolbox` / `AVSampleBufferVideoRenderer`），立即触发免节流 IDR 恢复。
      */
     fun `attachVideoSink`(`sink`: MobileVideoFrameSink)
     
     /**
-     * 手动新增一块扩展虚拟显示器。
+     * 手动新增一块扩展虚拟显示器（使用 `AUTO_VIRTUAL_DISPLAY_SLOT` 自动分配空闲槽位以支持多块虚拟屏并存）。
      */
     suspend fun `createVirtualDisplay`(`width`: kotlin.Int, `height`: kotlin.Int, `refreshHz`: kotlin.Int)
     
@@ -5345,6 +5539,11 @@ public interface MobileRemoteSessionInterface {
      * 解绑宿主侧硬件视频帧接收器（退后台或视图销毁时同步调用，幂等且锁外安全释放）。
      */
     fun `detachVideoSink`()
+    
+    /**
+     * 在活跃远控会话上执行 1.5s 无感白话链路诊断，输出 8 分支归因、直连规则与双角色 AI 排障提示词。
+     */
+    suspend fun `diagnoseSessionLink`(): MobileLinkDiagnosis
     
     /**
      * 优雅退出远控会话：停硬解、释放修饰键、拔除自适应虚拟屏、按需锁屏并关闭 QUIC 连接。
@@ -5360,6 +5559,11 @@ public interface MobileRemoteSessionInterface {
      * 在活跃远控会话内枚举远端电脑已安装应用列表。
      */
     suspend fun `listRemoteApps`(): List<MobileRemoteAppItem>
+    
+    /**
+     * 在活跃远控会话内枚举增强应用目录（V2：含英文名、运行态与窗口标题，旧版被控端平滑降级 V1）。
+     */
+    suspend fun `listRemoteAppsV2`(): List<MobileRemoteAppItem>
     
     /**
      * 返回与 JNI `NnDeskNativeBridge` 绑定的安全整数句柄。
@@ -5393,6 +5597,11 @@ public interface MobileRemoteSessionInterface {
      * 避免只读观看会话越权触发被控端 UAC 提权弹窗。
      */
     suspend fun `requestInputElevation`()
+    
+    /**
+     * 一键强制还原被控端全部被视口调整过的窗口几何尺寸、最大化态与字号缩放。
+     */
+    suspend fun `restoreAllRemoteWindows`()
     
     /**
      * 将手机剪贴板文本同步发送至远端电脑。
@@ -5470,7 +5679,7 @@ public interface MobileRemoteSessionInterface {
     suspend fun `setDisplayDpiScale`(`displayId`: kotlin.Int, `scalePercent`: kotlin.Int)
     
     /**
-     * 切换本次会话「强制安全中转（Relay）」。
+     * 切换本次会话「强制安全中转（Relay）」，同步锁死底层 Iroh Endpoint 出站拨号策略。
      */
     suspend fun `setForceRelay`(`enabled`: kotlin.Boolean)
     
@@ -5488,6 +5697,11 @@ public interface MobileRemoteSessionInterface {
      * 开关手机麦克风 Opus 语音上行透传。
      */
     suspend fun `setMicPassthrough`(`enabled`: kotlin.Boolean)
+    
+    /**
+     * 开关或更新原物理屏免驱动「单窗就地自适应」（在 macOS 与未装虚拟屏驱动的 Windows 主机上均 100% 可用）。
+     */
+    suspend fun `setMobileWindowFit`(`enabled`: kotlin.Boolean, `canvasWidthPt`: kotlin.Int, `canvasHeightPt`: kotlin.Int, `devicePixelRatioX100`: kotlin.Int, `isTablet`: kotlin.Boolean)
     
     /**
      * 开关被控端全屏防窥隐私黑屏幕布。
@@ -5623,6 +5837,32 @@ open class MobileRemoteSession: Disposable, AutoCloseable, MobileRemoteSessionIn
 
     
     /**
+     * 步进调整被控端活动窗口字号缩放（`delta < 0` 缩小 `A-`、`delta > 0` 放大 `A+`、`delta == 0` 归零回 `100%`）。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `adjustRemoteFontZoom`(`delta`: kotlin.Int) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_adjust_remote_font_zoom(
+                uniffiHandle,
+                
+        FfiConverterInt.lower(`delta`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_void(future) },
+        // lift function
+        { },
+        
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * 绑定宿主侧硬件视频帧接收器（如 iOS `VideoToolbox` / `AVSampleBufferVideoRenderer`），立即触发免节流 IDR 恢复。
      */override fun `attachVideoSink`(`sink`: MobileVideoFrameSink)
         = 
@@ -5639,7 +5879,7 @@ open class MobileRemoteSession: Disposable, AutoCloseable, MobileRemoteSessionIn
 
     
     /**
-     * 手动新增一块扩展虚拟显示器。
+     * 手动新增一块扩展虚拟显示器（使用 `AUTO_VIRTUAL_DISPLAY_SLOT` 自动分配空闲槽位以支持多块虚拟屏并存）。
      */
     @Throws(MobileException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5694,6 +5934,30 @@ open class MobileRemoteSession: Disposable, AutoCloseable, MobileRemoteSessionIn
     }
     
     
+
+    
+    /**
+     * 在活跃远控会话上执行 1.5s 无感白话链路诊断，输出 8 分支归因、直连规则与双角色 AI 排障提示词。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `diagnoseSessionLink`() : MobileLinkDiagnosis {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_diagnose_session_link(
+                uniffiHandle,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeMobileLinkDiagnosis.lift(it) },
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
 
     
     /**
@@ -5757,6 +6021,30 @@ open class MobileRemoteSession: Disposable, AutoCloseable, MobileRemoteSessionIn
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_list_remote_apps(
+                uniffiHandle,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeMobileRemoteAppItem.lift(it) },
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 在活跃远控会话内枚举增强应用目录（V2：含英文名、运行态与窗口标题，旧版被控端平滑降级 V1）。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `listRemoteAppsV2`() : List<MobileRemoteAppItem> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_list_remote_apps_v2(
                 uniffiHandle,
                 
             )
@@ -5890,6 +6178,31 @@ open class MobileRemoteSession: Disposable, AutoCloseable, MobileRemoteSessionIn
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_request_input_elevation(
+                uniffiHandle,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_void(future) },
+        // lift function
+        { },
+        
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 一键强制还原被控端全部被视口调整过的窗口几何尺寸、最大化态与字号缩放。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `restoreAllRemoteWindows`() {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_restore_all_remote_windows(
                 uniffiHandle,
                 
             )
@@ -6214,7 +6527,7 @@ open class MobileRemoteSession: Disposable, AutoCloseable, MobileRemoteSessionIn
 
     
     /**
-     * 切换本次会话「强制安全中转（Relay）」。
+     * 切换本次会话「强制安全中转（Relay）」，同步锁死底层 Iroh Endpoint 出站拨号策略。
      */
     @Throws(MobileException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -6303,6 +6616,36 @@ open class MobileRemoteSession: Disposable, AutoCloseable, MobileRemoteSessionIn
                 uniffiHandle,
                 
         FfiConverterBoolean.lower(`enabled`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_nndesk_mobile_core_rust_future_free_void(future) },
+        // lift function
+        { },
+        
+        // Error FFI converter
+        MobileException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * 开关或更新原物理屏免驱动「单窗就地自适应」（在 macOS 与未装虚拟屏驱动的 Windows 主机上均 100% 可用）。
+     */
+    @Throws(MobileException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `setMobileWindowFit`(`enabled`: kotlin.Boolean, `canvasWidthPt`: kotlin.Int, `canvasHeightPt`: kotlin.Int, `devicePixelRatioX100`: kotlin.Int, `isTablet`: kotlin.Boolean) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_nndesk_mobile_core_fn_method_mobileremotesession_set_mobile_window_fit(
+                uniffiHandle,
+                
+        FfiConverterBoolean.lower(`enabled`),
+        FfiConverterInt.lower(`canvasWidthPt`),
+        FfiConverterInt.lower(`canvasHeightPt`),
+        FfiConverterInt.lower(`devicePixelRatioX100`),
+        FfiConverterBoolean.lower(`isTablet`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_nndesk_mobile_core_rust_future_poll_void(future, callback, continuation) },
@@ -9330,6 +9673,180 @@ public object FfiConverterTypeMobileHostCapabilities: FfiConverterRustBuffer<Mob
 
 
 /**
+ * 移动端一键无感白话链路诊断完整输出（供控制中心连接头栏与「我的」页直接渲染与复制）。
+ */
+data class MobileLinkDiagnosis (
+    var `cause`: MobileLinkRootCause
+    , 
+    var `level`: MobileDiagHealthLevel
+    , 
+    var `qualityVerdict`: MobileLinkQualityVerdict
+    , 
+    var `headline`: kotlin.String
+    , 
+    var `detail`: kotlin.String
+    , 
+    var `suggestGuides`: kotlin.Boolean
+    , 
+    var `pathMode`: MobileLinkPathMode
+    , 
+    var `remoteAddr`: kotlin.String?
+    , 
+    var `localAddr`: kotlin.String?
+    , 
+    var `rttAvgMs`: kotlin.Int
+    , 
+    var `rttMinMs`: kotlin.Int
+    , 
+    var `rttMaxMs`: kotlin.Int
+    , 
+    var `jitterMs`: kotlin.Int
+    , 
+    var `uplinkMbps`: kotlin.Float
+    , 
+    var `downlinkMbps`: kotlin.Float
+    , 
+    var `lossPercent`: kotlin.Float
+    , 
+    var `sameLanMdnsMissed`: kotlin.Boolean
+    , 
+    var `localEnv`: MobilePeerNetEnv
+    , 
+    var `remoteEnv`: MobilePeerNetEnv
+    , 
+    /**
+     * Clash / Clash Verge / Mihomo `DIRECT` + `fake-ip-filter` 完整规则片段。
+     */
+    var `clashMihomoRules`: kotlin.String
+    , 
+    /**
+     * 单独的 Clash `dns.fake-ip-filter` 列表片段。
+     */
+    var `clashFakeIpFilter`: kotlin.String
+    , 
+    /**
+     * Surge / Loon 直连规则片段。
+     */
+    var `surgeRules`: kotlin.String
+    , 
+    /**
+     * sing-box JSON 直连规则片段。
+     */
+    var `singBoxRules`: kotlin.String
+    , 
+    /**
+     * 面向带文件/终端权限 AI Agent 的「先备份再自动改配并验证」排障提示词。
+     */
+    var `aiAgentPrompt`: kotlin.String
+    , 
+    /**
+     * 面向 ChatGPT / Claude / DeepSeek 对话助手的分步排障向导提示词。
+     */
+    var `aiChatPrompt`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileLinkDiagnosis: FfiConverterRustBuffer<MobileLinkDiagnosis> {
+    override fun read(buf: ByteBuffer): MobileLinkDiagnosis {
+        return MobileLinkDiagnosis(
+            FfiConverterTypeMobileLinkRootCause.read(buf),
+            FfiConverterTypeMobileDiagHealthLevel.read(buf),
+            FfiConverterTypeMobileLinkQualityVerdict.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterTypeMobileLinkPathMode.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterTypeMobilePeerNetEnv.read(buf),
+            FfiConverterTypeMobilePeerNetEnv.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileLinkDiagnosis) = (
+            FfiConverterTypeMobileLinkRootCause.allocationSize(value.`cause`) +
+            FfiConverterTypeMobileDiagHealthLevel.allocationSize(value.`level`) +
+            FfiConverterTypeMobileLinkQualityVerdict.allocationSize(value.`qualityVerdict`) +
+            FfiConverterString.allocationSize(value.`headline`) +
+            FfiConverterString.allocationSize(value.`detail`) +
+            FfiConverterBoolean.allocationSize(value.`suggestGuides`) +
+            FfiConverterTypeMobileLinkPathMode.allocationSize(value.`pathMode`) +
+            FfiConverterOptionalString.allocationSize(value.`remoteAddr`) +
+            FfiConverterOptionalString.allocationSize(value.`localAddr`) +
+            FfiConverterInt.allocationSize(value.`rttAvgMs`) +
+            FfiConverterInt.allocationSize(value.`rttMinMs`) +
+            FfiConverterInt.allocationSize(value.`rttMaxMs`) +
+            FfiConverterInt.allocationSize(value.`jitterMs`) +
+            FfiConverterFloat.allocationSize(value.`uplinkMbps`) +
+            FfiConverterFloat.allocationSize(value.`downlinkMbps`) +
+            FfiConverterFloat.allocationSize(value.`lossPercent`) +
+            FfiConverterBoolean.allocationSize(value.`sameLanMdnsMissed`) +
+            FfiConverterTypeMobilePeerNetEnv.allocationSize(value.`localEnv`) +
+            FfiConverterTypeMobilePeerNetEnv.allocationSize(value.`remoteEnv`) +
+            FfiConverterString.allocationSize(value.`clashMihomoRules`) +
+            FfiConverterString.allocationSize(value.`clashFakeIpFilter`) +
+            FfiConverterString.allocationSize(value.`surgeRules`) +
+            FfiConverterString.allocationSize(value.`singBoxRules`) +
+            FfiConverterString.allocationSize(value.`aiAgentPrompt`) +
+            FfiConverterString.allocationSize(value.`aiChatPrompt`)
+    )
+
+    override fun write(value: MobileLinkDiagnosis, buf: ByteBuffer) {
+            FfiConverterTypeMobileLinkRootCause.write(value.`cause`, buf)
+            FfiConverterTypeMobileDiagHealthLevel.write(value.`level`, buf)
+            FfiConverterTypeMobileLinkQualityVerdict.write(value.`qualityVerdict`, buf)
+            FfiConverterString.write(value.`headline`, buf)
+            FfiConverterString.write(value.`detail`, buf)
+            FfiConverterBoolean.write(value.`suggestGuides`, buf)
+            FfiConverterTypeMobileLinkPathMode.write(value.`pathMode`, buf)
+            FfiConverterOptionalString.write(value.`remoteAddr`, buf)
+            FfiConverterOptionalString.write(value.`localAddr`, buf)
+            FfiConverterInt.write(value.`rttAvgMs`, buf)
+            FfiConverterInt.write(value.`rttMinMs`, buf)
+            FfiConverterInt.write(value.`rttMaxMs`, buf)
+            FfiConverterInt.write(value.`jitterMs`, buf)
+            FfiConverterFloat.write(value.`uplinkMbps`, buf)
+            FfiConverterFloat.write(value.`downlinkMbps`, buf)
+            FfiConverterFloat.write(value.`lossPercent`, buf)
+            FfiConverterBoolean.write(value.`sameLanMdnsMissed`, buf)
+            FfiConverterTypeMobilePeerNetEnv.write(value.`localEnv`, buf)
+            FfiConverterTypeMobilePeerNetEnv.write(value.`remoteEnv`, buf)
+            FfiConverterString.write(value.`clashMihomoRules`, buf)
+            FfiConverterString.write(value.`clashFakeIpFilter`, buf)
+            FfiConverterString.write(value.`surgeRules`, buf)
+            FfiConverterString.write(value.`singBoxRules`, buf)
+            FfiConverterString.write(value.`aiAgentPrompt`, buf)
+            FfiConverterString.write(value.`aiChatPrompt`, buf)
+    }
+}
+
+
+
+/**
  * 手机本机 `127.0.0.1` 端口可用性检测与智能冲突规避推荐结果。
  */
 data class MobileLocalPortCheck (
@@ -9463,6 +9980,77 @@ public object FfiConverterTypeMobileParsedAssistInput: FfiConverterRustBuffer<Mo
             FfiConverterOptionalString.write(value.`relayUrl`, buf)
             FfiConverterOptionalString.write(value.`extractedPin`, buf)
             FfiConverterOptionalString.write(value.`errorMessage`, buf)
+    }
+}
+
+
+
+/**
+ * 单端（手机本机或被控电脑）网络与采集环境快照。
+ */
+data class MobilePeerNetEnv (
+    var `natKind`: MobileNatTopologyKind
+    , 
+    var `natLabelZh`: kotlin.String
+    , 
+    var `hasGlobalIpv6`: kotlin.Boolean
+    , 
+    var `tunInterface`: kotlin.String?
+    , 
+    var `proxyDetected`: kotlin.Boolean
+    , 
+    var `hwEncode`: kotlin.Boolean
+    , 
+    var `captureBackend`: kotlin.String
+    , 
+    var `missingPermissions`: List<kotlin.String>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobilePeerNetEnv: FfiConverterRustBuffer<MobilePeerNetEnv> {
+    override fun read(buf: ByteBuffer): MobilePeerNetEnv {
+        return MobilePeerNetEnv(
+            FfiConverterTypeMobileNatTopologyKind.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobilePeerNetEnv) = (
+            FfiConverterTypeMobileNatTopologyKind.allocationSize(value.`natKind`) +
+            FfiConverterString.allocationSize(value.`natLabelZh`) +
+            FfiConverterBoolean.allocationSize(value.`hasGlobalIpv6`) +
+            FfiConverterOptionalString.allocationSize(value.`tunInterface`) +
+            FfiConverterBoolean.allocationSize(value.`proxyDetected`) +
+            FfiConverterBoolean.allocationSize(value.`hwEncode`) +
+            FfiConverterString.allocationSize(value.`captureBackend`) +
+            FfiConverterSequenceString.allocationSize(value.`missingPermissions`)
+    )
+
+    override fun write(value: MobilePeerNetEnv, buf: ByteBuffer) {
+            FfiConverterTypeMobileNatTopologyKind.write(value.`natKind`, buf)
+            FfiConverterString.write(value.`natLabelZh`, buf)
+            FfiConverterBoolean.write(value.`hasGlobalIpv6`, buf)
+            FfiConverterOptionalString.write(value.`tunInterface`, buf)
+            FfiConverterBoolean.write(value.`proxyDetected`, buf)
+            FfiConverterBoolean.write(value.`hwEncode`, buf)
+            FfiConverterString.write(value.`captureBackend`, buf)
+            FfiConverterSequenceString.write(value.`missingPermissions`, buf)
     }
 }
 
@@ -9678,11 +10266,11 @@ public object FfiConverterTypeMobileRecentPeer: FfiConverterRustBuffer<MobileRec
 
 
 /**
- * 远端受控电脑可快速启动的已安装桌面应用或自定义启动项。
+ * 远端受控电脑可快速启动的已安装桌面应用或自定义启动项（V2 兼容扩展英文名、运行态与可见窗口标题）。
  */
 data class MobileRemoteAppItem (
     /**
-     * 应用展示名称（如 `"Visual Studio Code"`）。
+     * 应用展示名称（如 `"微信"` 或 `"Visual Studio Code"`）。
      */
     var `name`: kotlin.String
     , 
@@ -9700,6 +10288,21 @@ data class MobileRemoteAppItem (
      * 可选启动命令行参数列表。
      */
     var `args`: List<kotlin.String> = listOf() 
+    , 
+    /**
+     * 可选英文原名（如 macOS `en.lproj` `"WeChat"`），供中英文联合检索。
+     */
+    var `englishName`: kotlin.String? = null 
+    , 
+    /**
+     * 当前是否正在远端电脑运行（供 UI 展示「运行中」徽标并置顶）。
+     */
+    var `isRunning`: kotlin.Boolean = false 
+    , 
+    /**
+     * 当前可见顶层窗口标题列表（支持按打开的文档/项目名搜索定位应用）。
+     */
+    var `windowTitles`: List<kotlin.String> = listOf() 
     
 ){
     
@@ -9720,6 +10323,9 @@ public object FfiConverterTypeMobileRemoteAppItem: FfiConverterRustBuffer<Mobile
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
         )
     }
 
@@ -9727,7 +10333,10 @@ public object FfiConverterTypeMobileRemoteAppItem: FfiConverterRustBuffer<Mobile
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterString.allocationSize(value.`executablePath`) +
             FfiConverterOptionalString.allocationSize(value.`iconKey`) +
-            FfiConverterSequenceString.allocationSize(value.`args`)
+            FfiConverterSequenceString.allocationSize(value.`args`) +
+            FfiConverterOptionalString.allocationSize(value.`englishName`) +
+            FfiConverterBoolean.allocationSize(value.`isRunning`) +
+            FfiConverterSequenceString.allocationSize(value.`windowTitles`)
     )
 
     override fun write(value: MobileRemoteAppItem, buf: ByteBuffer) {
@@ -9735,6 +10344,9 @@ public object FfiConverterTypeMobileRemoteAppItem: FfiConverterRustBuffer<Mobile
             FfiConverterString.write(value.`executablePath`, buf)
             FfiConverterOptionalString.write(value.`iconKey`, buf)
             FfiConverterSequenceString.write(value.`args`, buf)
+            FfiConverterOptionalString.write(value.`englishName`, buf)
+            FfiConverterBoolean.write(value.`isRunning`, buf)
+            FfiConverterSequenceString.write(value.`windowTitles`, buf)
     }
 }
 
@@ -9919,6 +10531,31 @@ data class MobileSessionSnapshot (
     var `adjustmentReasons`: List<kotlin.String>
     , 
     var `lastError`: kotlin.String?
+    , 
+    /**
+     * 原物理屏免驱动「单窗就地自适应」用户开关状态。
+     */
+    var `mobileWindowFitEnabled`: kotlin.Boolean = false 
+    , 
+    /**
+     * 被控端当前是否正对活动窗口生效几何适配。
+     */
+    var `mobileWindowFitActive`: kotlin.Boolean = false 
+    , 
+    /**
+     * 宿主机前是否有人手动拖拽了窗口（已自动让出控制权）。
+     */
+    var `mobileWindowFitUserOverridden`: kotlin.Boolean = false 
+    , 
+    /**
+     * 被控端回传的窗口适配状态说明或未授权辅助功能提示。
+     */
+    var `mobileWindowFitDetail`: kotlin.String? = null 
+    , 
+    /**
+     * 当前累计注入的远端字号缩放步数（`0` 表示 `100%`）。
+     */
+    var `remoteFontZoomSteps`: kotlin.Int = 0 
     
 ){
     
@@ -9961,6 +10598,11 @@ public object FfiConverterTypeMobileSessionSnapshot: FfiConverterRustBuffer<Mobi
             FfiConverterTypeMobileTelemetry.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterInt.read(buf),
         )
     }
 
@@ -9990,7 +10632,12 @@ public object FfiConverterTypeMobileSessionSnapshot: FfiConverterRustBuffer<Mobi
             FfiConverterTypeMobileHostCapabilities.allocationSize(value.`capabilities`) +
             FfiConverterTypeMobileTelemetry.allocationSize(value.`telemetry`) +
             FfiConverterSequenceString.allocationSize(value.`adjustmentReasons`) +
-            FfiConverterOptionalString.allocationSize(value.`lastError`)
+            FfiConverterOptionalString.allocationSize(value.`lastError`) +
+            FfiConverterBoolean.allocationSize(value.`mobileWindowFitEnabled`) +
+            FfiConverterBoolean.allocationSize(value.`mobileWindowFitActive`) +
+            FfiConverterBoolean.allocationSize(value.`mobileWindowFitUserOverridden`) +
+            FfiConverterOptionalString.allocationSize(value.`mobileWindowFitDetail`) +
+            FfiConverterInt.allocationSize(value.`remoteFontZoomSteps`)
     )
 
     override fun write(value: MobileSessionSnapshot, buf: ByteBuffer) {
@@ -10020,6 +10667,11 @@ public object FfiConverterTypeMobileSessionSnapshot: FfiConverterRustBuffer<Mobi
             FfiConverterTypeMobileTelemetry.write(value.`telemetry`, buf)
             FfiConverterSequenceString.write(value.`adjustmentReasons`, buf)
             FfiConverterOptionalString.write(value.`lastError`, buf)
+            FfiConverterBoolean.write(value.`mobileWindowFitEnabled`, buf)
+            FfiConverterBoolean.write(value.`mobileWindowFitActive`, buf)
+            FfiConverterBoolean.write(value.`mobileWindowFitUserOverridden`, buf)
+            FfiConverterOptionalString.write(value.`mobileWindowFitDetail`, buf)
+            FfiConverterInt.write(value.`remoteFontZoomSteps`, buf)
     }
 }
 
@@ -10134,6 +10786,36 @@ data class MobileTelemetry (
     var `codecName`: kotlin.String
     , 
     var `hwAccelerated`: kotlin.Boolean
+    , 
+    /**
+     * 当前活跃路径的对端 IP 或中继主机名。
+     */
+    var `remoteAddr`: kotlin.String? = null 
+    , 
+    /**
+     * 与当前活跃路径作用域匹配的手机本机出口 IP。
+     */
+    var `localAddr`: kotlin.String? = null 
+    , 
+    /**
+     * 相邻 RTT 样本一阶差分抖动（ms）。
+     */
+    var `jitterMs`: kotlin.Int = 0 
+    , 
+    /**
+     * 手机上行实测发送码率（kbps）。
+     */
+    var `txBitrateKbps`: kotlin.Int = 0 
+    , 
+    /**
+     * 被控端真实硬件编码状态（旧版对端未上报时为 `None`）。
+     */
+    var `hostHwEncode`: kotlin.Boolean? = null 
+    , 
+    /**
+     * 被控端屏幕采集后端名称（如 `DXGI` / `WGC` / `SCK`）。
+     */
+    var `captureBackend`: kotlin.String? = null 
     
 ){
     
@@ -10160,6 +10842,12 @@ public object FfiConverterTypeMobileTelemetry: FfiConverterRustBuffer<MobileTele
             FfiConverterFloat.read(buf),
             FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterOptionalBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -10173,7 +10861,13 @@ public object FfiConverterTypeMobileTelemetry: FfiConverterRustBuffer<MobileTele
             FfiConverterFloat.allocationSize(value.`frameDelayMs`) +
             FfiConverterFloat.allocationSize(value.`packetLossPct`) +
             FfiConverterString.allocationSize(value.`codecName`) +
-            FfiConverterBoolean.allocationSize(value.`hwAccelerated`)
+            FfiConverterBoolean.allocationSize(value.`hwAccelerated`) +
+            FfiConverterOptionalString.allocationSize(value.`remoteAddr`) +
+            FfiConverterOptionalString.allocationSize(value.`localAddr`) +
+            FfiConverterInt.allocationSize(value.`jitterMs`) +
+            FfiConverterInt.allocationSize(value.`txBitrateKbps`) +
+            FfiConverterOptionalBoolean.allocationSize(value.`hostHwEncode`) +
+            FfiConverterOptionalString.allocationSize(value.`captureBackend`)
     )
 
     override fun write(value: MobileTelemetry, buf: ByteBuffer) {
@@ -10187,6 +10881,12 @@ public object FfiConverterTypeMobileTelemetry: FfiConverterRustBuffer<MobileTele
             FfiConverterFloat.write(value.`packetLossPct`, buf)
             FfiConverterString.write(value.`codecName`, buf)
             FfiConverterBoolean.write(value.`hwAccelerated`, buf)
+            FfiConverterOptionalString.write(value.`remoteAddr`, buf)
+            FfiConverterOptionalString.write(value.`localAddr`, buf)
+            FfiConverterInt.write(value.`jitterMs`, buf)
+            FfiConverterInt.write(value.`txBitrateKbps`, buf)
+            FfiConverterOptionalBoolean.write(value.`hostHwEncode`, buf)
+            FfiConverterOptionalString.write(value.`captureBackend`, buf)
     }
 }
 
@@ -10781,6 +11481,44 @@ public object FfiConverterTypeMobileDeviceStatus: FfiConverterRustBuffer<MobileD
 
 
 /**
+ * 链路诊断健康等级。
+ */
+
+enum class MobileDiagHealthLevel {
+    
+    GOOD,
+    WARNING,
+    CRITICAL;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileDiagHealthLevel: FfiConverterRustBuffer<MobileDiagHealthLevel> {
+    override fun read(buf: ByteBuffer) = try {
+        MobileDiagHealthLevel.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: MobileDiagHealthLevel) = 4UL
+
+    override fun write(value: MobileDiagHealthLevel, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * 设备发现或同步来源分类。
  */
 
@@ -11212,6 +11950,129 @@ public object FfiConverterTypeMobileInteractionMode: FfiConverterRustBuffer<Mobi
 
 
 /**
+ * 链路实际传输路径模式。
+ */
+
+enum class MobileLinkPathMode {
+    
+    LAN,
+    DIRECT_IPV4,
+    DIRECT_IPV6,
+    RELAY,
+    UNKNOWN;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileLinkPathMode: FfiConverterRustBuffer<MobileLinkPathMode> {
+    override fun read(buf: ByteBuffer) = try {
+        MobileLinkPathMode.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: MobileLinkPathMode) = 4UL
+
+    override fun write(value: MobileLinkPathMode, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * 时延/抖动/带宽质量评价等级。
+ */
+
+enum class MobileLinkQualityVerdict {
+    
+    GOOD,
+    SEVERE_JITTER_OR_LOSS,
+    HIGH_LATENCY,
+    LOW_BANDWIDTH;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileLinkQualityVerdict: FfiConverterRustBuffer<MobileLinkQualityVerdict> {
+    override fun read(buf: ByteBuffer) = try {
+        MobileLinkQualityVerdict.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: MobileLinkQualityVerdict) = 4UL
+
+    override fun write(value: MobileLinkQualityVerdict, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * 8 分支优先级链路归因根因枚举。
+ */
+
+enum class MobileLinkRootCause {
+    
+    DIRECT_HEALTHY,
+    SAME_LAN_MISSED,
+    LOCAL_TUN_HIJACK,
+    REMOTE_TUN_HIJACK,
+    IPV6_FIREWALL_BLOCKED,
+    UDP_BLOCKED,
+    BOTH_SYMMETRIC_NAT,
+    SINGLE_SYMMETRIC_NAT,
+    CGNAT_WITHOUT_IPV6;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileLinkRootCause: FfiConverterRustBuffer<MobileLinkRootCause> {
+    override fun read(buf: ByteBuffer) = try {
+        MobileLinkRootCause.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: MobileLinkRootCause) = 4UL
+
+    override fun write(value: MobileLinkRootCause, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * 鼠标按键枚举。
  */
 
@@ -11243,6 +12104,45 @@ public object FfiConverterTypeMobileMouseButton: FfiConverterRustBuffer<MobileMo
     override fun allocationSize(value: MobileMouseButton) = 4UL
 
     override fun write(value: MobileMouseButton, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * 单端 NAT 拓扑类型。
+ */
+
+enum class MobileNatTopologyKind {
+    
+    CONE,
+    SYMMETRIC,
+    UDP_BLOCKED,
+    UNKNOWN;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileNatTopologyKind: FfiConverterRustBuffer<MobileNatTopologyKind> {
+    override fun read(buf: ByteBuffer) = try {
+        MobileNatTopologyKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: MobileNatTopologyKind) = 4UL
+
+    override fun write(value: MobileNatTopologyKind, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -12255,6 +13155,24 @@ public object FfiConverterSequenceTypeMobileTransferItem: FfiConverterRustBuffer
     
         
         FfiConverterString.lower(`keyName`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * 使用纯 Rust 零依赖拼音/首字母/英文名/窗口标题联合匹配引擎过滤远端应用列表，并保持运行中应用稳定置顶。
+         *
+         * 设计原因与约束：直接委托 `nndesk_domain::pinyin::matches_app_query`（支持中文全拼如 `weixin`、
+         * 首字母如 `wx`、多音字 DP、大小写不敏感英文与活动窗口标题），双端 UI 零第三方拼音库依赖。
+         */ fun `filterRemoteAppsQuery`(`apps`: List<MobileRemoteAppItem>, `query`: kotlin.String): List<MobileRemoteAppItem> {
+            return FfiConverterSequenceTypeMobileRemoteAppItem.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_nndesk_mobile_core_fn_func_filter_remote_apps_query(
+    
+        
+        FfiConverterSequenceTypeMobileRemoteAppItem.lower(`apps`),
+        FfiConverterString.lower(`query`),_status)
 }
     )
     }

@@ -1,0 +1,204 @@
+//! 移动端纯主控可热重绑传输枢纽（`MobileTransportHub`）：
+//! - 封装 `RwLock<Arc<IrohTransportEndpoint>>` 实现 `TransportEndpoint`，无条件锁定 `accept_incoming = false`；
+//! - 在移动网络切换（Wi-Fi ↔ 5G）时以原 Ed25519 私钥原地重绑全新 UDP 端点并热重挂 mDNS。
+//!
+//! @author kongweiguang
+
+use std::{
+    sync::{Arc, RwLock},
+    time::{Duration, Instant},
+};
+
+use nndesk_application::{
+    AppError, ShutdownDeadline,
+    ports::transport::{PeerAddress, PeerTransport, RelayPolicy, TransportEndpoint},
+};
+use nndesk_domain::{EndpointIdentity, PeerNetEnvSnapshot};
+use nndesk_transport::{
+    CustomRelayHint, EndpointConfig, IrohTransportEndpoint, LanDiscoveryConfig, MdnsLanDiscovery,
+};
+use tokio::sync::Mutex as AsyncMutex;
+
+/// 移动端纯主控 `EndpointConfig` 统一构造器：无条件锁定 `accept_incoming = false`！
+pub fn build_viewer_only_endpoint_config(
+    secret_key: [u8; 32],
+    relay_policy: RelayPolicy,
+    custom_hint: CustomRelayHint,
+) -> EndpointConfig {
+    let mut cfg = EndpointConfig::default()
+        .with_secret_key(secret_key)
+        .with_relay_policy(relay_policy)
+        .with_custom_relay_hint(custom_hint)
+        .with_mdns(false)
+        .with_online_timeout(Duration::from_millis(2_500))
+        .with_strict_online_check(false);
+    cfg.accept_incoming = false;
+    cfg
+}
+
+/// 支持 Wi-Fi ↔ 5G 无缝热重绑与按需 mDNS 开关的移动端传输枢纽（实现 `TransportEndpoint`）。
+pub struct MobileTransportHub {
+    secret_key: [u8; 32],
+    local_id: EndpointIdentity,
+    active_endpoint: RwLock<Arc<IrohTransportEndpoint>>,
+    rebind_lock: AsyncMutex<()>,
+    lan_discovery: AsyncMutex<Option<Arc<MdnsLanDiscovery>>>,
+}
+
+impl MobileTransportHub {
+    /// 以持久 Ed25519 节点私钥启动纯主控传输端点（默认关闭 mDNS，仅在页面请求时挂载）。
+    pub async fn bind_initial(
+        secret_key: [u8; 32],
+        relay_policy: RelayPolicy,
+        custom_hint: CustomRelayHint,
+    ) -> Result<Arc<Self>, AppError> {
+        let cfg = build_viewer_only_endpoint_config(secret_key, relay_policy, custom_hint);
+        let endpoint = Arc::new(IrohTransportEndpoint::bind(cfg).await?);
+        let local_id = endpoint.local_endpoint_id();
+        Ok(Arc::new(Self {
+            secret_key,
+            local_id,
+            active_endpoint: RwLock::new(endpoint),
+            rebind_lock: AsyncMutex::new(()),
+            lan_discovery: AsyncMutex::new(None),
+        }))
+    }
+
+    /// 返回当前活跃的底层 `IrohTransportEndpoint` 引用。
+    pub fn current_transport(&self) -> Arc<IrohTransportEndpoint> {
+        self.active_endpoint
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// 采样当前本机 `PeerAddress`（含直连 IP 与活跃中继 URL）。
+    pub fn local_peer_address(&self) -> PeerAddress {
+        self.current_transport()
+            .local_peer_address()
+            .unwrap_or_else(|_| PeerAddress::from_endpoint(self.local_id.clone()))
+    }
+
+    /// 返回可读中继连接诊断摘要。
+    pub fn relay_summary(&self) -> String {
+        let snap = self.current_transport().relay_connection_snapshot();
+        match (snap.connected, snap.home_relay_url) {
+            (true, Some(url)) => format!(
+                "connected ({url}, pub_addrs={})",
+                snap.observed_public_addrs
+            ),
+            (false, Some(url)) => format!("reconnecting ({url})"),
+            _ => format!("direct/minimal (pub_addrs={})", snap.observed_public_addrs),
+        }
+    }
+
+    /// 动态启用或释放被动局域网 mDNS 发现（`advertise = false`，绝不将手机广播为受控主机）。
+    pub async fn set_lan_discovery_enabled(&self, enabled: bool) -> Result<(), AppError> {
+        let mut guard = self.lan_discovery.lock().await;
+        if enabled {
+            if guard.is_none() {
+                let current = self.current_transport();
+                let mdns =
+                    MdnsLanDiscovery::attach_to_transport(&current, LanDiscoveryConfig::default())
+                        .await?;
+                *guard = Some(mdns);
+            }
+        } else if let Some(existing) = guard.take() {
+            drop(existing);
+        }
+        Ok(())
+    }
+
+    /// 读取当前局域网 mDNS 已发现的附近受控电脑列表（未开启 mDNS 时返回空列表）。
+    pub async fn discovered_lan_peers(
+        &self,
+    ) -> Vec<nndesk_application::ports::transport::DiscoveredLanPeer> {
+        let maybe_mdns = self.lan_discovery.lock().await.clone();
+        match maybe_mdns {
+            Some(mdns) => mdns.discovered_peers_at(Instant::now()),
+            None => Vec::new(),
+        }
+    }
+
+    /// 响应网络切换或中继策略变更：以完全相同的 `secret_key` 绑定新 UDP 套接字并热重挂 mDNS（若处于开启态）。
+    pub async fn force_rebind(
+        &self,
+        relay_policy: RelayPolicy,
+        custom_hint: CustomRelayHint,
+    ) -> Result<(), AppError> {
+        let _guard = self.rebind_lock.lock().await;
+        let mut cfg = build_viewer_only_endpoint_config(self.secret_key, relay_policy, custom_hint);
+        cfg.online_timeout = Duration::from_millis(1_500);
+        let next = Arc::new(IrohTransportEndpoint::bind(cfg).await?);
+
+        if let Some(mdns) = self.lan_discovery.lock().await.as_ref()
+            && let Ok(raw_ep) = next.current_endpoint()
+        {
+            mdns.reattach_endpoint(raw_ep);
+        }
+
+        let prev = {
+            let mut slot = self
+                .active_endpoint
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            std::mem::replace(&mut *slot, next)
+        };
+        let deadline = ShutdownDeadline::from_timeout(Duration::from_secs(2));
+        let _ = prev.shutdown(deadline.as_instant()).await;
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl TransportEndpoint for MobileTransportHub {
+    fn local_endpoint_id(&self) -> EndpointIdentity {
+        self.local_id.clone()
+    }
+
+    fn local_direct_addrs(&self) -> Vec<String> {
+        <IrohTransportEndpoint as TransportEndpoint>::local_direct_addrs(
+            self.current_transport().as_ref(),
+        )
+    }
+
+    fn local_net_env_snapshot(&self) -> PeerNetEnvSnapshot {
+        <IrohTransportEndpoint as TransportEndpoint>::local_net_env_snapshot(
+            self.current_transport().as_ref(),
+        )
+    }
+
+    async fn apply_relay_policy(&self, policy: RelayPolicy) -> Result<(), AppError> {
+        let current = self.current_transport();
+        // 保留当前已生效的自定义 QAD 端口与证书固定提示，避免经由 trait 方法更新策略时清空 CustomRelayHint。
+        let preserved_hint = if matches!(policy, RelayPolicy::Custom(_)) {
+            current.custom_relay_hint()
+        } else {
+            CustomRelayHint::default()
+        };
+        current
+            .apply_relay_policy_with_hint(policy, preserved_hint)
+            .await
+    }
+
+    async fn connect(
+        &self,
+        target: PeerAddress,
+        deadline: Instant,
+    ) -> Result<Box<dyn PeerTransport>, AppError> {
+        self.current_transport().connect(target, deadline).await
+    }
+
+    async fn accept(&self) -> Result<Box<dyn PeerTransport>, AppError> {
+        Err(AppError::PermissionDenied(
+            "移动端纯主控节点严格禁用入站被控连接 (accept_incoming = false)".to_owned(),
+        ))
+    }
+
+    async fn shutdown(&self, deadline: Instant) -> Result<(), AppError> {
+        if let Some(mdns) = self.lan_discovery.lock().await.take() {
+            drop(mdns);
+        }
+        self.current_transport().shutdown(deadline).await
+    }
+}

@@ -76,11 +76,7 @@ impl LockFreeStereoRingBuffer {
         let effective_r = match discard {
             Some(target) => {
                 let skip = target.wrapping_sub(r);
-                if skip > 0 && skip <= avail {
-                    target
-                } else {
-                    r
-                }
+                if skip > 0 && skip <= avail { target } else { r }
             }
             None => r,
         };
