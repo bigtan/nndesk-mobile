@@ -40,7 +40,7 @@ public final class ConsoleStore {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
-        return "0.1.0"
+        return "0.1.1"
     }()
 
     var onToast: ((String, ToastStyle) -> Void)?
