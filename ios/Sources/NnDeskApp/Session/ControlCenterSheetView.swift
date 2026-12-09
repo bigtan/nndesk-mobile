@@ -28,6 +28,8 @@ public struct ControlCenterSheetView: View {
     public let onOpenPortForward: () -> Void
     public let onExitSession: () -> Void
 
+    @State private var headerDiagnosisExpanded: Bool = false
+
     public init(
         store: RemoteSessionStore,
         containerSize: CGSize,
@@ -94,6 +96,22 @@ public struct ControlCenterSheetView: View {
 
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: CGFloat(metrics.md)) {
+                    if headerDiagnosisExpanded {
+                        LinkDiagnosisCardView(
+                            title: "当前会话链路诊断",
+                            diagnosis: store.linkDiagnosis,
+                            isDiagnosing: store.isDiagnosingLink,
+                            errorMessage: store.linkDiagnosisError,
+                            compactInDrawer: true,
+                            onRunDiagnosis: {
+                                Task { await store.runSessionLinkDiagnosis() }
+                            },
+                            onCopiedFeedback: { msg in
+                                store.notifyCopiedFeedback(msg)
+                            }
+                        )
+                    }
+
                     modeSegmentedSelector
 
                     ControlCenterSwitchRow(
@@ -137,35 +155,53 @@ public struct ControlCenterSheetView: View {
         .padding(.vertical, isLandscape ? 8 : 0)
     }
 
-    // MARK: - 零截断连接头栏
+    // MARK: - 零截断连接头栏（支持点击展开白话链路诊断区）
 
     private var pinnedHeader: some View {
         let btnShape = RoundedRectangle(cornerRadius: CGFloat(metrics.radiusCtrl), style: .continuous)
         let hostTitle = store.snapshot.remoteHostName.isEmpty ? "远端电脑" : store.snapshot.remoteHostName
 
         return HStack(alignment: .center, spacing: 6) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(hostTitle)
-                    .font(.system(size: CGFloat(metrics.fontHeading), weight: .semibold))
-                    .foregroundStyle(colors.foreground)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(motion.transitionAnimation) {
+                    headerDiagnosisExpanded.toggle()
+                }
+                if headerDiagnosisExpanded && store.linkDiagnosis == nil && !store.isDiagnosingLink {
+                    Task { await store.runSessionLinkDiagnosis() }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text(hostTitle)
+                            .font(.system(size: CGFloat(metrics.fontHeading), weight: .semibold))
+                            .foregroundStyle(colors.foreground)
+                            .lineLimit(1)
 
-                Text(store.snapshot.headerTelemetryLine)
-                    .font(.system(size: CGFloat(metrics.monoXs), weight: .medium, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(colors.muted)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
+                        Image(systemName: headerDiagnosisExpanded ? "chevron.up.circle.fill" : "stethoscope.circle")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(colors.accent)
+                    }
 
-                Text(store.snapshot.headerResolutionCodecLine)
-                    .font(.system(size: CGFloat(metrics.monoXs), weight: .regular, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(colors.subtle)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
+                    Text(store.snapshot.headerTelemetryLine)
+                        .font(.system(size: CGFloat(metrics.monoXs), weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(colors.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+
+                    Text(store.snapshot.headerResolutionCodecLine)
+                        .font(.system(size: CGFloat(metrics.monoXs), weight: .regular, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(colors.subtle)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+                }
+                .frame(maxWidth: .infinity, minHeight: CGFloat(metrics.minTouchTarget), alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(.plain)
+            .accessibilityLabel("展开或收起链路智能诊断")
 
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()

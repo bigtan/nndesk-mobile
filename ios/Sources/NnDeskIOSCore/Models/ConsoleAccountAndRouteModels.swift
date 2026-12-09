@@ -2,6 +2,16 @@
 
 import Foundation
 
+/// 应用前后台三态生命周期相位（1:1 对齐 SwiftUI `ScenePhase`，保持核心层零 UI 框架依赖）。
+///
+/// 设计原因：严格区分 `.inactive`（下拉系统通知栏/控制中心或 iPad 分屏失焦，画面仍可见）与 `.background`（真正退后台/锁屏），
+/// 避免 `.inactive` 误停视频硬解造成肉眼可见冻屏，同时确保 `.inactive` 首时间释放物理键与修饰键防卡键。
+public enum AppScenePhase: String, Equatable, Sendable {
+    case active
+    case inactive
+    case background
+}
+
 /// 自建服务器连通测速探测结果。
 public struct ServerProbeSnapshot: Equatable, Sendable {
     public let latencyMs: Int
@@ -57,6 +67,23 @@ public struct AccountSnapshot: Equatable, Sendable {
         self.lastSyncedUnixSecs = lastSyncedUnixSecs
         self.advertisedRelayUrl = advertisedRelayUrl
         self.relayQuicPort = relayQuicPort
+    }
+
+    /// 是否处于旧版自建服只读降级模式（服务端尚未支持移动端 `controller` 注册，无法下发免密白名单）。
+    public var isLegacyServerMode: Bool {
+        signedIn && syncSummary.contains("兼容旧服")
+    }
+
+    /// 面向「我的」账号卡片展示的去重同步状态文案：直接复用内核已拼好的完整摘要，避免重复出现「已同步 N 台」。
+    public var displaySyncStatusLine: String {
+        let trimmed = syncSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("已同步") {
+            return trimmed
+        }
+        if trimmed.isEmpty {
+            return "已同步 \(syncedHostCount) 台电脑"
+        }
+        return "已同步 \(syncedHostCount) 台电脑 · \(trimmed)"
     }
 }
 

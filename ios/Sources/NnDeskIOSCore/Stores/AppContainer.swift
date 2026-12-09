@@ -421,14 +421,16 @@ public final class AppContainer {
         sessionStore.activeDrawer = .none
     }
 
-    /// 统一响应 iOS `ScenePhase` 前后台切换：退后台立即解绑视频渲染与修饰键，回前台自愈恢复 IDR。
-    public func handleScenePhaseChanged(isActive: Bool) {
-        if isActive {
-            sessionStore.handleDidBecomeActive()
-        } else {
+    /// 统一响应三态 `AppScenePhase`：`.inactive` 保持画面不断流仅释放修饰键，`.background` 停局域网发现、解绑硬解并暂停音频，`.active` 自愈恢复。
+    public func handleScenePhase(_ phase: AppScenePhase) {
+        if phase == .background {
             consoleStore.setLanDiscoveryEnabled(false)
-            sessionStore.handleWillResignActive()
         }
+        sessionStore.handleScenePhase(phase)
+    }
+
+    public func handleScenePhaseChanged(isActive: Bool) {
+        handleScenePhase(isActive ? .active : .background)
     }
 
     private func wireStoreNotifications() {

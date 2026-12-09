@@ -174,24 +174,34 @@ public enum SessionViewportMath {
         return clampPanBounds(state: next)
     }
 
-    /// 在放大态平移视口并严格夹紧在远端画面有效边界内。
+    /// 在放大态（或 `1.0x` 底部被软键盘遮挡态）平移视口，并严格夹紧在远端画面有效边界内。
+    ///
+    /// 设计原因与约束：
+    /// - 放大态（`scale > 1.0`）允许水平与垂直双向自由平移；
+    /// - `1.0x` 未放大但底部存在键盘/扩展栏遮挡（`bottomOccludedPts > 1.0`）时，修复 `.viewOnly` 等模式下无法上滑查看被遮挡底部画面的缺陷，
+    ///   仅放行垂直方向 `panY` 平移并保持 `panX = 0`。
     public static func applyPan(
         state: SessionViewportState,
         deltaX: Double,
         deltaY: Double
     ) -> SessionViewportState {
         var next = state
-        guard next.scale > 1.0 else {
-            next.panX = 0
-            next.panY = 0
-            return next
+        if next.scale > 1.0 {
+            next.panX += deltaX
+            next.panY += deltaY
+            return clampPanBounds(state: next)
         }
-        next.panX += deltaX
-        next.panY += deltaY
-        return clampPanBounds(state: next)
+        if next.bottomOccludedPts > 1.0 {
+            next.panX = 0
+            next.panY += deltaY
+            return clampPanBounds(state: next)
+        }
+        next.panX = 0
+        next.panY = 0
+        return next
     }
 
-    /// 夹紧 `panX` / `panY`，确保放大画面边缘不会脱离容器形成多余空白。
+    /// 夹紧 `panX` / `panY`，确保画面边缘不会脱离可视容器形成多余黑空，同时允许键盘遮挡时将画面底缘上推至可视裁切底缘。
     public static func clampPanBounds(state: SessionViewportState) -> SessionViewportState {
         var next = state
         let base = fittedVideoRect(
@@ -202,9 +212,14 @@ public enum SessionViewportMath {
         let scaledW = base.width * next.scale
         let scaledH = base.height * next.scale
         let maxPanX = max((scaledW - state.containerSize.width) * 0.5, 0.0)
-        let maxPanY = max((scaledH - state.containerSize.height) * 0.5, 0.0)
+        let baseMaxPanY = max((scaledH - state.containerSize.height) * 0.5, 0.0)
+        let unpannedBottom = state.containerSize.height * 0.5 + scaledH * 0.5
+        let occlusionUpwardAllowance = next.bottomOccludedPts > 1.0
+            ? min(next.visibleClippedHeight - unpannedBottom, 0.0)
+            : 0.0
+        let minPanY = min(-baseMaxPanY, occlusionUpwardAllowance)
         next.panX = min(max(next.panX, -maxPanX), maxPanX)
-        next.panY = min(max(next.panY, -maxPanY), maxPanY)
+        next.panY = min(max(next.panY, minPanY), baseMaxPanY)
         return next
     }
 
@@ -246,6 +261,56 @@ public enum SessionViewportMath {
         // 最多允许把视频底缘上推到与 visibleBottom 对齐，避免底部露出多余黑边。
         let maxUpwardShift = min(visibleBottom - rect.maxY, 0.0)
         next.keyboardAvoidanceOffsetY = max(neededUpwardShift, maxUpwardShift)
+        return next
+    }
+
+    /// 放大态（`scale > 1.0`）相对指针移动时的四边可视视口自动推屏 + 键盘避让复合跟随。
+    ///
+    /// 设计原因与约束：
+    /// - 即使未开启软键盘（`bottomOccludedPts == 0`），当用户将画布放大后滑动触摸板指针逼近可视区域四边安全边距时，
+    ///   以 `0.75` 阻尼平滑反推 `panX / panY`（并保底夹在硬边距内防止快速划动冲出视野），直到触达远端桌面物理边界；
+    /// - 若同时开启了软键盘，可视底边自动取 `visibleClippedHeight` 并与 `followCursorForKeyboardAvoidance` 协同夹紧。
+    public static func followCursorInVisibleViewport(
+        state: SessionViewportState,
+        cursorNormalized: NormalizedPoint
+    ) -> SessionViewportState {
+        var next = followCursorForKeyboardAvoidance(state: state, cursorNormalized: cursorNormalized)
+        guard next.scale > 1.001, next.containerSize.isValid else {
+            return next
+        }
+
+        let visibleW = next.containerSize.width
+        let visibleH = next.visibleClippedHeight
+        let rawMargin = min(max(min(visibleW, visibleH) * 0.14, 28.0), 60.0)
+        let marginX = min(rawMargin, visibleW * 0.35)
+        let marginY = min(rawMargin, visibleH * 0.35)
+        let hardPadX = min(8.0, marginX)
+        let hardPadY = min(8.0, marginY)
+
+        let cursorPt = normalizedToViewPoint(state: next, norm: cursorNormalized)
+        var pushX = 0.0
+        var pushY = 0.0
+
+        if cursorPt.x < marginX {
+            pushX = max((marginX - cursorPt.x) * 0.75, hardPadX - cursorPt.x)
+        } else if cursorPt.x > visibleW - marginX {
+            pushX = min(((visibleW - marginX) - cursorPt.x) * 0.75, (visibleW - hardPadX) - cursorPt.x)
+        }
+
+        if cursorPt.y < marginY {
+            pushY = max((marginY - cursorPt.y) * 0.75, hardPadY - cursorPt.y)
+        } else if cursorPt.y > visibleH - marginY {
+            pushY = min(((visibleH - marginY) - cursorPt.y) * 0.75, (visibleH - hardPadY) - cursorPt.y)
+        }
+
+        if abs(pushX) > 0.1 || abs(pushY) > 0.1 {
+            next.panX += pushX
+            next.panY += pushY
+            next = clampPanBounds(state: next)
+            if next.bottomOccludedPts > 1.0 {
+                next = followCursorForKeyboardAvoidance(state: next, cursorNormalized: cursorNormalized)
+            }
+        }
         return next
     }
 

@@ -60,9 +60,11 @@ final class GeometryInputAndValidatorsTests: XCTestCase {
         XCTAssertEqual(SessionViewportMath.supportedFpsTiers(maxScreenFps: 120), [30, 60, 90, 120])
     }
 
-    /// 验证 7 态指针手势状态机：加速度曲线、长按右键、双击拖拽锁及中断无条件释放左键！
+    /// 验证 8 态指针手势状态机：4K 精细加速度曲线、长按右键、双击拖拽锁、双指意图锁定及中断无条件释放左键！
     func testPointerGestureMachineTapDragAndInterruptRelease() {
-        XCTAssertEqual(PointerAccelerationCurve.gain(distancePts: 2.0, dtMs: 10.0), 1.0, accuracy: 0.0001)
+        // 低速 < 0.35 pt/ms 启用 0.60x 4K 像素级微调增益；0.40 pt/ms 衔接 1.0x；>= 2.2 pt/ms 封顶 2.8x
+        XCTAssertEqual(PointerAccelerationCurve.gain(distancePts: 2.0, dtMs: 10.0), 0.60, accuracy: 0.0001)
+        XCTAssertEqual(PointerAccelerationCurve.gain(distancePts: 4.0, dtMs: 10.0), 1.0, accuracy: 0.0001)
         XCTAssertEqual(PointerAccelerationCurve.gain(distancePts: 30.0, dtMs: 10.0), 2.8, accuracy: 0.0001)
 
         var machine = PointerGestureMachine()
@@ -109,15 +111,28 @@ final class GeometryInputAndValidatorsTests: XCTestCase {
         let direct2 = machine.onSingleTouchUp(point: tapPt, nowMs: 4_160, mode: .directTouch)
         XCTAssertEqual(direct2, [.click(button: .left, point: tapPt)])
 
-        // 120Hz ProMotion 双指微幅缩放（scaleDelta=1.009）应被识别为本地缩放而非远端滚轮
-        let pinchOut = machine.onTwoFingerGesture(
-            scaleDelta: 1.009,
-            centroidDeltaX: 0.4,
-            centroidDeltaY: 0.5,
-            focalPoint: ViewportPoint(x: 400, y: 200),
-            mode: .mousePointer
-        )
-        XCTAssertEqual(pinchOut, [.pinchZoom(scaleDelta: 1.009, focalPoint: ViewportPoint(x: 400, y: 200))])
+        // 120Hz ProMotion 连续微幅捏合（单帧 scaleDelta=1.009，4 帧累计 > 3.5%）锁定为 `.lockedPinchZoom` 并完整回放累计缩放比，绝不误判成远端滚轮
+        _ = machine.onTwoFingerBegan()
+        var accumulatedPinchOutputs: [PointerGestureOutput] = []
+        for _ in 0..<4 {
+            accumulatedPinchOutputs.append(
+                contentsOf: machine.onTwoFingerGesture(
+                    scaleDelta: 1.009,
+                    centroidDeltaX: 0.4,
+                    centroidDeltaY: 0.5,
+                    focalPoint: ViewportPoint(x: 400, y: 200),
+                    mode: .mousePointer
+                )
+            )
+        }
+        XCTAssertEqual(machine.twoFingerLock.intent, .lockedPinchZoom)
+        XCTAssertEqual(accumulatedPinchOutputs.count, 1)
+        if case .pinchZoom(let lockedScale, _) = accumulatedPinchOutputs.first {
+            XCTAssertEqual(lockedScale, pow(1.009, 4.0), accuracy: 0.0001)
+        } else {
+            XCTFail("Expected locked pinchZoom output")
+        }
+        machine.onTwoFingerEnded()
         _ = machine.cancelOrInterrupt()
     }
 

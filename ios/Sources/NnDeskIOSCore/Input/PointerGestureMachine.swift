@@ -14,40 +14,11 @@ public enum PointerGestureOutput: Equatable, Sendable {
     case panViewport(deltaX: Double, deltaY: Double)
     case triggerHapticLongPress
     case triggerHapticDragLock
+    /// 「单指滚屏」松手后进入惯性滑行，宿主视图需启动 `CADisplayLink` 按帧调用 `onMomentumTick`。
+    case momentumLaunched
 }
 
-/// 分段平滑指针速度加速度曲线（1:1 对齐 `design-mobile.md` §4.2）：
-/// - 慢速 `< 0.4 pt/ms`：严格保持 `1.0x` 像素级微调，轻松点中远端窗口右上角小关闭钮；
-/// - 中速 `0.4 .. 2.2 pt/ms`：线性平滑爬升至 `2.8x`；
-/// - 高速 `>= 2.2 pt/ms`：封顶 `2.8x`，防止光标失控飞出视野。
-public enum PointerAccelerationCurve {
-    public static let lowSpeedThresholdPtPerMs: Double = 0.4
-    public static let highSpeedCapPtPerMs: Double = 2.2
-    public static let maxGain: Double = 2.8
-
-    /// 根据位移与采样间隔计算加速增益系数 `[1.0, 2.8]`。
-    public static func gain(distancePts: Double, dtMs: Double) -> Double {
-        guard distancePts > 0, dtMs > 0.1 else { return 1.0 }
-        let speed = distancePts / dtMs
-        if speed <= lowSpeedThresholdPtPerMs {
-            return 1.0
-        }
-        if speed >= highSpeedCapPtPerMs {
-            return maxGain
-        }
-        let progress = (speed - lowSpeedThresholdPtPerMs) / (highSpeedCapPtPerMs - lowSpeedThresholdPtPerMs)
-        return 1.0 + progress * (maxGain - 1.0)
-    }
-
-    /// 对原始触控位移增量应用加速度曲线。
-    public static func accelerate(dxPts: Double, dyPts: Double, dtMs: Double) -> (dx: Double, dy: Double) {
-        let dist = hypot(dxPts, dyPts)
-        let factor = gain(distancePts: dist, dtMs: dtMs)
-        return (dxPts * factor, dyPts * factor)
-    }
-}
-
-/// 7 态触控板状态机阶段枚举。
+/// 8 态触控板状态机阶段枚举。
 public enum PointerGesturePhase: String, Equatable, Sendable {
     case idle
     case singleTouchPending
@@ -56,32 +27,47 @@ public enum PointerGesturePhase: String, Equatable, Sendable {
     case secondTapHoldPending
     case tapAndHoldDragging
     case twoFingerActive
+    /// 「单指滚屏」模式单指拖动正在滚动远端内容。
+    case touchScrolling
 }
 
-/// 零 UIKit 依赖的远控触控手势与三态操控仲裁状态机（`MousePointer / DirectTouch / ViewOnly`）。
+/// 零 UIKit 依赖的远控触控手势与四态操控仲裁状态机（`MousePointer / DirectTouch / TouchScroll / ViewOnly`）。
 ///
 /// 核心安全红线：
 /// - 在 `tapAndHoldDragging`（双击第二下按住左键拖拽）或 `DirectTouch` 单指按住拖拽期间，
 ///   若遭遇系统手势打断、来电、切后台或多指突入，`cancelOrInterrupt()` **无条件补发左键抬起**，杜绝远端卡死左键！
+/// - 双指手势周期内经 `TwoFingerIntentLock` 只判定一次意图，杜绝缩放与滚轮逐帧横跳；
+/// - 所有滚轮输出经 `WheelScrollAccumulator` 保留亚像素余数，120Hz 慢速微滚零死区。
 public struct PointerGestureMachine: Sendable {
     public static let tapSlopPts: Double = 10.0
     public static let doubleTapSlopPts: Double = 24.0
     public static let doubleTapWindowMs: Int64 = 280
     public static let longPressThresholdMs: Int64 = 450
     public static let dragHoldEngageMs: Int64 = 160
+    /// 「单指滚屏」模式下双指改为平移本地视口的放大阈值（对齐 OpenUU `zoomScale > 1.03`）。
+    public static let touchScrollViewportPanZoomThreshold: Double = 1.03
 
-    public private(set) var phase: PointerGesturePhase = .idle
-    public private(set) var leftButtonHeld: Bool = false
+    public internal(set) var phase: PointerGesturePhase = .idle
+    public internal(set) var leftButtonHeld: Bool = false
+    /// 首毫秒急停标记：惯性滑行中手指落下刹停后置位，本次抬手的轻点会被吞掉绝不误点。
+    public internal(set) var touchBrakedMomentum: Bool = false
+    public internal(set) var twoFingerLock = TwoFingerIntentLock()
 
-    private var downPoint: ViewportPoint = ViewportPoint()
-    private var lastPoint: ViewportPoint = ViewportPoint()
-    private var downTimeMs: Int64 = 0
-    private var lastMoveTimeMs: Int64 = 0
-    private var firstTapUpPoint: ViewportPoint = ViewportPoint()
-    private var firstTapUpTimeMs: Int64 = -10_000
-    private var longPressFired: Bool = false
+    var downPoint: ViewportPoint = ViewportPoint()
+    var lastPoint: ViewportPoint = ViewportPoint()
+    var downTimeMs: Int64 = 0
+    var lastMoveTimeMs: Int64 = 0
+    var firstTapUpPoint: ViewportPoint = ViewportPoint()
+    var firstTapUpTimeMs: Int64 = -10_000
+    var longPressFired: Bool = false
+    var twoFingerWheel = WheelScrollAccumulator(gain: WheelScrollGain.twoFinger)
+    var touchScrollWheel = WheelScrollAccumulator(gain: WheelScrollGain.touchScroll)
+    var momentum = MomentumScrollEngine()
 
     public init() {}
+
+    /// 是否处于惯性滑行中（宿主视图据此决定是否保留 `CADisplayLink`）。
+    public var isMomentumCoasting: Bool { momentum.isCoasting }
 
     /// 单指按下事件处理。
     public mutating func onSingleTouchDown(
@@ -100,16 +86,19 @@ public struct PointerGestureMachine: Sendable {
         downTimeMs = nowMs
         lastMoveTimeMs = nowMs
         longPressFired = false
+        twoFingerLock.reset()
+        touchScrollWheel.reset()
+        momentum.clearSamples()
 
         switch mode {
-        case .viewOnly:
+        case .viewOnly, .directTouch:
             phase = .singleTouchPending
-        case .directTouch:
-            phase = .singleTouchPending
-        case .mousePointer:
+        case .mousePointer, .touchScroll:
+            // 刚急停惯性的这一指绝不与上一次轻点配对成「双击拖拽」，继续拖动应无缝接续新滚动。
             let dtFromFirstTap = nowMs - firstTapUpTimeMs
             let distFromFirstTap = hypot(point.x - firstTapUpPoint.x, point.y - firstTapUpPoint.y)
             if phase == .awaitingSecondTap
+                && !touchBrakedMomentum
                 && dtFromFirstTap <= Self.doubleTapWindowMs
                 && distFromFirstTap <= Self.doubleTapSlopPts
             {
@@ -159,6 +148,9 @@ public struct PointerGestureMachine: Sendable {
             }
             return []
 
+        case .touchScroll:
+            return onTouchScrollMove(point: point, dx: dx, dy: dy, nowMs: nowMs, totalMove: totalMove)
+
         case .mousePointer:
             if phase == .secondTapHoldPending && totalMove > Self.tapSlopPts * 0.6 {
                 phase = .tapAndHoldDragging
@@ -172,6 +164,7 @@ public struct PointerGestureMachine: Sendable {
             }
             if phase == .singleTouchPending && totalMove > Self.tapSlopPts {
                 phase = .relativeDragging
+                touchBrakedMomentum = false
             }
             if phase == .relativeDragging || phase == .tapAndHoldDragging {
                 let accel = PointerAccelerationCurve.accelerate(dxPts: dx, dyPts: dy, dtMs: dt)
@@ -189,23 +182,29 @@ public struct PointerGestureMachine: Sendable {
         guard mode != .viewOnly, !longPressFired else { return [] }
         let elapsed = nowMs - downTimeMs
 
-        if mode == .mousePointer && phase == .secondTapHoldPending && elapsed >= Self.dragHoldEngageMs {
-            phase = .tapAndHoldDragging
-            leftButtonHeld = true
-            return [
-                .triggerHapticDragLock,
-                .mouseButton(button: .left, pressed: true, point: nil),
-            ]
+        if phase == .secondTapHoldPending && elapsed >= Self.dragHoldEngageMs {
+            if mode == .mousePointer {
+                phase = .tapAndHoldDragging
+                leftButtonHeld = true
+                return [.triggerHapticDragLock, .mouseButton(button: .left, pressed: true, point: nil)]
+            }
+            if mode == .touchScroll {
+                phase = .tapAndHoldDragging
+                leftButtonHeld = true
+                return [
+                    .triggerHapticDragLock,
+                    .moveAbsolute(point: downPoint),
+                    .mouseButton(button: .left, pressed: true, point: downPoint),
+                ]
+            }
         }
 
-        if phase == .singleTouchPending && elapsed >= Self.longPressThresholdMs {
+        // 刚急停惯性后原地按住是「停下来看内容」，不应误弹右键菜单。
+        if phase == .singleTouchPending && elapsed >= Self.longPressThresholdMs && !touchBrakedMomentum {
             longPressFired = true
             phase = .idle
-            let targetPt: ViewportPoint? = (mode == .directTouch) ? downPoint : nil
-            return [
-                .triggerHapticLongPress,
-                .click(button: .right, point: targetPt),
-            ]
+            let targetPt: ViewportPoint? = mode.usesAbsoluteTouchTarget ? downPoint : nil
+            return [.triggerHapticLongPress, .click(button: .right, point: targetPt)]
         }
         return []
     }
@@ -221,12 +220,29 @@ public struct PointerGestureMachine: Sendable {
         if leftButtonHeld {
             leftButtonHeld = false
             phase = .idle
-            let releasePt: ViewportPoint? = (mode == .directTouch) ? point : nil
+            touchBrakedMomentum = false
+            let releasePt: ViewportPoint? = mode.usesAbsoluteTouchTarget ? point : nil
             return [.mouseButton(button: .left, pressed: false, point: releasePt)]
         }
 
         if longPressFired {
             longPressFired = false
+            phase = .idle
+            return []
+        }
+
+        if phase == .touchScrolling {
+            phase = .idle
+            touchBrakedMomentum = false
+            touchScrollWheel.reset()
+            let launched = mode == .touchScroll && momentum.launchIfNeeded(nowMs: Double(nowMs))
+            return launched ? [.momentumLaunched] : []
+        }
+
+        // 首毫秒急停后的轻点：吞掉本次单击且不留下双击配对窗口，绝不误点远端按钮。
+        if touchBrakedMomentum {
+            touchBrakedMomentum = false
+            firstTapUpTimeMs = -10_000
             phase = .idle
             return []
         }
@@ -238,7 +254,8 @@ public struct PointerGestureMachine: Sendable {
 
         switch phase {
         case .singleTouchPending:
-            if mode == .directTouch {
+            switch mode {
+            case .directTouch:
                 let dtFromFirst = nowMs - firstTapUpTimeMs
                 let distFromFirst = hypot(point.x - firstTapUpPoint.x, point.y - firstTapUpPoint.y)
                 if dtFromFirst <= Self.doubleTapWindowMs && distFromFirst <= Self.doubleTapSlopPts {
@@ -251,7 +268,12 @@ public struct PointerGestureMachine: Sendable {
                 firstTapUpTimeMs = nowMs
                 phase = .idle
                 return [.click(button: .left, point: point)]
-            } else {
+            case .touchScroll:
+                firstTapUpPoint = point
+                firstTapUpTimeMs = nowMs
+                phase = .awaitingSecondTap
+                return [.click(button: .left, point: point)]
+            case .mousePointer, .viewOnly:
                 firstTapUpPoint = point
                 firstTapUpTimeMs = nowMs
                 phase = .awaitingSecondTap
@@ -259,10 +281,10 @@ public struct PointerGestureMachine: Sendable {
             }
 
         case .secondTapHoldPending:
-            // 第二次轻点迅速抬起：因为第一次轻点已发过单击，此处补发第二次单击或标准双击指令。
+            // 第二次轻点迅速抬起：因为第一次轻点已发过单击，此处补发第二次单击组成标准双击。
             firstTapUpTimeMs = -10_000
             phase = .idle
-            return [.click(button: .left, point: nil)]
+            return [.click(button: .left, point: mode == .touchScroll ? point : nil)]
 
         default:
             phase = .idle
@@ -270,59 +292,88 @@ public struct PointerGestureMachine: Sendable {
         }
     }
 
-    /// 双指轻点触发右键单击（仅指针模式下生效）。
+    /// 双指轻点触发右键单击（指针与单指滚屏模式下生效）。
     public mutating func onTwoFingerTap(mode: SessionInteractionMode) -> [PointerGestureOutput] {
         var outputs = cancelOrInterrupt()
-        if mode == .mousePointer {
+        if mode == .mousePointer || mode == .touchScroll {
             outputs.append(.click(button: .right, point: nil))
         }
         return outputs
     }
 
-    /// 双指手势仲裁：根据缩放比变化量与双指质心同向位移自动区分「画布捏合缩放」与「鼠标平滑滚轮」。
+    /// 第二根手指落下：收敛单指状态（补发左键抬起）、刹停惯性并重置双指意图锁与滚轮余数。
+    public mutating func onTwoFingerBegan() -> [PointerGestureOutput] {
+        let outputs = cancelOrInterrupt()
+        phase = .twoFingerActive
+        return outputs
+    }
+
+    /// 双指手势全部抬起结束：归位空闲并清空双指意图锁与滚轮余数，确保下一轮双指手势重新独立判定。
+    public mutating func onTwoFingerEnded() {
+        if phase == .twoFingerActive {
+            phase = .idle
+        }
+        twoFingerLock.reset()
+        twoFingerWheel.reset()
+    }
+
+    /// 双指手势仲裁：经意图锁一次性判定「画布捏合缩放」「远端平滑滚轮」或「本地视口平移」，周期内不再横跳。
+    ///
+    /// - Parameter viewportZoomed: 当前本地画布是否已放大（`> 1.03x`），用于「单指滚屏」模式下双指改为平移视口。
     public mutating func onTwoFingerGesture(
         scaleDelta: Double,
         centroidDeltaX: Double,
         centroidDeltaY: Double,
         focalPoint: ViewportPoint,
-        mode: SessionInteractionMode
+        mode: SessionInteractionMode,
+        viewportZoomed: Bool = false
     ) -> [PointerGestureOutput] {
         var outputs: [PointerGestureOutput] = []
         if leftButtonHeld {
             outputs.append(.mouseButton(button: .left, pressed: false, point: nil))
             leftButtonHeld = false
         }
-        phase = .twoFingerActive
-
-        let pinchMagnitude = abs(scaleDelta - 1.0)
-        let panMagnitude = hypot(centroidDeltaX, centroidDeltaY)
-
-        // 兼容 120Hz ProMotion（单帧 8.3ms 微幅缩放）：
-        // 只要存在可观测缩放变化且缩放趋势占优（`pinchMagnitude >= 0.006` 或 `pinchMagnitude * 180 >= panMagnitude`）即优先画布缩放，
-        // 避免平滑捏合时被 8.3ms 小帧误判成远端滚轮。
-        if mode == .viewOnly || pinchMagnitude >= 0.012 || (pinchMagnitude >= 0.005 && pinchMagnitude * 180.0 >= panMagnitude) {
-            if pinchMagnitude > 0.0015 {
-                outputs.append(.pinchZoom(scaleDelta: scaleDelta, focalPoint: focalPoint))
-            }
-            if mode == .viewOnly && panMagnitude > 1.0 {
-                outputs.append(.panViewport(deltaX: centroidDeltaX, deltaY: centroidDeltaY))
-            }
-            return outputs
+        if phase != .twoFingerActive {
+            // 宿主未显式调用 `onTwoFingerBegan` 时（如 Store 直接合成双指滚动）同样建立新的意图周期。
+            twoFingerLock.reset()
+            twoFingerWheel.reset()
+            phase = .twoFingerActive
         }
 
-        // 双指同向平行滑动：转换为高分辨率鼠标滚轮事件（指尖上滑查看下方内容，对齐触控板自然滚动习惯）。
-        let wheelX = Int32((centroidDeltaX * 2.5).rounded())
-        let wheelY = Int32((centroidDeltaY * 2.5).rounded())
-        if wheelX != 0 || wheelY != 0 {
-            outputs.append(.wheel(deltaX: wheelX, deltaY: wheelY, highResolution: true))
+        let pansViewport = mode == .viewOnly || (mode == .touchScroll && viewportZoomed)
+        let step = twoFingerLock.feed(
+            scaleDelta: scaleDelta,
+            dx: centroidDeltaX,
+            dy: centroidDeltaY,
+            translationIntent: pansViewport ? .lockedViewportPan : .lockedWheel
+        )
+
+        switch step {
+        case .pending:
+            break
+        case .pinch(let delta):
+            outputs.append(.pinchZoom(scaleDelta: delta, focalPoint: focalPoint))
+        case .translate(let dx, let dy):
+            if twoFingerLock.intent == .lockedViewportPan {
+                outputs.append(.panViewport(deltaX: dx, deltaY: dy))
+            } else if let wheel = twoFingerWheel.accumulate(dxPts: dx, dyPts: dy) {
+                // 双指同向平行滑动：高分辨率滚轮，自然滚动极性由 `WheelScrollAccumulator` 统一定义。
+                outputs.append(.wheel(deltaX: wheel.deltaX, deltaY: wheel.deltaY, highResolution: true))
+            }
         }
         return outputs
     }
 
-    /// 手势取消、系统中断、切换模式或退后台时强制收敛状态并确保释放左键。
+    /// 手势取消、系统中断、切换模式或退后台时强制收敛状态并确保释放左键、刹停惯性。
     public mutating func cancelOrInterrupt() -> [PointerGestureOutput] {
         phase = .idle
         longPressFired = false
+        touchBrakedMomentum = false
+        twoFingerLock.reset()
+        twoFingerWheel.reset()
+        touchScrollWheel.reset()
+        momentum.stop()
+        momentum.clearSamples()
         if leftButtonHeld {
             leftButtonHeld = false
             return [.mouseButton(button: .left, pressed: false, point: nil)]

@@ -47,18 +47,33 @@ public enum DeviceDiscoveryOrigin: String, Codable, Sendable {
     case quickAssist
 }
 
-/// 远控会话三态操控模式。
+/// 远控会话四态操控模式（顺序即控制中心分段条顺序，与 Android `SessionInteractionMode` 对齐）。
+///
+/// `touchScroll`（单指滚屏）是纯客户端手势形态：线缆上仍以 `DirectTouch` 下发给被控端，
+/// 由 `RemoteSessionStore.applyIncomingSnapshot` 在内核回传 `directTouch` 时保留本地选择。
 public enum SessionInteractionMode: String, CaseIterable, Codable, Sendable {
     case mousePointer
     case directTouch
+    case touchScroll
     case viewOnly
 
     public var displayTitle: String {
         switch self {
         case .mousePointer: "鼠标指针"
         case .directTouch: "触屏直点"
+        case .touchScroll: "单指滚屏"
         case .viewOnly: "观看模式"
         }
+    }
+
+    /// 点击 / 长按 / 拖拽是否作用于手指触点的绝对坐标（否则作用于当前本地光标热点）。
+    public var usesAbsoluteTouchTarget: Bool {
+        self == .directTouch || self == .touchScroll
+    }
+
+    /// 下发给共享内核与被控端的线缆操控模式（单指滚屏在线缆上等价于触屏直点）。
+    public var wireMode: SessionInteractionMode {
+        self == .touchScroll ? .directTouch : self
     }
 }
 
@@ -181,13 +196,16 @@ public struct DeviceItem: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 远端电脑「快速启动」已装桌面应用或用户自定义应用条目。
+/// 远端电脑「快速启动」已装桌面应用或用户自定义应用条目（支持 V2 英文名、运行态置顶与窗口标题检索）。
 public struct RemoteAppItem: Identifiable, Equatable, Hashable, Codable, Sendable {
     public var name: String
     public var executablePath: String
     public var iconKey: String?
     public var args: [String]
     public var isCustom: Bool
+    public var englishName: String?
+    public var isRunning: Bool
+    public var windowTitles: [String]
 
     public var id: String { stableKey }
 
@@ -198,7 +216,8 @@ public struct RemoteAppItem: Identifiable, Equatable, Hashable, Codable, Sendabl
 
     /// 实时推断对应的 10 类主题色彩与矢量图标类别。
     public var category: RemoteAppCategory {
-        Self.classify(iconKey: iconKey, name: name, executablePath: executablePath)
+        let combinedName = if let en = englishName, !en.isEmpty { "\(name) \(en)" } else { name }
+        return Self.classify(iconKey: iconKey, name: combinedName, executablePath: executablePath)
     }
 
     public init(
@@ -206,13 +225,35 @@ public struct RemoteAppItem: Identifiable, Equatable, Hashable, Codable, Sendabl
         executablePath: String,
         iconKey: String? = nil,
         args: [String] = [],
-        isCustom: Bool = false
+        isCustom: Bool = false,
+        englishName: String? = nil,
+        isRunning: Bool = false,
+        windowTitles: [String] = []
     ) {
         self.name = name
         self.executablePath = executablePath
         self.iconKey = iconKey
         self.args = args
         self.isCustom = isCustom
+        self.englishName = englishName
+        self.isRunning = isRunning
+        self.windowTitles = windowTitles
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, executablePath, iconKey, args, isCustom, englishName, isRunning, windowTitles
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.executablePath = try c.decode(String.self, forKey: .executablePath)
+        self.iconKey = try c.decodeIfPresent(String.self, forKey: .iconKey)
+        self.args = try c.decodeIfPresent([String].self, forKey: .args) ?? []
+        self.isCustom = try c.decodeIfPresent(Bool.self, forKey: .isCustom) ?? false
+        self.englishName = try c.decodeIfPresent(String.self, forKey: .englishName)
+        self.isRunning = try c.decodeIfPresent(Bool.self, forKey: .isRunning) ?? false
+        self.windowTitles = try c.decodeIfPresent([String].self, forKey: .windowTitles) ?? []
     }
 
     /// 依据 `iconKey`、显示名称与可执行文件名推导应用视觉分类（纯函数零外部依赖，1:1 对齐 Android `classifyRemoteApp`）。
@@ -285,18 +326,32 @@ public struct DeviceAppsState: Equatable, Sendable {
         self.errorMessage = errorMessage
     }
 
-    /// 合并自定义启动项与远端枚举项（自定义置前并按 `stableKey` 去重）。
+    /// 合并自定义启动项与远端枚举项：按 `stableKey` 去重、继承远端实时运行态，并**稳定将运行中应用（`isRunning == true`）置顶**。
     public var mergedApps: [RemoteAppItem] {
+        var remoteByKey: [String: RemoteAppItem] = [:]
+        for item in remoteApps where remoteByKey[item.stableKey] == nil {
+            remoteByKey[item.stableKey] = item
+        }
+
         var seen = Set<String>()
-        var result: [RemoteAppItem] = []
-        result.reserveCapacity(customApps.count + remoteApps.count)
-        for item in customApps where seen.insert(item.stableKey).inserted {
-            result.append(item)
+        var combined: [RemoteAppItem] = []
+        combined.reserveCapacity(customApps.count + remoteApps.count)
+
+        for var custom in customApps where seen.insert(custom.stableKey).inserted {
+            if let matchedRemote = remoteByKey[custom.stableKey] {
+                custom.isRunning = custom.isRunning || matchedRemote.isRunning
+                if custom.englishName == nil { custom.englishName = matchedRemote.englishName }
+                if custom.windowTitles.isEmpty { custom.windowTitles = matchedRemote.windowTitles }
+            }
+            combined.append(custom)
         }
         for item in remoteApps where seen.insert(item.stableKey).inserted {
-            result.append(item)
+            combined.append(item)
         }
-        return result
+
+        let running = combined.filter(\.isRunning)
+        let nonRunning = combined.filter { !$0.isRunning }
+        return running + nonRunning
     }
 }
 

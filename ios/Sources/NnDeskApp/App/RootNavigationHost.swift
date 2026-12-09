@@ -65,7 +65,13 @@ public struct RootNavigationHost: View {
             syncOrientationForRoute(newRoute)
         }
         .onChange(of: scenePhase) { _, nextPhase in
-            container.handleScenePhaseChanged(isActive: nextPhase == .active)
+            let mapped: AppScenePhase = switch nextPhase {
+            case .active: .active
+            case .inactive: .inactive
+            case .background: .background
+            @unknown default: .inactive
+            }
+            container.handleScenePhase(mapped)
         }
         .onAppear {
             syncOrientationForRoute(container.activeRoute)

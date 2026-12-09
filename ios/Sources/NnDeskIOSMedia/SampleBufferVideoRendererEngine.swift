@@ -31,6 +31,8 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
     private var countRendered: UInt64 = 0
     private var converter = AnnexBNalConverter()
     private var keyframeRequestHandler: (@Sendable () -> Void)?
+    private var dimensionsChangeHandler: (@Sendable (Int32, Int32) -> Void)?
+    private var lastReportedDimensions: (width: Int32, height: Int32) = (0, 0)
     private var lastKeyframeRequestUptime: TimeInterval = 0
     private static let keyframeRequestThrottleSec: TimeInterval = 0.35
 
@@ -68,6 +70,25 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         stateLock.lock()
         keyframeRequestHandler = handler
         stateLock.unlock()
+    }
+
+    /// 注册 `CMVideoFormatDescription` 重建/更新时从 SPS/VPS 提取出真实像素宽高的回调。
+    public func setDecodedDimensionsChangeHandler(_ handler: (@Sendable (Int32, Int32) -> Void)?) {
+        let cachedDims: (width: Int32, height: Int32)
+        stateLock.lock()
+        dimensionsChangeHandler = handler
+        cachedDims = lastReportedDimensions
+        stateLock.unlock()
+        if cachedDims.width > 0 && cachedDims.height > 0 {
+            handler?(cachedDims.width, cachedDims.height)
+        }
+    }
+
+    /// 最近一次从 `CMVideoFormatDescription` 解析出的编码像素尺寸（供单元测试与视口核验）。
+    public var latestDecodedDimensions: (width: Int32, height: Int32) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return lastReportedDimensions
     }
 
     /// 节流通知上层请求远端立即补发 IDR 关键帧，根除渲染器丢帧或失效后永久冻屏。
@@ -172,26 +193,38 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         stateLock.unlock()
     }
 
-    /// 重回前台时检查硬件渲染器失效标志，在锁外按需保留最后一帧执行 `flush` 并返回需要补请求 IDR。
+    /// 重回活跃态时检查硬件渲染器失效标志：
+    /// - 若曾因 `.background` 挂起或硬件渲染器处于 `.failed / requiresFlushToResumeDecoding`，保留末帧 `flush` 并返回 `true` 请求 IDR；
+    /// - 若仅从 `.inactive`（通知栏/iPad 分屏失焦）返回且渲染管线健康不断流，不丢弃在途 P 帧并返回 `false`。
     public func prepareForForegroundResume() -> Bool {
         #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
         let activeRenderer: AVSampleBufferVideoRenderer?
         #endif
         stateLock.lock()
+        let wasSuspended = isSuspended
         isSuspended = false
-        awaitingKeyframe = true
         #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
         activeRenderer = videoRenderer
         #endif
         stateLock.unlock()
 
+        var rendererFailed = false
         #if canImport(AVFoundation) && canImport(VideoToolbox) && canImport(CoreMedia)
         if let renderer = activeRenderer,
-           renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+           renderer.status == .failed || renderer.requiresFlushToResumeDecoding
+        {
+            rendererFailed = true
             renderer.flush(removingDisplayedImage: false, completionHandler: nil)
         }
         #endif
-        return true
+
+        let needsKeyframe = wasSuspended || rendererFailed
+        if needsKeyframe {
+            stateLock.lock()
+            awaitingKeyframe = true
+            stateLock.unlock()
+        }
+        return needsKeyframe
     }
 
     /// 会话断开或切换设备时重置全部解码上下文与参数集缓存。
@@ -201,6 +234,7 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         awaitingKeyframe = true
         pendingFrames.removeAll(keepingCapacity: false)
         countRendered = 0
+        lastReportedDimensions = (0, 0)
         #if DEBUG
         latestConvertedOutput = nil
         #endif
@@ -261,13 +295,23 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
                 notifyKeyframeNeeded()
             }
             #else
+            var dimCallback: (@Sendable (Int32, Int32) -> Void)?
+            let w32 = Int32(clamping: frame.width)
+            let h32 = Int32(clamping: frame.height)
             stateLock.lock()
             #if DEBUG
             latestConvertedOutput = converted
             #endif
             awaitingKeyframe = false
             countRendered += 1
+            if converted.formatDescriptionChanged, w32 > 0, h32 > 0 {
+                lastReportedDimensions = (w32, h32)
+                dimCallback = dimensionsChangeHandler
+            }
             stateLock.unlock()
+            if w32 > 0 && h32 > 0 {
+                dimCallback?(w32, h32)
+            }
             #endif
         }
     }
@@ -287,9 +331,18 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
                 return false
             }
             formatDesc = rebuilt
+            let dims = CMVideoFormatDescriptionGetDimensions(rebuilt)
+            var dimCallback: (@Sendable (Int32, Int32) -> Void)?
             stateLock.lock()
             currentFormatDescription = rebuilt
+            if dims.width > 0 && dims.height > 0 {
+                lastReportedDimensions = (dims.width, dims.height)
+                dimCallback = dimensionsChangeHandler
+            }
             stateLock.unlock()
+            if dims.width > 0 && dims.height > 0 {
+                dimCallback?(dims.width, dims.height)
+            }
         }
 
         guard let validFormat = formatDesc,
@@ -321,146 +374,6 @@ public final class SampleBufferVideoRendererEngine: VideoRendererEngineProtocol,
         }
         renderer.enqueue(sampleBuffer)
         return renderer.status != .failed
-    }
-
-    private static func createVideoFormatDescription(from parameterSets: VideoParameterSets) -> CMVideoFormatDescription? {
-        var formatDesc: CMFormatDescription?
-        let status: OSStatus
-
-        switch parameterSets {
-        case .h264(let sps, let pps):
-            status = sps.withUnsafeBytes { spsRaw in
-                pps.withUnsafeBytes { ppsRaw in
-                    guard let spsBase = spsRaw.bindMemory(to: UInt8.self).baseAddress,
-                          let ppsBase = ppsRaw.bindMemory(to: UInt8.self).baseAddress
-                    else { return kCMFormatDescriptionError_InvalidParameter }
-                    let pointers: [UnsafePointer<UInt8>] = [spsBase, ppsBase]
-                    let sizes: [Int] = [sps.count, pps.count]
-                    return pointers.withUnsafeBufferPointer { ptrBuf in
-                        sizes.withUnsafeBufferPointer { sizeBuf in
-                            CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                                allocator: kCFAllocatorDefault,
-                                parameterSetCount: 2,
-                                parameterSetPointers: ptrBuf.baseAddress!,
-                                parameterSetSizes: sizeBuf.baseAddress!,
-                                nalUnitHeaderLength: 4,
-                                formatDescriptionOut: &formatDesc
-                            )
-                        }
-                    }
-                }
-            }
-
-        case .hevc(let vps, let sps, let pps):
-            status = vps.withUnsafeBytes { vpsRaw in
-                sps.withUnsafeBytes { spsRaw in
-                    pps.withUnsafeBytes { ppsRaw in
-                        guard let vpsBase = vpsRaw.bindMemory(to: UInt8.self).baseAddress,
-                              let spsBase = spsRaw.bindMemory(to: UInt8.self).baseAddress,
-                              let ppsBase = ppsRaw.bindMemory(to: UInt8.self).baseAddress
-                        else { return kCMFormatDescriptionError_InvalidParameter }
-                        let pointers: [UnsafePointer<UInt8>] = [vpsBase, spsBase, ppsBase]
-                        let sizes: [Int] = [vps.count, sps.count, pps.count]
-                        return pointers.withUnsafeBufferPointer { ptrBuf in
-                            sizes.withUnsafeBufferPointer { sizeBuf in
-                                CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-                                    allocator: kCFAllocatorDefault,
-                                    parameterSetCount: 3,
-                                    parameterSetPointers: ptrBuf.baseAddress!,
-                                    parameterSetSizes: sizeBuf.baseAddress!,
-                                    nalUnitHeaderLength: 4,
-                                    extensions: nil,
-                                    formatDescriptionOut: &formatDesc
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        return status == noErr ? formatDesc : nil
-    }
-
-    private static func makeImmediateSampleBuffer(
-        avccOrHvccPayload: Data,
-        formatDescription: CMVideoFormatDescription,
-        timestampUs: UInt64,
-        isSyncFrame: Bool
-    ) -> CMSampleBuffer? {
-        let length = avccOrHvccPayload.count
-        guard length > 0 else { return nil }
-
-        var blockBuffer: CMBlockBuffer?
-        let createBlockStatus = CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
-            blockLength: length,
-            blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil,
-            offsetToData: 0,
-            dataLength: length,
-            flags: kCMBlockBufferAssureMemoryNowFlag,
-            blockBufferOut: &blockBuffer
-        )
-        guard createBlockStatus == kCMBlockBufferNoErr, let validBlock = blockBuffer else {
-            return nil
-        }
-
-        let copyStatus = avccOrHvccPayload.withUnsafeBytes { rawBuf -> OSStatus in
-            guard let base = rawBuf.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
-            return CMBlockBufferReplaceDataBytes(
-                with: base,
-                blockBuffer: validBlock,
-                offsetIntoDestination: 0,
-                dataLength: length
-            )
-        }
-        guard copyStatus == kCMBlockBufferNoErr else { return nil }
-
-        var timing = CMSampleTimingInfo(
-            duration: .invalid,
-            presentationTimeStamp: CMTime(value: Int64(bitPattern: timestampUs & 0x7FFF_FFFF_FFFF_FFFF), timescale: 1_000_000),
-            decodeTimeStamp: .invalid
-        )
-        var sampleSize = length
-        var sampleBuffer: CMSampleBuffer?
-
-        let createSampleStatus = CMSampleBufferCreateReady(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: validBlock,
-            formatDescription: formatDescription,
-            sampleCount: 1,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleSizeEntryCount: 1,
-            sampleSizeArray: &sampleSize,
-            sampleBufferOut: &sampleBuffer
-        )
-        guard createSampleStatus == noErr, let validSample = sampleBuffer else {
-            return nil
-        }
-
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(validSample, createIfNecessary: true),
-           CFArrayGetCount(attachments) > 0,
-           let rawDict = CFArrayGetValueAtIndex(attachments, 0)
-        {
-            let dict = unsafeBitCast(rawDict, to: CFMutableDictionary.self)
-            let cfTrue: CFBoolean = kCFBooleanTrue
-            CFDictionarySetValue(
-                dict,
-                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                Unmanaged.passUnretained(cfTrue).toOpaque()
-            )
-            if !isSyncFrame {
-                CFDictionarySetValue(
-                    dict,
-                    Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(),
-                    Unmanaged.passUnretained(cfTrue).toOpaque()
-                )
-            }
-        }
-        return validSample
     }
     #endif
 }

@@ -1,6 +1,7 @@
 // @author kongweiguang
 #if canImport(SwiftUI) && canImport(UIKit)
 import Foundation
+import NnDeskIOSCore
 import UIKit
 #if canImport(GameController)
 import GameController
@@ -62,7 +63,9 @@ extension SessionKeyInputControl {
                 continue
             }
             let rawHid = Int32(key.keyCode.rawValue)
-            guard (0x04...0xE7).contains(rawHid), Self.shouldInterceptHardwareKeyInSystemIme(key: key, rawHid: rawHid) else {
+            guard HardwareKeyboardTracker.isValidHidUsage(rawHid),
+                  Self.shouldInterceptHardwareKeyInSystemIme(key: key, rawHid: rawHid)
+            else {
                 unhandled.insert(press)
                 continue
             }
@@ -136,16 +139,20 @@ extension SessionKeyInputControl {
     }
 }
 
-// MARK: - TouchGestureHostUIView 外接物理键盘（GCKeyboard + UIPresses）直通扩展
+// MARK: - TouchGestureHostUIView 外接物理键盘（GCKeyboard + UIPresses）零卡键与防串视图直通扩展
 
 extension TouchGestureHostUIView {
     public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         #if canImport(GameController)
         if GCKeyboard.coalesced != nil {
-            // 已由 GCKeyboard 硬件通道接管时避免与 UIKit 响应链重复派发
+            // 已由 GCKeyboard 硬件通道接管时避免与 UIKit 响应链重复派发。
             return
         }
         #endif
+        guard isCanvasFirstResponderDesired, store?.snapshot.interactionMode != .viewOnly else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
         var unhandled: Set<UIPress> = []
         for press in presses {
             guard let key = press.key else {
@@ -153,7 +160,7 @@ extension TouchGestureHostUIView {
                 continue
             }
             let hid = Int32(key.keyCode.rawValue)
-            guard (0x04...0xE7).contains(hid) else {
+            guard HardwareKeyboardTracker.isValidHidUsage(hid) else {
                 unhandled.insert(press)
                 continue
             }
@@ -178,27 +185,76 @@ extension TouchGestureHostUIView {
             return
         }
         #endif
+        var unhandled: Set<UIPress> = []
         for press in presses {
-            if let key = press.key {
-                let hid = Int32(key.keyCode.rawValue)
-                if pressedResponderHidUsages.remove(hid) != nil {
-                    let mask = SessionKeyInputControl.modifierBitmask(from: key.modifierFlags)
-                    store?.sendHardwareHidKey(hidUsage: hid, pressed: false, modifiersMask: mask)
-                }
+            guard let key = press.key else {
+                unhandled.insert(press)
+                continue
             }
+            let hid = Int32(key.keyCode.rawValue)
+            if pressedResponderHidUsages.remove(hid) != nil {
+                let mask = isCanvasFirstResponderDesired
+                    ? SessionKeyInputControl.modifierBitmask(from: key.modifierFlags)
+                    : 0
+                store?.sendHardwareHidKey(hidUsage: hid, pressed: false, modifiersMask: mask)
+            } else {
+                unhandled.insert(press)
+            }
+        }
+        if !unhandled.isEmpty {
+            super.pressesEnded(unhandled, with: event)
         }
     }
 
     public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        releaseResponderHardwareKeys()
+        releaseAllTrackedHardwareKeys(notifyStoreModifiers: true)
         super.pressesCancelled(presses, with: event)
     }
 
-    func releaseResponderHardwareKeys() {
-        let pending = pressedResponderHidUsages
+    /// 立即排空补发本视图跟踪的全部已按下非修饰普通键 `HID keyUp` 并按需触发 `releaseAllModifiers()`。
+    ///
+    /// 设计原因与约束：
+    /// - 覆盖 `GCKeyboard`（`hardwareKeyboardTracker.pressedHidUsages`）与 `UIPresses`（`pressedResponderHidUsages`）双通道；
+    /// - 以 `isReleasingHardwareKeys` 重入守卫消除与 `RemoteSessionStore.releaseAllModifiersAndLocks()` 双向联动时的递归。
+    func releaseAllTrackedHardwareKeys(notifyStoreModifiers: Bool) {
+        guard !isReleasingHardwareKeys else { return }
+        isReleasingHardwareKeys = true
+        defer { isReleasingHardwareKeys = false }
+
+        let hadGCKeys = hardwareKeyboardTracker.hasTrackedPressedKeys
+        let gcOrdinaryKeyUps = hardwareKeyboardTracker.drainTrackedOrdinaryKeyUps()
+
+        let responderKeyUps = pressedResponderHidUsages.sorted()
         pressedResponderHidUsages.removeAll()
-        for hid in pending {
+
+        var releasedSet = Set<Int32>()
+        for hid in gcOrdinaryKeyUps where releasedSet.insert(hid).inserted {
             store?.sendHardwareHidKey(hidUsage: hid, pressed: false, modifiersMask: 0)
+        }
+        for hid in responderKeyUps where releasedSet.insert(hid).inserted {
+            store?.sendHardwareHidKey(hidUsage: hid, pressed: false, modifiersMask: 0)
+        }
+
+        if notifyStoreModifiers || hadGCKeys || !responderKeyUps.isEmpty {
+            store?.releaseHardwareModifiersImmediately()
+        }
+    }
+
+    /// 监听应用级失焦与退后台通知（下拉控制中心/通知栏、iPad 分屏切焦、按 Home 退后台），首时间排空全部物理按键。
+    func setupAppLifecycleKeyboardReleaseObservers() {
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+        ]
+        for name in names {
+            let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.stopMomentumCoasting()
+                    self?.releaseAllTrackedHardwareKeys(notifyStoreModifiers: true)
+                }
+            }
+            appLifecycleObservers.append(token)
         }
     }
 
@@ -217,13 +273,46 @@ extension TouchGestureHostUIView {
         #endif
     }
 
+    /// 当当前视图期望接收画布物理键盘且全局单例令牌不属于自己时，重新声明绑定回调。
+    func ensureCoalescedGCKeyboardOwnershipIfNeeded() {
+        #if canImport(GameController)
+        guard Self.activeGCKeyboardOwnerToken != instanceToken else { return }
+        attachCoalescedGCKeyboardIfAvailable()
+        #endif
+    }
+
+    /// 视图销毁（`dismantleUIView`）时拆除通知观察者，且**仅当全局单例令牌匹配自身 `instanceToken`** 时才置 `keyChangedHandler = nil`。
+    func teardownKeyboardObserversOnDismantle() {
+        for obs in appLifecycleObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        appLifecycleObservers.removeAll()
+
+        #if canImport(GameController)
+        if let obs = gcConnectObserver {
+            NotificationCenter.default.removeObserver(obs)
+            gcConnectObserver = nil
+        }
+        if HardwareKeyboardTracker.releaseOwnershipIfMatching(
+            token: instanceToken,
+            activeOwnerToken: &Self.activeGCKeyboardOwnerToken
+        ) {
+            boundGCKeyboard?.keyChangedHandler = nil
+        }
+        boundGCKeyboard = nil
+        #endif
+    }
+
     #if canImport(GameController)
     func attachCoalescedGCKeyboardIfAvailable() {
         guard let input = GCKeyboard.coalesced?.keyboardInput else { return }
         boundGCKeyboard = input
+        let ownerToken = instanceToken
+        HardwareKeyboardTracker.claimOwnership(for: ownerToken, activeOwnerToken: &Self.activeGCKeyboardOwnerToken)
+
         input.keyChangedHandler = { [weak self] keyboard, _, keyCode, pressed in
             let rawHid = Int32(keyCode.rawValue)
-            guard (0x04...0xE7).contains(rawHid) else { return }
+            guard HardwareKeyboardTracker.isValidHidUsage(rawHid) else { return }
             var modMask: Int32 = 0
             if keyboard.button(forKeyCode: .leftShift)?.isPressed == true
                 || keyboard.button(forKeyCode: .rightShift)?.isPressed == true { modMask |= 1 << 0 }
@@ -237,13 +326,28 @@ extension TouchGestureHostUIView {
             let resolvedModMask = modMask
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if pressed && !self.isCanvasFirstResponderDesired {
+                let mode = self.store?.snapshot.interactionMode ?? .viewOnly
+                let decision = self.hardwareKeyboardTracker.handleKeyChanged(
+                    rawHid: rawHid,
+                    pressed: pressed,
+                    modifiersMask: resolvedModMask,
+                    isCanvasFirstResponderDesired: self.isCanvasFirstResponderDesired,
+                    interactionMode: mode,
+                    activeOwnerToken: Self.activeGCKeyboardOwnerToken
+                )
+                switch decision {
+                case .ignore:
                     return
+                case .forward(let hidUsage, let isDown, let effectiveMask, let notifyExternal):
+                    if notifyExternal {
+                        self.onExternalKeyboardDetected?()
+                    }
+                    self.store?.sendHardwareHidKey(
+                        hidUsage: hidUsage,
+                        pressed: isDown,
+                        modifiersMask: effectiveMask
+                    )
                 }
-                if pressed {
-                    self.onExternalKeyboardDetected?()
-                }
-                self.store?.sendHardwareHidKey(hidUsage: rawHid, pressed: pressed, modifiersMask: resolvedModMask)
             }
         }
     }

@@ -2,52 +2,75 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import Foundation
 import NnDeskIOSCore
+import QuartzCore
 import SwiftUI
 import UIKit
 #if canImport(GameController)
 import GameController
 #endif
 
-/// 远控会话多指触控、iPadOS 妙控键盘触控板悬停/双指滚轮、外接蓝牙鼠标与 `GCKeyboard` 物理键盘直通交互层。
+/// 远控会话多指触控、Snug 惯性滚屏、iPadOS 妙控板悬停/双指滚轮、外接蓝牙鼠标与 `GCKeyboard` 物理键盘直通交互层。
 ///
 /// 设计原因与硬件级体验保障：
-/// 1. **手指多点触控 7 态状态机**：完整接入 `PointerGestureMachine`，实现 `mousePointer` 相对加速度微调、单击、双击、
-///    双击按住左键拖拽、原地 `450ms` 长按右键、双指轻点右键、双指捏合无级缩放与双指同向滚轮；
-/// 2. **iPadOS 悬停与滚轮直通**：挂载 `UIHoverGestureRecognizer`（实时驱动 `0ms` 本地光标与远端绝对坐标移动）、
-///    挂载 `UIPanGestureRecognizer`（`allowedScrollTypesMask = [.discrete, .continuous]` 且 `maximumNumberOfTouches = 0`）
-///    专职拦截触控板双指滚动与物理鼠标滚轮而不抢占手指触摸；
-/// 3. **消除 iPadOS 系统灰圆点双光标**：挂载 `UIPointerInteraction` 并在可控模式下返回 `.hidden()` 隐藏系统圆斑指针；
-/// 4. **物理键盘双保险直通**：同时支持 `GCKeyboard.coalesced` 硬件边沿监听与 UIKit `pressesBegan`/`pressesEnded` USB HID 直发。
+/// 1. **手指多点触控 8 态状态机**：完整接入 `PointerGestureMachine`，涵盖 4K `0.60x` 精细指针加速度、双指意图锁定（防滚轮/缩放横跳）、
+///    120Hz ProMotion 亚像素 `WheelScrollAccumulator`、以及「单指滚屏 + `CADisplayLink` 惯性衰减 + 首毫秒 `MomentumBrake` 急停防误点」；
+/// 2. **iPadOS 悬停与滚轮直通**：挂载 `UIHoverGestureRecognizer` 与 `UIPanGestureRecognizer`（`allowedScrollTypesMask = [.discrete, .continuous]`），
+///    妙控板双指滚动同样接入 `WheelScrollAccumulator` 消除慢速微滚死区；
+/// 3. **消除 iPadOS 系统灰圆点双光标**：挂载 `UIPointerInteraction` 并在可控模式下返回 `.hidden()`；
+/// 4. **物理键盘零卡键与实例令牌守卫**：依托 `HardwareKeyboardTracker` 全量跟踪 `pressedHidUsages` 并为 `GCKeyboard.coalesced` 绑定实例 `UUID` 令牌。
 @MainActor
 public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate {
+    /// 全局单例 `GCKeyboard.coalesced?.keyboardInput` 当前绑定的视图实例令牌，杜绝旧视图 `dismantleUIView` 误清空新视图回调。
+    static var activeGCKeyboardOwnerToken: UUID?
+
     public var store: RemoteSessionStore?
-    /// 标记上层是否期望画布作为第一响应者接收外接物理键盘事件（同时用于 `didMoveToWindow` 消除挂载竞态）。
-    public var isFirstResponderDesired: Bool = true
+    /// 当前视图实例唯一令牌（与 `hardwareKeyboardTracker.ownerToken` 一致）。
+    public var instanceToken: UUID { hardwareKeyboardTracker.ownerToken }
+    /// 当前已按下且未释放的非修饰普通物理键集合（只读暴露供调试与测试核验）。
+    public var pressedHidUsages: Set<Int32> { hardwareKeyboardTracker.pressedHidUsages }
+
+    /// 标记上层是否期望画布作为第一响应者接收外接物理键盘事件。
+    /// 当由 `true -> false`（如打开控制中心/文件抽屉、切入 `systemIme` 或切入观看模式）时，立即排空补发全部已按下物理键的 `keyUp` 与修饰键释放。
+    public var isFirstResponderDesired: Bool = true {
+        didSet {
+            if oldValue && !isFirstResponderDesired {
+                stopMomentumCoasting()
+                releaseAllTrackedHardwareKeys(notifyStoreModifiers: true)
+            }
+        }
+    }
+
     public var isCanvasFirstResponderDesired: Bool {
         get { isFirstResponderDesired }
         set { isFirstResponderDesired = newValue }
     }
+
     public var onDirectTouchRipple: ((CGPoint) -> Void)?
     public var onExternalMouseDetected: (() -> Void)?
     public var onExternalKeyboardDetected: (() -> Void)?
 
-    private var gestureMachine = PointerGestureMachine()
-    private var activeFingerTouches: [UITouch] = []
-    private var holdTask: Task<Void, Never>?
-    private var twoFingerStartTimeMs: Int64 = 0
-    private var twoFingerMaxTouches: Int = 0
-    private var twoFingerPrevSpan: CGFloat = 0
-    private var twoFingerPrevCentroid: CGPoint = .zero
-    private var twoFingerTotalTravel: CGFloat = 0
-    private var twoFingerTotalScaleDelta: CGFloat = 0
+    var gestureMachine = PointerGestureMachine()
+    var hardwareKeyboardTracker = HardwareKeyboardTracker()
+    var activeFingerTouches: [UITouch] = []
+    var holdTask: Task<Void, Never>?
+    var momentumDisplayLink: CADisplayLink?
+    var twoFingerStartTimeMs: Int64 = 0
+    var twoFingerMaxTouches: Int = 0
+    var twoFingerPrevSpan: CGFloat = 0
+    var twoFingerPrevCentroid: CGPoint = .zero
+    var twoFingerTotalTravel: CGFloat = 0
+    var twoFingerTotalScaleDelta: CGFloat = 0
 
-    private var previousIndirectButtons: UIEvent.ButtonMask = []
+    var previousIndirectButtons: UIEvent.ButtonMask = []
     var pressedResponderHidUsages: Set<Int32> = []
+    var isReleasingHardwareKeys: Bool = false
     private var lastScrollTranslation: CGPoint = .zero
+    private var indirectScrollWheel = WheelScrollAccumulator(gain: WheelScrollGain.indirectTrackpad)
 
-    private let impactMedium = UIImpactFeedbackGenerator(style: .medium)
-    private let impactLight = UIImpactFeedbackGenerator(style: .light)
+    let impactMedium = UIImpactFeedbackGenerator(style: .medium)
+    let impactLight = UIImpactFeedbackGenerator(style: .light)
 
+    var appLifecycleObservers: [any NSObjectProtocol] = []
     #if canImport(GameController)
     var gcConnectObserver: (any NSObjectProtocol)?
     var boundGCKeyboard: GCKeyboardInput?
@@ -60,6 +83,12 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
         isMultipleTouchEnabled = true
         isExclusiveTouch = false
 
+        let brakeObserver = MomentumBrakeTouchObserver(target: nil, action: nil)
+        brakeObserver.onFingerTouchDown = { [weak self] in
+            self?.handleMomentumBrakeTouchDown()
+        }
+        addGestureRecognizer(brakeObserver)
+
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
         addGestureRecognizer(hover)
 
@@ -70,6 +99,7 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
 
         addInteraction(UIPointerInteraction(delegate: self))
         setupGameControllerKeyboardObserver()
+        setupAppLifecycleKeyboardReleaseObservers()
     }
 
     @available(*, unavailable)
@@ -81,9 +111,19 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
         true
     }
 
+    public override func resignFirstResponder() -> Bool {
+        releaseAllTrackedHardwareKeys(notifyStoreModifiers: true)
+        return super.resignFirstResponder()
+    }
+
     public override func didMoveToWindow() {
         super.didMoveToWindow()
-        guard window != nil, isFirstResponderDesired, !isFirstResponder else { return }
+        if window == nil {
+            stopMomentumCoasting()
+            releaseAllTrackedHardwareKeys(notifyStoreModifiers: true)
+            return
+        }
+        guard isFirstResponderDesired, !isFirstResponder else { return }
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.window != nil, self.isFirstResponderDesired, !self.isFirstResponder else { return }
@@ -92,20 +132,15 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
         }
     }
 
+    /// 视图销毁清理：刹停惯性、释放左键锁与已按下物理键，并仅在 `GCKeyboard` 令牌匹配自身时解除全局回调。
     public func cleanupAndReleaseAll() {
+        stopMomentumCoasting()
         invalidateHoldTimer()
         let cancelOutputs = gestureMachine.cancelOrInterrupt()
         dispatchOutputs(cancelOutputs)
         releaseIndirectMouseButtonsIfNeeded()
-        releaseResponderHardwareKeys()
-        #if canImport(GameController)
-        if let obs = gcConnectObserver {
-            NotificationCenter.default.removeObserver(obs)
-            gcConnectObserver = nil
-        }
-        boundGCKeyboard?.keyChangedHandler = nil
-        boundGCKeyboard = nil
-        #endif
+        releaseAllTrackedHardwareKeys(notifyStoreModifiers: true)
+        teardownKeyboardObserversOnDismantle()
     }
 
     // MARK: - UIPointerInteractionDelegate（隐藏 iPadOS 默认灰圆斑避免双光标）
@@ -120,7 +155,7 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
         return UIPointerStyle.hidden()
     }
 
-    // MARK: - iPadOS 触控板 / 蓝牙鼠标悬停与滚轮
+    // MARK: - iPadOS 触控板 / 蓝牙鼠标悬停与亚像素累积滚轮
 
     @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
         guard let store else { return }
@@ -138,20 +173,21 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
         guard let store, store.snapshot.interactionMode != .viewOnly else { return }
         switch recognizer.state {
         case .began:
+            stopMomentumCoasting()
             onExternalMouseDetected?()
             lastScrollTranslation = .zero
+            indirectScrollWheel.reset()
         case .changed:
             let cur = recognizer.translation(in: self)
-            let dx = cur.x - lastScrollTranslation.x
-            let dy = cur.y - lastScrollTranslation.y
+            let dx = Double(cur.x - lastScrollTranslation.x)
+            let dy = Double(cur.y - lastScrollTranslation.y)
             lastScrollTranslation = cur
-            let wheelX = Int32((dx * 2.4).rounded())
-            let wheelY = Int32((dy * 2.4).rounded())
-            if wheelX != 0 || wheelY != 0 {
-                store.sendWheel(deltaX: wheelX, deltaY: wheelY, highResolution: true)
+            if let wheel = indirectScrollWheel.accumulate(dxPts: dx, dyPts: dy) {
+                store.sendWheel(deltaX: wheel.deltaX, deltaY: wheel.deltaY, highResolution: true)
             }
         default:
             lastScrollTranslation = .zero
+            indirectScrollWheel.reset()
         }
     }
 
@@ -167,6 +203,8 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
             return
         }
 
+        handleMomentumBrakeTouchDown()
+        let previousCount = activeFingerTouches.count
         for t in touches where t.type != .indirectPointer && !activeFingerTouches.contains(t) {
             activeFingerTouches.append(t)
         }
@@ -186,16 +224,19 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
             dispatchOutputs(outs)
             scheduleHoldTimer()
         } else if count >= 2 {
+            stopMomentumCoasting()
             invalidateHoldTimer()
             twoFingerMaxTouches = max(twoFingerMaxTouches, count)
             let p0 = activeFingerTouches[0].location(in: self)
             let p1 = activeFingerTouches[1].location(in: self)
-            twoFingerStartTimeMs = nowMs
             twoFingerPrevSpan = hypot(p1.x - p0.x, p1.y - p0.y)
             twoFingerPrevCentroid = CGPoint(x: (p0.x + p1.x) * 0.5, y: (p0.y + p1.y) * 0.5)
-            twoFingerTotalTravel = 0
-            twoFingerTotalScaleDelta = 0
-            dispatchOutputs(gestureMachine.cancelOrInterrupt())
+            if previousCount < 2 {
+                twoFingerStartTimeMs = nowMs
+                twoFingerTotalTravel = 0
+                twoFingerTotalScaleDelta = 0
+                dispatchOutputs(gestureMachine.onTwoFingerBegan())
+            }
         }
     }
 
@@ -224,12 +265,14 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
             twoFingerPrevSpan = span
             twoFingerPrevCentroid = centroid
 
+            let touchScrollZoomed = store.viewport.scale > PointerGestureMachine.touchScrollViewportPanZoomThreshold
             let outs = gestureMachine.onTwoFingerGesture(
                 scaleDelta: scaleDelta,
                 centroidDeltaX: dx,
                 centroidDeltaY: dy,
                 focalPoint: ViewportPoint(x: centroid.x, y: centroid.y),
-                mode: mode
+                mode: mode,
+                viewportZoomed: touchScrollZoomed
             )
             dispatchOutputs(outs)
         } else if count == 1, twoFingerMaxTouches <= 1, let finger = activeFingerTouches.first {
@@ -269,6 +312,8 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
             {
                 impactLight.impactOccurred()
                 dispatchOutputs(gestureMachine.onTwoFingerTap(mode: mode))
+            } else if twoFingerMaxTouches >= 2 {
+                gestureMachine.onTwoFingerEnded()
             } else if twoFingerMaxTouches <= 1 {
                 let outs = gestureMachine.onSingleTouchUp(
                     point: ViewportPoint(x: lastKnownPoint.x, y: lastKnownPoint.y),
@@ -284,115 +329,12 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         activeFingerTouches.removeAll { touches.contains($0) }
         if activeFingerTouches.isEmpty {
+            stopMomentumCoasting()
             invalidateHoldTimer()
             twoFingerMaxTouches = 0
             dispatchOutputs(gestureMachine.cancelOrInterrupt())
         }
         releaseIndirectMouseButtonsIfNeeded()
-    }
-
-    private func handleIndirectPointerTouch(_ touch: UITouch, event: UIEvent?, ended: Bool) {
-        guard let store else { return }
-        onExternalMouseDetected?()
-        let loc = touch.location(in: self)
-        let vp = ViewportPoint(x: loc.x, y: loc.y)
-        store.movePointerAbsolute(viewPoint: vp)
-
-        let currentMask: UIEvent.ButtonMask = ended ? [] : (event?.buttonMask ?? [.primary])
-        syncIndirectButton(.primary, remote: .left, current: currentMask, at: vp)
-        syncIndirectButton(.secondary, remote: .right, current: currentMask, at: vp)
-        syncIndirectButton(UIEvent.ButtonMask.button(3), remote: .middle, current: currentMask, at: vp)
-        previousIndirectButtons = currentMask
-    }
-
-    private func syncIndirectButton(
-        _ mask: UIEvent.ButtonMask,
-        remote: RemoteMouseButton,
-        current: UIEvent.ButtonMask,
-        at point: ViewportPoint
-    ) {
-        let wasDown = previousIndirectButtons.contains(mask)
-        let isDown = current.contains(mask)
-        if wasDown != isDown {
-            store?.setMouseButton(remote, pressed: isDown, at: point)
-        }
-    }
-
-    private func releaseIndirectMouseButtonsIfNeeded() {
-        guard !previousIndirectButtons.isEmpty else { return }
-        if previousIndirectButtons.contains(.primary) {
-            store?.setMouseButton(.left, pressed: false, at: nil)
-        }
-        if previousIndirectButtons.contains(.secondary) {
-            store?.setMouseButton(.right, pressed: false, at: nil)
-        }
-        if previousIndirectButtons.contains(UIEvent.ButtonMask.button(3)) {
-            store?.setMouseButton(.middle, pressed: false, at: nil)
-        }
-        previousIndirectButtons = []
-    }
-
-    // MARK: - 动作分发与长按定时器
-
-    private func scheduleHoldTimer() {
-        invalidateHoldTimer()
-        holdTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 40_000_000)
-                guard !Task.isCancelled, let self, let store = self.store else { break }
-                let outs = self.gestureMachine.onTimerTick(
-                    nowMs: Self.uptimeMs(),
-                    mode: store.snapshot.interactionMode
-                )
-                if !outs.isEmpty {
-                    self.dispatchOutputs(outs)
-                }
-            }
-        }
-    }
-
-    private func invalidateHoldTimer() {
-        holdTask?.cancel()
-        holdTask = nil
-    }
-
-    private func dispatchOutputs(_ outputs: [PointerGestureOutput]) {
-        guard let store, !outputs.isEmpty else { return }
-        for out in outputs {
-            switch out {
-        // 远控触摸板相对位移（由 PointerGestureMachine 完成一次加速度增益后直接按 1:1 逻辑点换算，绝不二次倍增）
-        case .moveRelative(let dxPts, let dyPts):
-            store.movePointerRelativePreAccelerated(dxPts: dxPts, dyPts: dyPts)
-            case .moveAbsolute(let point):
-                store.movePointerAbsolute(viewPoint: point)
-            case .mouseButton(let button, let pressed, let point):
-                store.setMouseButton(button, pressed: pressed, at: point)
-            case .click(let button, let point):
-                if button == .left, let pt = point, store.snapshot.interactionMode == .directTouch {
-                    onDirectTouchRipple?(CGPoint(x: pt.x, y: pt.y))
-                }
-                store.clickMouse(button, at: point)
-            case .doubleClick(let point):
-                if let pt = point, store.snapshot.interactionMode == .directTouch {
-                    onDirectTouchRipple?(CGPoint(x: pt.x, y: pt.y))
-                }
-                store.doubleClickMouse(at: point)
-            case .wheel(let deltaX, let deltaY, let highResolution):
-                store.sendWheel(deltaX: deltaX, deltaY: deltaY, highResolution: highResolution)
-            case .pinchZoom(let scaleDelta, let focalPoint):
-                store.handlePinchZoom(scaleDelta: scaleDelta, focalPoint: focalPoint)
-            case .panViewport(let deltaX, let deltaY):
-                store.handlePanOrTwoFingerScroll(deltaX: deltaX, deltaY: deltaY, pointerCount: 1)
-            case .triggerHapticLongPress:
-                impactMedium.impactOccurred()
-            case .triggerHapticDragLock:
-                impactLight.impactOccurred()
-            }
-        }
-    }
-
-    private static func uptimeMs() -> Int64 {
-        Int64(ProcessInfo.processInfo.systemUptime * 1000.0)
     }
 }
 
@@ -440,12 +382,23 @@ public struct TouchGestureOverlay: UIViewRepresentable {
     }
 
     public static func dismantleUIView(_ uiView: TouchGestureHostUIView, coordinator: ()) {
+        uiView.store?.unbindHardwareKeyReleaseHook(token: uiView.instanceToken)
         uiView.cleanupAndReleaseAll()
     }
 
     private func bind(to view: TouchGestureHostUIView) {
+        if let oldStore = view.store, oldStore !== store {
+            oldStore.unbindHardwareKeyReleaseHook(token: view.instanceToken)
+        }
         view.store = store
+        store.bindHardwareKeyReleaseHook(token: view.instanceToken) { [weak view] in
+            view?.stopMomentumCoasting()
+            view?.releaseAllTrackedHardwareKeys(notifyStoreModifiers: false)
+        }
         view.isFirstResponderDesired = isCanvasFirstResponderDesired
+        if isCanvasFirstResponderDesired {
+            view.ensureCoalescedGCKeyboardOwnershipIfNeeded()
+        }
         view.onDirectTouchRipple = onDirectTouchRipple
         view.onExternalMouseDetected = onExternalMouseDetected
         view.onExternalKeyboardDetected = onExternalKeyboardDetected

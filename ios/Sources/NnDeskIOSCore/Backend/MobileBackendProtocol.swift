@@ -23,12 +23,15 @@ public protocol VideoRendererEngineProtocol: Sendable {
     func reset()
     /// 注册硬解器遇丢帧/失效时主动向远端请求 IDR 关键帧的回调（带默认空实现兼容测试桩）。
     func setKeyframeRequestHandler(_ handler: (@Sendable () -> Void)?)
+    /// 注册硬解器从 `CMVideoFormatDescription`（SPS/VPS）解析出真实编码像素宽高变化时的回调（双保险闭环根治切屏黑边与触控偏移）。
+    func setDecodedDimensionsChangeHandler(_ handler: (@Sendable (Int32, Int32) -> Void)?)
     /// 已成功解码送显的累计帧计数（供单测与 HUD 诊断）。
     var renderedFrameCount: UInt64 { get }
 }
 
 public extension VideoRendererEngineProtocol {
     func setKeyframeRequestHandler(_ handler: (@Sendable () -> Void)?) {}
+    func setDecodedDimensionsChangeHandler(_ handler: (@Sendable (Int32, Int32) -> Void)?) {}
 }
 
 /// 实时无锁平面浮点播放与麦克风重采样采集引擎协议（iOS 由 `CoreAudioSessionEngine` 实现）。
@@ -39,8 +42,17 @@ public protocol AudioSessionEngineProtocol: Sendable {
     func setPlaybackMuted(_ muted: Bool)
     /// 动态启停麦克风 48kHz 单声道采集透传。
     func setMicrophoneCaptureEnabled(_ enabled: Bool) async -> Bool
+    /// 真正进入系统 `.background` 时暂停底层 `AVAudioEngine`（`.inactive` 下拉通知栏/分屏失焦不调用此方法）。
+    func suspendForBackground()
+    /// 从 `.background` 重回 `.active` 时平滑恢复音频管线。
+    func resumeFromBackground()
     /// 安全停止 `AVAudioEngine`、移除节点后再释放底层 Rust 音频句柄（根绝实时线程 UAF）。
     func stopSessionAudio()
+}
+
+public extension AudioSessionEngineProtocol {
+    func suspendForBackground() {}
+    func resumeFromBackground() {}
 }
 
 /// 系统网络路径变化观察协议（iOS 由 `IosNetworkPathObserver` 基于 `NWPathMonitor` 实现）。
@@ -145,6 +157,11 @@ public protocol RemoteSessionClientProtocol: Sendable {
     func setAutoLockOnDisconnect(_ enabled: Bool) async throws
     func sendPowerAction(_ action: RemotePowerActionKind) async throws
     func requestInputElevation() async throws
+    func setMobileWindowFit(enabled: Bool, canvasWidthPt: Int32, canvasHeightPt: Int32, devicePixelRatioX100: Int32, isTablet: Bool) async throws
+    func adjustRemoteFontZoom(delta: Int32) async throws
+    func restoreAllRemoteWindows() async throws
+    func diagnoseSessionLink() async throws -> LinkDiagnosisSnapshot
+    func listRemoteAppsV2() async throws -> [RemoteAppItem]
     func sendClipboardText(_ text: String) async throws
     func reconnect() async throws -> SessionSnapshot
     func disconnect(reason: String) async throws
@@ -152,6 +169,11 @@ public protocol RemoteSessionClientProtocol: Sendable {
 
 public extension RemoteSessionClientProtocol {
     func requestInputElevation() async throws {}
+    func setMobileWindowFit(enabled: Bool, canvasWidthPt: Int32, canvasHeightPt: Int32, devicePixelRatioX100: Int32, isTablet: Bool) async throws {}
+    func adjustRemoteFontZoom(delta: Int32) async throws {}
+    func restoreAllRemoteWindows() async throws {}
+    func diagnoseSessionLink() async throws -> LinkDiagnosisSnapshot { LinkDiagnosisSnapshot() }
+    func listRemoteAppsV2() async throws -> [RemoteAppItem] { [] }
 }
 
 public protocol TerminalClientProtocol: Sendable {
@@ -222,9 +244,36 @@ public protocol MobileBackendProtocol: Sendable {
     func connectSession(request: SessionConnectRequest, callbacks: RemoteSessionCallbacks) async throws -> any RemoteSessionClientProtocol
     func disconnectAllSessions(reason: String) async
     func listRemoteApps(target: ToolLaunchTarget) async throws -> [RemoteAppItem]
+    func listRemoteAppsV2(target: ToolLaunchTarget) async throws -> [RemoteAppItem]
+    func filterRemoteApps(_ apps: [RemoteAppItem], query: String) -> [RemoteAppItem]
     func launchRemoteApp(target: ToolLaunchTarget, app: RemoteAppItem) async throws
+    func diagnoseSessionLink(sessionHandle: Int64) async throws -> LinkDiagnosisSnapshot
+    func diagnoseDeviceLink(target: ToolLaunchTarget) async throws -> LinkDiagnosisSnapshot
+    func diagnoseLocalLink() async throws -> LinkDiagnosisSnapshot
     func checkLocalTcpPort(_ preferredPort: Int) -> LocalPortCheckResult
     func openTerminalClient(target: ToolLaunchTarget, callbacks: TerminalClientCallbacks) async throws -> any TerminalClientProtocol
     func openFileTransferClient(target: ToolLaunchTarget, onUpdated: @escaping @Sendable ([FileTransferTaskItem]) -> Void) async throws -> any FileTransferClientProtocol
     func openPortForwardClient(target: ToolLaunchTarget, onUpdated: @escaping @Sendable ([PortForwardTunnelItem]) -> Void) async throws -> any PortForwardClientProtocol
+}
+
+public extension MobileBackendProtocol {
+    func listRemoteAppsV2(target: ToolLaunchTarget) async throws -> [RemoteAppItem] {
+        try await listRemoteApps(target: target)
+    }
+
+    func filterRemoteApps(_ apps: [RemoteAppItem], query: String) -> [RemoteAppItem] {
+        RemoteAppSearchFilter.filter(apps, query: query)
+    }
+
+    func diagnoseSessionLink(sessionHandle: Int64) async throws -> LinkDiagnosisSnapshot {
+        LinkDiagnosisSnapshot()
+    }
+
+    func diagnoseDeviceLink(target: ToolLaunchTarget) async throws -> LinkDiagnosisSnapshot {
+        LinkDiagnosisSnapshot()
+    }
+
+    func diagnoseLocalLink() async throws -> LinkDiagnosisSnapshot {
+        LinkDiagnosisSnapshot()
+    }
 }

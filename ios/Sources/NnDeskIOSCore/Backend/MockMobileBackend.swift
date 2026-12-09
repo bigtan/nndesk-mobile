@@ -30,6 +30,8 @@ public final class InMemoryMasterKeyStorage: MasterKeyStorageProtocol, @unchecke
 public final class NoopVideoRendererEngine: VideoRendererEngineProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var count: UInt64 = 0
+    private var suspended: Bool = false
+    private var dimensionsHandler: (@Sendable (Int32, Int32) -> Void)?
     public var resumeShouldRequestIdr: Bool = false
 
     public init() {}
@@ -38,29 +40,87 @@ public final class NoopVideoRendererEngine: VideoRendererEngineProtocol, @unchec
         lock.withLock { count }
     }
 
-    public func enqueueEncodedFrame(_ frame: EncodedVideoFramePacket) {
-        lock.withLock { count += 1 }
+    public var isBackgroundSuspended: Bool {
+        lock.withLock { suspended }
     }
 
-    public func prepareForForegroundResume() -> Bool { resumeShouldRequestIdr }
-    public func suspendForBackground() {}
+    public func setDecodedDimensionsChangeHandler(_ handler: (@Sendable (Int32, Int32) -> Void)?) {
+        lock.withLock { dimensionsHandler = handler }
+    }
+
+    /// 供单元测试模拟硬解器从新 SPS/VPS `CMVideoFormatDescription` 提取出分辨率变更。
+    public func simulateDecodedDimensionsChange(width: Int32, height: Int32) {
+        let handler = lock.withLock { dimensionsHandler }
+        handler?(width, height)
+    }
+
+    public func enqueueEncodedFrame(_ frame: EncodedVideoFramePacket) {
+        lock.withLock {
+            if !suspended {
+                count += 1
+            }
+        }
+    }
+
+    public func prepareForForegroundResume() -> Bool {
+        lock.withLock { suspended = false }
+        return resumeShouldRequestIdr
+    }
+
+    public func suspendForBackground() {
+        lock.withLock { suspended = true }
+    }
+
     public func reset() {
-        lock.withLock { count = 0 }
+        lock.withLock {
+            count = 0
+            suspended = false
+        }
     }
 }
 
-/// 空操作音频引擎桩。
+/// 空操作音频引擎桩（记录后台暂停/前台恢复状态供生命周期分级单测断言）。
 public final class NoopAudioSessionEngine: AudioSessionEngineProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var suspended = false
+    public private(set) var suspendCallCount: Int = 0
+    public private(set) var resumeCallCount: Int = 0
+
     public init() {}
-    public func startSessionAudio(sessionMediaHandle: UInt64, playbackMuted: Bool) {}
+
+    public var isBackgroundSuspended: Bool {
+        lock.withLock { suspended }
+    }
+
+    public func startSessionAudio(sessionMediaHandle: UInt64, playbackMuted: Bool) {
+        lock.withLock { suspended = false }
+    }
+
     public func setPlaybackMuted(_ muted: Bool) {}
     public func setMicrophoneCaptureEnabled(_ enabled: Bool) async -> Bool { enabled }
-    public func stopSessionAudio() {}
+
+    public func suspendForBackground() {
+        lock.withLock {
+            suspended = true
+            suspendCallCount += 1
+        }
+    }
+
+    public func resumeFromBackground() {
+        lock.withLock {
+            suspended = false
+            resumeCallCount += 1
+        }
+    }
+
+    public func stopSessionAudio() {
+        lock.withLock { suspended = false }
+    }
 }
 
 /// 确定性内存 Mock 会话客户端（记录键鼠、剪贴板、视频挂载与释放修饰键调用）。
 public final class MockRemoteSessionClient: RemoteSessionClientProtocol, @unchecked Sendable {
-    private let lock = NSLock()
+    let lock = NSLock()
     public var currentSnapshot: SessionSnapshot
     public private(set) var videoSinkAttached: Bool = false
     public private(set) var releaseModifiersCallCount: Int = 0
@@ -68,12 +128,17 @@ public final class MockRemoteSessionClient: RemoteSessionClientProtocol, @unchec
     public private(set) var requestInputElevationCallCount: Int = 0
     public private(set) var reconnectCallCount: Int = 0
     public private(set) var disconnectCallCount: Int = 0
+    public internal(set) var restoreAllWindowsCallCount: Int = 0
+    public internal(set) var lastWindowFitParams: (enabled: Bool, widthPt: Int32, heightPt: Int32, dprX100: Int32, isTablet: Bool)?
+    public internal(set) var sentFontZoomDeltas: [Int32] = []
+    public var mockDiagnosis: LinkDiagnosisSnapshot = MockMobileBackend.defaultMockDiagnosis(isLocalOnly: false)
+    public var fontZoomDelayMs: Int = 0
     /// 供并发竞态回归测试注入 `reconnect()` 异步挂起延迟（毫秒）。
     public var reconnectDelayMs: Int = 0
     public private(set) var sentHidEvents: [(Int32, Bool, Int32)] = []
     public private(set) var sentUnicodeTexts: [String] = []
     public private(set) var sentMouseButtons: [(RemoteMouseButton, Bool)] = []
-    private let callbacks: RemoteSessionCallbacks
+    let callbacks: RemoteSessionCallbacks
 
     public init(initialSnapshot: SessionSnapshot, callbacks: RemoteSessionCallbacks) {
         self.currentSnapshot = initialSnapshot

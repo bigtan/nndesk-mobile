@@ -111,8 +111,18 @@ extension RemoteSessionStore {
         client?.sendHidKey(hidUsage: hidUsage, pressed: pressed, modifiersMask: combinedMask)
     }
 
-    /// 零卡键绝对红线：在失焦、退后台、打开抽屉、切换观看模式或断线时立即释放粘滞修饰键与左键锁。
+    /// 立即清空本地粘滞修饰键并向远端下发 `releaseAllModifiers()`（供外接物理键盘失焦排空普通键 `keyUp` 后联动调用）。
+    public func releaseHardwareModifiersImmediately() {
+        let cmds = stickyMachine.forceReleaseAll()
+        stickyModifiers = stickyMachine.snapshot
+        dispatchKeyboardWireCommands(cmds)
+    }
+
+    /// 零卡键绝对红线：在失焦、退后台、打开抽屉、切换观看模式或断线时立即排空已按下物理普通键、粘滞修饰键与左键锁。
     public func releaseAllModifiersAndLocks() {
+        for hook in hardwareKeyReleaseHooks.values {
+            hook()
+        }
         let interruptOutputs = gestureMachine.cancelOrInterrupt()
         applyGestureOutputs(interruptOutputs)
         if virtualMouseDragLocked {
@@ -139,12 +149,16 @@ extension RemoteSessionStore {
             onToast?("被控端仅授予观看权限，无法切换为操控模式", .warning)
             return
         }
+        prefersLocalTouchScrollSubmode = (mode == .touchScroll)
+        if mode != .touchScroll {
+            gestureMachine.stopMomentum()
+        }
         if mode == .viewOnly {
             releaseAllModifiersAndLocks()
             keyboardMode = .hidden
         }
         snapshot.interactionMode = mode
-        client?.setInteractionMode(mode)
+        client?.setInteractionMode(mode.wireMode)
     }
 
     public func switchDisplay(_ displayId: Int32) async {
@@ -368,7 +382,7 @@ extension RemoteSessionStore {
         for out in outputs {
             switch out {
             case .moveRelative(let dx, let dy):
-                movePointerRelative(dxPts: dx, dyPts: dy, dtMs: 16.0)
+                movePointerRelativePreAccelerated(dxPts: dx, dyPts: dy)
             case .moveAbsolute(let pt):
                 movePointerAbsolute(viewPoint: pt)
             case .mouseButton(let btn, let pressed, let pt):
@@ -383,7 +397,7 @@ extension RemoteSessionStore {
                 handlePinchZoom(scaleDelta: delta, focalPoint: focal)
             case .panViewport(let dx, let dy):
                 viewport = SessionViewportMath.applyPan(state: viewport, deltaX: dx, deltaY: dy)
-            case .triggerHapticLongPress, .triggerHapticDragLock:
+            case .triggerHapticLongPress, .triggerHapticDragLock, .momentumLaunched:
                 break
             }
         }

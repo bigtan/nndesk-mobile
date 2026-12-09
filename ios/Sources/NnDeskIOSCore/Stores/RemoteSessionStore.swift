@@ -4,7 +4,7 @@ import Foundation
 import Observation
 
 /// 横屏沉浸式远程桌面会话核心状态容器（`@Observable @MainActor`）：
-/// 统筹零延迟本地光标、视口缩放与键盘推屏避让、7 态手势仲裁、零双发 IME、粘滞键防卡死以及音视频硬件引擎生命周期。
+/// 统筹零延迟本地光标、视口缩放与四边推屏避让、8 态手势仲裁、零双发 IME、粘滞键/物理键防卡死以及音视频硬件引擎三态生命周期。
 @Observable
 @MainActor
 public final class RemoteSessionStore {
@@ -29,6 +29,8 @@ public final class RemoteSessionStore {
     public var maxScreenFps: Int32 = 120
     /// 会话是否处于最小化回主控台状态（最小化期间退/回前台不误拉起后台视频硬解）。
     public internal(set) var isMinimized: Bool = false
+    /// 会话是否已因真正进入 `.background` 执行了硬解解绑与音频暂停（用于区分 `.inactive -> .active` 与 `.background -> .active`）。
+    public internal(set) var isSuspendedForBackground: Bool = false
     /// 被控端键鼠注入遭遇 Windows UIPI / 高权限窗口拦截时的可操作提醒标记。
     public internal(set) var inputElevationRequired: Bool = false
     /// 是否正在等待被控端确认系统服务提权（防重复点击请求）。
@@ -37,6 +39,14 @@ public final class RemoteSessionStore {
     public internal(set) var serviceTakeoverReconnecting: Bool = false
     /// 最近一次从远端电脑同步到达的剪贴板文本。
     public internal(set) var lastRemoteClipboardText: String?
+    /// 最近一次针对当前远控会话执行的 1.5s 无感白话链路诊断报告。
+    public internal(set) var linkDiagnosis: LinkDiagnosisSnapshot?
+    /// 会话链路诊断是否正在执行中（防止重复并发探测）。
+    public internal(set) var isDiagnosingLink: Bool = false
+    /// 会话链路诊断最近一次失败说明。
+    public internal(set) var linkDiagnosisError: String?
+    /// 串行化单窗自适应、远端字号缩放与窗口还原指令的 FIFO 尾链任务（防止连续快点 `A+` / `100%` 在异步 FFI 挂起期间乱序到达）。
+    var lastWindowFitControlTask: Task<Void, Never>?
 
     public let videoRenderer: any VideoRendererEngineProtocol
     public let audioEngine: any AudioSessionEngineProtocol
@@ -53,6 +63,10 @@ public final class RemoteSessionStore {
     var inputElevationTimeoutTask: Task<Void, Never>?
     /// 提权请求未收到回执时的自动复位超时时长（默认 30 秒，供单元测试注入短超时）。
     var inputElevationTimeoutDuration: Duration = .seconds(30)
+    /// 记录本地是否选择了「单指滚屏」子态，防止内核遥测回传线缆等价态 `.directTouch` 时覆盖用户手势模式。
+    var prefersLocalTouchScrollSubmode: Bool = false
+    /// 按视图实例 `UUID` 注册的外接物理键盘已按下键排空回调（失焦/开抽屉/切观看模式/退后台同步触发）。
+    var hardwareKeyReleaseHooks: [UUID: @MainActor () -> Void] = [:]
 
     var gestureMachine = PointerGestureMachine()
     var stickyMachine = StickyModifierMachine()
@@ -76,7 +90,17 @@ public final class RemoteSessionStore {
         self.backend = backend
     }
 
-    // MARK: - 会话建连、重连、前后台自愈与优雅退出
+    /// 绑定视图实例级物理键盘按键排空钩子（由 `TouchGestureOverlay` 按自身 `instanceToken` 注册）。
+    public func bindHardwareKeyReleaseHook(token: UUID, handler: @escaping @MainActor () -> Void) {
+        hardwareKeyReleaseHooks[token] = handler
+    }
+
+    /// 解绑视图实例级物理键盘按键排空钩子（`dismantleUIView` 仅移除自身令牌）。
+    public func unbindHardwareKeyReleaseHook(token: UUID) {
+        hardwareKeyReleaseHooks.removeValue(forKey: token)
+    }
+
+    // MARK: - 会话建连、重连、前后台三态分级自愈与优雅退出
 
     public func connect(_ req: SessionConnectRequest) async -> Bool {
         guard let backend else {
@@ -93,9 +117,16 @@ public final class RemoteSessionStore {
         let activeGeneration = connectGeneration
         cancelInputElevationTimeout()
         isMinimized = false
+        isSuspendedForBackground = false
         inputElevationRequired = false
         inputElevationInFlight = false
         serviceTakeoverReconnecting = false
+        linkDiagnosis = nil
+        isDiagnosingLink = false
+        linkDiagnosisError = nil
+        lastWindowFitControlTask?.cancel()
+        lastWindowFitControlTask = nil
+        prefersLocalTouchScrollSubmode = (req.initialInteractionMode == .touchScroll)
         lastConnectRequest = req
         videoRenderer.reset()
         snapshot = SessionSnapshot(
@@ -168,9 +199,23 @@ public final class RemoteSessionStore {
                     guard let self,
                           self.connectGeneration == activeGeneration,
                           let activeClient = self.client,
-                          !self.isMinimized
+                          !self.isMinimized,
+                          !self.isSuspendedForBackground
                     else { return }
                     try? await activeClient.requestIdr()
+                }
+            }
+            // 双保险闭环：硬解器重建 `CMVideoFormatDescription` 时从 SPS/VPS 提取真实像素尺寸并立即同步视口，根除切屏/虚拟屏四重黑边与触控偏移。
+            videoRenderer.setDecodedDimensionsChangeHandler { [weak self] w, h in
+                Task { @MainActor [weak self] in
+                    guard let self, self.connectGeneration == activeGeneration else { return }
+                    if self.snapshot.videoWidth != w
+                        || self.snapshot.videoHeight != h
+                        || self.viewport.videoWidth != w
+                        || self.viewport.videoHeight != h
+                    {
+                        self.updateVideoDimensions(width: w, height: h)
+                    }
                 }
             }
             connectedClient.attachVideoSink()
@@ -190,15 +235,7 @@ public final class RemoteSessionStore {
         }
     }
 
-    /// 重新连接当前远控会话。
-    ///
-    /// 设计原因与约束：
-    /// - 当会话已落入终态（`.failed` / `.closed`）或句柄为空时，旧 Rust 会话对象内的 `session_closed_cancel`
-    ///   已不可逆触发，直接调 `existingClient.reconnect()` 会落入无动作空转；
-    /// - 因此必须先销毁终态 `client` 与媒体引擎绑定，再以 `lastConnectRequest` 重新走 `connect(_:)` 全新握手，
-    ///   彻底根治失败卡片上「重新连接」按钮点击无反应的 P0 缺陷；
-    /// - 在 `await activeClient.reconnect()` 前捕获 `connectGeneration`，挂起返回及 `catch` 均立即校验代次，
-    ///   杜绝用户在重连途中退出或切换设备后迟到结果复活幽灵会话。
+    /// 重新连接当前远控会话（终态自动走完整新建链，非终态带 `connectGeneration` 守卫原地重连）。
     public func reconnect() async {
         if client == nil || snapshot.phase == .failed || snapshot.phase == .closed {
             teardownTerminalClient()
@@ -217,7 +254,7 @@ public final class RemoteSessionStore {
                 return
             }
             applyIncomingSnapshot(next)
-            if !isMinimized {
+            if !isMinimized && !isSuspendedForBackground {
                 activeClient.attachVideoSink()
             }
         } catch {
@@ -230,13 +267,19 @@ public final class RemoteSessionStore {
     }
 
     public func disconnect(reason: String = "user_exit") async {
-        // 递增连接代次，立即作废仍在握手或重连途中的任何异步任务。
         connectGeneration &+= 1
         cancelInputElevationTimeout()
         isMinimized = false
+        isSuspendedForBackground = false
+        prefersLocalTouchScrollSubmode = false
         inputElevationRequired = false
         inputElevationInFlight = false
         serviceTakeoverReconnecting = false
+        linkDiagnosis = nil
+        isDiagnosingLink = false
+        linkDiagnosisError = nil
+        lastWindowFitControlTask?.cancel()
+        lastWindowFitControlTask = nil
         releaseAllModifiersAndLocks()
         keyboardMode = .hidden
         activeDrawer = .none
@@ -245,6 +288,7 @@ public final class RemoteSessionStore {
         let oldClient = client
         client = nil
         videoRenderer.setKeyframeRequestHandler(nil)
+        videoRenderer.setDecodedDimensionsChangeHandler(nil)
         oldClient?.detachVideoSink()
         audioEngine.stopSessionAudio()
         videoRenderer.reset()
@@ -256,24 +300,60 @@ public final class RemoteSessionStore {
         snapshot.phase = .closed
     }
 
-    /// 退至后台或锁屏前同步执行（解决架构挑刺大坑 #1：`kVTInvalidSessionErr -12903` 永久黑屏）：
-    /// 1) 清空全部粘滞键与拖拽左键锁；
-    /// 2) 同步调 `detachVideoSink()` 令 Rust 停止向失效解码会话喂帧；
-    /// 3) 清空挂起帧缓冲。
-    public func handleWillResignActive() {
-        releaseAllModifiersAndLocks()
-        client?.detachVideoSink()
-        videoRenderer.suspendForBackground()
+    /// 统一处理三态生命周期相位：
+    /// - `.inactive`（下拉系统通知栏/控制中心或 iPad 分屏失焦）：画面仍可见，**保持视频硬解与音频不断流**，仅立即释放物理键/修饰键防卡键；
+    /// - `.background`（真正退入后台/锁屏）：同步 `detachVideoSink()`、挂起视频缓冲并暂停 `CoreAudioSessionEngine`；
+    /// - `.active`（返回前台激活）：按需平滑恢复音频与视频渲染器并请求即时 IDR。
+    public func handleScenePhase(_ phase: AppScenePhase) {
+        switch phase {
+        case .active:
+            handleDidBecomeActive()
+        case .inactive:
+            handleSceneInactive()
+        case .background:
+            handleDidEnterBackground()
+        }
     }
 
-    /// 回到前台后执行自愈恢复：
-    /// 仅当会话未处于最小化退回主控台态时，检查 `AVSampleBufferVideoRenderer` 状态并按需 `flush`，
-    /// 随后重新 `attachVideoSink()` 触发免 350ms 节流的即时 `DecoderReset` IDR 关键帧！
+    /// 进入 `.inactive` 瞬态失焦（画面仍可见）：仅立即释放全部修饰键、物理键与鼠标锁，不解绑视频流与音频。
+    public func handleSceneInactive() {
+        releaseAllModifiersAndLocks()
+    }
+
+    /// 兼容旧名：对应 UIKit `willResignActive`（`.inactive`），保持画面不断流并立即释放修饰键。
+    public func handleWillResignActive() {
+        handleSceneInactive()
+    }
+
+    /// 真正进入 `.background` 后台或锁屏：同步释放修饰键、解绑视频硬解（防 `-12903`）并暂停 `CoreAudioSessionEngine`。
+    public func handleDidEnterBackground() {
+        releaseAllModifiersAndLocks()
+        guard client != nil || snapshot.phase.isActiveOrConnecting else { return }
+        isSuspendedForBackground = true
+        client?.detachVideoSink()
+        videoRenderer.suspendForBackground()
+        audioEngine.suspendForBackground()
+    }
+
+    /// 回到 `.active` 前台激活态：
+    /// - 若从 `.background` 返回，平滑恢复 `CoreAudioSessionEngine`，并在未最小化时重置失效渲染器、重绑 `videoSink` 并请求 IDR；
+    /// - 若仅从 `.inactive` 返回且渲染器健康不断流，零丢帧无感续播（若渲染层在 `.inactive` 期间意外失效亦自动自愈并补请求 IDR）。
     public func handleDidBecomeActive() {
-        guard let client, snapshot.phase.isActiveOrConnecting, !isMinimized else { return }
+        guard let client, snapshot.phase.isActiveOrConnecting else {
+            isSuspendedForBackground = false
+            return
+        }
+        let wasBackgrounded = isSuspendedForBackground
+        isSuspendedForBackground = false
+        if wasBackgrounded {
+            audioEngine.resumeFromBackground()
+        }
+        guard !isMinimized else { return }
         let needsExplicitIdr = videoRenderer.prepareForForegroundResume()
-        client.attachVideoSink()
-        if needsExplicitIdr {
+        if wasBackgrounded {
+            client.attachVideoSink()
+        }
+        if wasBackgrounded || needsExplicitIdr {
             Task { try? await client.requestIdr() }
         }
     }
@@ -291,13 +371,12 @@ public final class RemoteSessionStore {
     /// 从主控台重返活跃远控会话：重新绑定 `videoSink` 并主动请求 IDR 关键帧，杜绝重返黑屏。
     public func resumeVideoAfterMinimize() {
         isMinimized = false
-        guard let client, snapshot.phase.isActiveOrConnecting else { return }
+        guard let client, snapshot.phase.isActiveOrConnecting, !isSuspendedForBackground else { return }
         _ = videoRenderer.prepareForForegroundResume()
         client.attachVideoSink()
         Task { try? await client.requestIdr() }
     }
 
-    /// 接收远端电脑推送的剪贴板文本：当会话活跃且能力支持剪贴板同步时安全写入本地粘贴板并记录最新文本。
     private func handleIncomingRemoteClipboardText(_ text: String) {
         guard !text.isEmpty, snapshot.phase.isActiveOrConnecting, snapshot.capabilities.supportsClipboard else { return }
         lastRemoteClipboardText = text
@@ -320,170 +399,27 @@ public final class RemoteSessionStore {
         )
     }
 
-    // MARK: - 视口几何、光标推屏避让与手势输入
-
-    public func updateViewportGeometry(size: ViewportSize, bottomOccludedPts: Double) {
-        var next = viewport
-        next.containerSize = size
-        next.bottomOccludedPts = max(bottomOccludedPts, 0.0)
-        next = SessionViewportMath.clampPanBounds(state: next)
-        next = SessionViewportMath.followCursorForKeyboardAvoidance(
-            state: next,
-            cursorNormalized: localCursorNormalized
-        )
-        viewport = next
-    }
-
-    public func handlePinchZoom(scaleDelta: Double, focalPoint: ViewportPoint) {
-        var next = SessionViewportMath.applyPinch(
-            state: viewport,
-            scaleDelta: scaleDelta,
-            focalPoint: focalPoint
-        )
-        next = SessionViewportMath.followCursorForKeyboardAvoidance(
-            state: next,
-            cursorNormalized: localCursorNormalized
-        )
-        viewport = next
-    }
-
-    public func handlePanOrTwoFingerScroll(deltaX: Double, deltaY: Double, pointerCount: Int) {
-        if pointerCount >= 2 && snapshot.interactionMode != .viewOnly {
-            let outputs = gestureMachine.onTwoFingerGesture(
-                scaleDelta: 1.0,
-                centroidDeltaX: deltaX,
-                centroidDeltaY: deltaY,
-                focalPoint: ViewportPoint(x: viewport.containerSize.width * 0.5, y: viewport.containerSize.height * 0.5),
-                mode: snapshot.interactionMode
-            )
-            applyGestureOutputs(outputs)
-        } else {
-            viewport = SessionViewportMath.applyPan(state: viewport, deltaX: deltaX, deltaY: deltaY)
-        }
-    }
-
-    public func resetZoom() {
-        var next = viewport
-        next.scale = 1.0
-        next.panX = 0
-        next.panY = 0
-        viewport = SessionViewportMath.followCursorForKeyboardAvoidance(
-            state: next,
-            cursorNormalized: localCursorNormalized
-        )
-    }
-
-    public func movePointerRelative(dxPts: Double, dyPts: Double, dtMs: Double) {
-        guard snapshot.interactionMode != .viewOnly else { return }
-        let accel = PointerAccelerationCurve.accelerate(dxPts: dxPts, dyPts: dyPts, dtMs: dtMs)
-        applyRelativePointerDelta(dxPts: accel.dx, dyPts: accel.dy)
-    }
-
-    /// 消费已由 `PointerGestureMachine` 完成速度加速度曲线增益后的相对位移，严格 1:1 透传不二次倍增。
-    public func movePointerRelativePreAccelerated(dxPts: Double, dyPts: Double) {
-        guard snapshot.interactionMode != .viewOnly else { return }
-        applyRelativePointerDelta(dxPts: dxPts, dyPts: dyPts)
-    }
-
-    private func applyRelativePointerDelta(dxPts: Double, dyPts: Double) {
-        let rect = SessionViewportMath.transformedVideoRect(state: viewport)
-        guard rect.width > 1.0, rect.height > 1.0 else { return }
-
-        let du = Float(dxPts / rect.width)
-        let dv = Float(dyPts / rect.height)
-        localCursorNormalized = NormalizedPoint(
-            x: localCursorNormalized.x + du,
-            y: localCursorNormalized.y + dv
-        )
-        viewport = SessionViewportMath.followCursorForKeyboardAvoidance(
-            state: viewport,
-            cursorNormalized: localCursorNormalized
-        )
-        client?.sendMouseMoveUnit(
-            displayId: snapshot.activeDisplayId,
-            xUnit: localCursorNormalized.x,
-            yUnit: localCursorNormalized.y
-        )
-    }
-
-    public func movePointerAbsolute(viewPoint: ViewportPoint) {
-        guard snapshot.interactionMode != .viewOnly,
-              let norm = SessionViewportMath.viewPointToNormalized(state: viewport, point: viewPoint)
-        else { return }
-        localCursorNormalized = norm
-        viewport = SessionViewportMath.followCursorForKeyboardAvoidance(
-            state: viewport,
-            cursorNormalized: norm
-        )
-        client?.sendMouseMoveUnit(displayId: snapshot.activeDisplayId, xUnit: norm.x, yUnit: norm.y)
-    }
-
-    public func clickMouse(_ button: RemoteMouseButton, at viewPoint: ViewportPoint? = nil) {
-        guard snapshot.interactionMode != .viewOnly else { return }
-        let targetNorm = resolveTargetNormalized(viewPoint: viewPoint)
-        client?.sendMouseButton(
-            button,
-            pressed: true,
-            displayId: snapshot.activeDisplayId,
-            xUnit: targetNorm.x,
-            yUnit: targetNorm.y
-        )
-        client?.sendMouseButton(
-            button,
-            pressed: false,
-            displayId: snapshot.activeDisplayId,
-            xUnit: targetNorm.x,
-            yUnit: targetNorm.y
-        )
-        dispatchKeyboardWireCommands(stickyMachine.onPointerClickCompleted())
-    }
-
-    public func doubleClickMouse(at viewPoint: ViewportPoint? = nil) {
-        clickMouse(.left, at: viewPoint)
-        clickMouse(.left, at: viewPoint)
-    }
-
-    public func setMouseButton(_ button: RemoteMouseButton, pressed: Bool, at viewPoint: ViewportPoint? = nil) {
-        if pressed && snapshot.interactionMode == .viewOnly { return }
-        let targetNorm = resolveTargetNormalized(viewPoint: viewPoint)
-        client?.sendMouseButton(
-            button,
-            pressed: pressed,
-            displayId: snapshot.activeDisplayId,
-            xUnit: targetNorm.x,
-            yUnit: targetNorm.y
-        )
-    }
-
-    public func sendWheel(deltaX: Int32, deltaY: Int32, highResolution: Bool = true) {
-        guard snapshot.interactionMode != .viewOnly else { return }
-        client?.sendMouseWheel(deltaX: deltaX, deltaY: deltaY, highResolution: highResolution)
-    }
-
-    public func touchFloatingBall() {
-        floatingBallIdle = false
-    }
-
-    public func markFloatingBallIdle() {
-        floatingBallIdle = true
-    }
-
     func applyIncomingSnapshot(_ next: SessionSnapshot) {
         let previousPhase = snapshot.phase
         let sizeChanged = next.videoWidth != snapshot.videoWidth || next.videoHeight != snapshot.videoHeight
         var sanitized = next
         if !sanitized.grantedFullControl && sanitized.interactionMode != .viewOnly {
             sanitized.interactionMode = .viewOnly
+        } else if prefersLocalTouchScrollSubmode
+            && sanitized.grantedFullControl
+            && sanitized.interactionMode == .directTouch
+        {
+            sanitized.interactionMode = .touchScroll
         }
         snapshot = sanitized
         if sanitized.phase == .closed || sanitized.phase == .failed {
-            // 终态（远端异常关闭或正常退出）立即释放终态句柄与音视频管线，
-            // 既防止后台继续播放/解码，也确保点击「重新连接」不会误调已失效的死句柄。
             releaseAllModifiersAndLocks()
             keyboardMode = .hidden
             activeDrawer = .none
             virtualMouseVisible = false
             isMinimized = false
+            isSuspendedForBackground = false
+            prefersLocalTouchScrollSubmode = false
             cancelInputElevationTimeout()
             inputElevationRequired = false
             inputElevationInFlight = false
@@ -492,7 +428,7 @@ public final class RemoteSessionStore {
         } else {
             if sanitized.phase == .streaming {
                 serviceTakeoverReconnecting = false
-                if previousPhase == .reconnecting, !isMinimized {
+                if previousPhase == .reconnecting, !isMinimized, !isSuspendedForBackground {
                     _ = videoRenderer.prepareForForegroundResume()
                     client?.attachVideoSink()
                 }
@@ -561,52 +497,26 @@ public final class RemoteSessionStore {
         }
     }
 
-    /// 取消并清理在途提权超时保护任务，避免旧定时器误复位后续新一轮提权请求状态。
     func cancelInputElevationTimeout() {
         inputElevationTimeoutTask?.cancel()
         inputElevationTimeoutTask = nil
     }
 
-    /// 释放已进入终态（`.failed` / `.closed`）的客户端句柄与音视频管线资源。
     private func teardownTerminalClient() {
         let deadClient = client
         client = nil
         videoRenderer.setKeyframeRequestHandler(nil)
+        videoRenderer.setDecodedDimensionsChangeHandler(nil)
         deadClient?.detachVideoSink()
         audioEngine.stopSessionAudio()
         videoRenderer.reset()
     }
 
-    /// 复用最近一次连接请求重新执行完整建链握手（用于终态恢复重连）。
     private func reconnectFreshFromLastRequest() async {
         guard let req = lastConnectRequest else { return }
         let ok = await connect(req)
         if !ok {
             onToast?("重连失败：\(snapshot.lastError ?? "建立远程连接失败")", .error)
         }
-    }
-
-    func updateVideoDimensions(width: Int32, height: Int32) {
-        guard width > 0, height > 0 else { return }
-        snapshot.videoWidth = width
-        snapshot.videoHeight = height
-        var next = viewport
-        next.videoWidth = width
-        next.videoHeight = height
-        next = SessionViewportMath.clampPanBounds(state: next)
-        viewport = SessionViewportMath.followCursorForKeyboardAvoidance(
-            state: next,
-            cursorNormalized: localCursorNormalized
-        )
-    }
-
-    func resolveTargetNormalized(viewPoint: ViewportPoint?) -> NormalizedPoint {
-        if let pt = viewPoint,
-           let norm = SessionViewportMath.viewPointToNormalized(state: viewport, point: pt)
-        {
-            localCursorNormalized = norm
-            return norm
-        }
-        return localCursorNormalized
     }
 }

@@ -195,11 +195,12 @@ public final class MockPortForwardClient: PortForwardClientProtocol, @unchecked 
 
 /// 供离线单元测试注入的完整 `MobileBackendProtocol` 内存模拟后端。
 public final class MockMobileBackend: MobileBackendProtocol, @unchecked Sendable {
-    private let lock = NSLock()
+    let lock = NSLock()
     public var mockEndpointId: String
     public var mockCacheDir: String
     public var mockDevices: [DeviceItem]
     public var mockRemoteApps: [RemoteAppItem]
+    public var mockDiagnosis: LinkDiagnosisSnapshot = MockMobileBackend.defaultMockDiagnosis(isLocalOnly: true)
     public var mockRecentPeers: [RecentPeerItem] = []
     public var mockAccount: AccountSnapshot = AccountSnapshot()
     public var mockSettings: AppPreferences = AppPreferences()

@@ -99,4 +99,137 @@ final class TokensAndModelsTests: XCTestCase {
         XCTAssertEqual(state.mergedApps.first?.name, "My Code")
         XCTAssertTrue(state.mergedApps.first?.isCustom == true)
     }
+
+    /// 验证免驱动「单窗就地自适应」、`A- / 100% / A+` 远端字号缩放、一键还原以及会话/本机白话链路诊断规则与 AI 提示词提取闭环。
+    @MainActor
+    func testWindowFitFontZoomAndLinkDiagnosisStoreClosedLoop() async throws {
+        let backend = MockMobileBackend()
+        let sessionStore = RemoteSessionStore(backend: backend)
+        let consoleStore = ConsoleStore(backend: backend)
+
+        let connected = await sessionStore.connect(SessionConnectRequest(ticketOrEndpoint: "ep-fit-test"))
+        XCTAssertTrue(connected)
+        let client = try XCTUnwrap(backend.lastSessionClient)
+
+        await sessionStore.setMobileWindowFit(
+            true,
+            canvasWidthPt: 844,
+            canvasHeightPt: 390,
+            devicePixelRatioX100: 300,
+            isTablet: false
+        )
+        XCTAssertTrue(sessionStore.snapshot.mobileWindowFitEnabled)
+        XCTAssertTrue(sessionStore.snapshot.mobileWindowFitActive)
+        XCTAssertEqual(client.lastWindowFitParams?.widthPt, 844)
+        XCTAssertEqual(client.lastWindowFitParams?.dprX100, 300)
+
+        // 模拟用户连续快点 `A+`（慢挂起 25ms）紧接 `100%`（0ms）：FIFO 队列必须严格保序为 `[1, 1, -1, 0]` 绝不乱序成 `[0, 1]`
+        client.fontZoomDelayMs = 25
+        let t1 = Task { await sessionStore.adjustRemoteFontZoom(delta: 1) }
+        let t2 = Task { await sessionStore.adjustRemoteFontZoom(delta: 1) }
+        let t3 = Task { await sessionStore.adjustRemoteFontZoom(delta: -1) }
+        let t4 = Task { await sessionStore.adjustRemoteFontZoom(delta: 0) }
+        _ = await (t1.value, t2.value, t3.value, t4.value)
+        XCTAssertEqual(sessionStore.snapshot.remoteFontZoomSteps, 0)
+        XCTAssertEqual(client.sentFontZoomDeltas, [1, 1, -1, 0])
+
+        await sessionStore.restoreAllRemoteWindows()
+        XCTAssertEqual(client.restoreAllWindowsCallCount, 1)
+        XCTAssertFalse(sessionStore.snapshot.mobileWindowFitEnabled)
+
+        // 会话链路白话诊断 + 本机免凭据体检
+        await sessionStore.runSessionLinkDiagnosis()
+        let sessDiag = try XCTUnwrap(sessionStore.linkDiagnosis)
+        XCTAssertEqual(sessDiag.level, .good)
+        XCTAssertFalse(sessDiag.proxyRulesText(for: .clashMihomo).isEmpty)
+        XCTAssertFalse(sessDiag.proxyRulesText(for: .surge).isEmpty)
+        XCTAssertFalse(sessDiag.proxyRulesText(for: .singBox).isEmpty)
+        XCTAssertFalse(sessDiag.aiPromptText(for: .agent).isEmpty)
+        XCTAssertFalse(sessDiag.aiPromptText(for: .chat).isEmpty)
+
+        await consoleStore.runLocalLinkDiagnosis()
+        let localDiag = try XCTUnwrap(consoleStore.localLinkDiagnosis)
+        XCTAssertEqual(localDiag.cause, .localTunHijack)
+        XCTAssertTrue(localDiag.suggestGuides)
+    }
+
+    /// 验证应用目录 V2 运行中置顶与跨 FFI 纯 Rust 拼音全拼/首字母/多音字/窗口标题联合检索。
+    @MainActor
+    func testAppsCatalogV2RunningPinnedAndRustPinyinFilter() async throws {
+        let dev = DeviceItem(
+            deviceId: "dev-apps",
+            name: "Studio-PC",
+            endpointId: "ep-apps",
+            shortEndpointId: "ep-app",
+            status: .online,
+            sameAccountTrusted: true
+        )
+        let backend = MockMobileBackend(devices: [dev])
+        backend.mockRemoteApps = [
+            RemoteAppItem(name: "记事本", executablePath: "C:/Windows/notepad.exe", isRunning: false),
+            RemoteAppItem(
+                name: "微信",
+                executablePath: "C:/Program Files/Tencent/WeChat/WeChat.exe",
+                englishName: "WeChat",
+                isRunning: true,
+                windowTitles: ["研发周会群 - 微信"]
+            ),
+            RemoteAppItem(name: "网易云音乐", executablePath: "C:/CloudMusic/cloudmusic.exe", isRunning: false),
+        ]
+        let consoleStore = ConsoleStore(backend: backend)
+        consoleStore.addCustomQuickApp(
+            deviceId: dev.deviceId,
+            app: RemoteAppItem(name: "自定义构建脚本", executablePath: "C:/Tools/build.bat", isCustom: true)
+        )
+        await consoleStore.refreshRemoteApps(for: dev)
+
+        // 运行中的「微信」必须置顶于所有未运行项（含未运行自定义项）之前
+        let allMerged = consoleStore.filteredApps(for: dev.deviceId, query: "")
+        XCTAssertEqual(allMerged.count, 4)
+        XCTAssertEqual(allMerged.first?.name, "微信")
+        XCTAssertEqual(allMerged.first?.isRunning, true)
+
+        // 首字母 `wx` 与全拼 `weixin` 均命中「微信」
+        XCTAssertEqual(consoleStore.filteredApps(for: dev.deviceId, query: "wx").map(\.name), ["微信"])
+        XCTAssertEqual(consoleStore.filteredApps(for: dev.deviceId, query: "weixin").map(\.name), ["微信"])
+        // 首字母 `wyy` 命中「网易云音乐」
+        XCTAssertEqual(consoleStore.filteredApps(for: dev.deviceId, query: "wyy").map(\.name), ["网易云音乐"])
+        // 窗口标题子串命中正在运行的「微信」
+        XCTAssertEqual(consoleStore.filteredApps(for: dev.deviceId, query: "研发周会").map(\.name), ["微信"])
+        // 自定义项经 Rust 过滤后依然保留 `isCustom == true`
+        let customHits = consoleStore.filteredApps(for: dev.deviceId, query: "zdy")
+        XCTAssertEqual(customHits.first?.name, "自定义构建脚本")
+        XCTAssertEqual(customHits.first?.isCustom, true)
+    }
+
+    func testAccountSnapshotDeduplicatesSyncSummaryAndDetectsLegacyServerMode() {
+        let legacy = AccountSnapshot(
+            signedIn: true,
+            username: "kong",
+            serverUrl: "http://47.95.236.2:21116",
+            syncSummary: "已同步 4 台电脑 · 兼容旧服只读列表",
+            syncedHostCount: 4
+        )
+        XCTAssertTrue(legacy.isLegacyServerMode)
+        XCTAssertEqual(legacy.displaySyncStatusLine, "已同步 4 台电脑 · 兼容旧服只读列表")
+
+        let ready = AccountSnapshot(
+            signedIn: true,
+            username: "kong",
+            serverUrl: "http://47.95.236.2:21116",
+            syncSummary: "已同步 4 台电脑 · 同账号免密已就绪",
+            syncedHostCount: 4
+        )
+        XCTAssertFalse(ready.isLegacyServerMode)
+        XCTAssertEqual(ready.displaySyncStatusLine, "已同步 4 台电脑 · 同账号免密已就绪")
+
+        let shortSummary = AccountSnapshot(
+            signedIn: true,
+            username: "kong",
+            serverUrl: "http://47.95.236.2:21116",
+            syncSummary: "同账号免密已就绪",
+            syncedHostCount: 2
+        )
+        XCTAssertEqual(shortSummary.displaySyncStatusLine, "已同步 2 台电脑 · 同账号免密已就绪")
+    }
 }

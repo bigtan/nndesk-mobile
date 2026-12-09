@@ -27,14 +27,19 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
     var retainedAudioHandle: UnsafeMutableRawPointer?
     var muted: Bool = false
     var micActive: Bool = false
+    var backgroundSuspended: Bool = false
 
     #if canImport(AVFoundation)
-    private var engine: AVAudioEngine?
-    private var playbackSourceNode: AVAudioSourceNode?
-    private var micTapInstalled: Bool = false
-    private var notificationTokens: [NSObjectProtocol] = []
-    private var isConfiguringSession: Bool = false
+    var engine: AVAudioEngine?
+    var playbackSourceNode: AVAudioSourceNode?
+    var micTapInstalled: Bool = false
+    var notificationTokens: [NSObjectProtocol] = []
+    var isConfiguringSession: Bool = false
     #endif
+
+    public var isBackgroundSuspended: Bool {
+        lock.withLock { backgroundSuspended }
+    }
 
     public init() {}
 
@@ -69,6 +74,7 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         lock.lock()
         retainedAudioHandle = rawPtr
         muted = playbackMuted
+        backgroundSuspended = false
         lock.unlock()
 
         #if canImport(AVFoundation)
@@ -87,6 +93,7 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         lock.lock()
         muted = isMuted
         let needMic = micActive
+        let isSuspendedInBg = backgroundSuspended
         #if canImport(AVFoundation)
         let currentEngine = engine
         #endif
@@ -99,7 +106,7 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
             if !needMic && currentEngine.isRunning {
                 currentEngine.pause()
             }
-        } else if !currentEngine.isRunning {
+        } else if !isSuspendedInBg && !currentEngine.isRunning {
             configureIosAudioSession(requireMic: needMic)
             currentEngine.prepare()
             try? currentEngine.start()
@@ -128,6 +135,45 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         }
     }
 
+    /// 真正退入 `.background` 时暂停 `AVAudioEngine` 并释放系统音频会话焦点（`.inactive` 下拉通知栏/分屏失焦不触发）。
+    public func suspendForBackground() {
+        controlLock.lock()
+        defer { controlLock.unlock() }
+
+        lock.lock()
+        backgroundSuspended = true
+        #if canImport(AVFoundation)
+        let currentEngine = engine
+        #endif
+        lock.unlock()
+
+        #if canImport(AVFoundation)
+        if let currentEngine, currentEngine.isRunning {
+            currentEngine.pause()
+        }
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        #endif
+        #endif
+    }
+
+    /// 从 `.background` 回到 `.active` 时平滑恢复音频会话与播放/采集管线。
+    public func resumeFromBackground() {
+        controlLock.lock()
+        defer { controlLock.unlock() }
+
+        let wasSuspended: Bool = lock.withLock {
+            let prev = backgroundSuspended
+            backgroundSuspended = false
+            return prev
+        }
+        guard wasSuspended else { return }
+
+        #if canImport(AVFoundation)
+        resumeEngineAfterInterruption()
+        #endif
+    }
+
     /// 严格按防 UAF 顺序停止音频引擎、摘除节点并归还底层 Rust 引用计数句柄。
     public func stopSessionAudio() {
         controlLock.lock()
@@ -148,6 +194,7 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         playbackSourceNode = nil
         micTapInstalled = false
         micActive = false
+        backgroundSuspended = false
         let ptrToRelease = retainedAudioHandle
         retainedAudioHandle = nil
         lock.unlock()
@@ -173,6 +220,7 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         #else
         lock.lock()
         micActive = false
+        backgroundSuspended = false
         let ptrToRelease = retainedAudioHandle
         retainedAudioHandle = nil
         lock.unlock()
@@ -237,7 +285,7 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         }
     }
 
-    private static func makePlaybackRenderFormat() -> AVAudioFormat? {
+    static func makePlaybackRenderFormat() -> AVAudioFormat? {
         AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: targetSampleRate,
@@ -331,7 +379,7 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
     }
 
     /// 按当前 `inputNode.outputFormat(forBus: 0)` 构建重采样器并挂载 Tap；回调内若遇硬件采样率突变自动重建转换器。
-    private func installResamplingMicTap(
+    func installResamplingMicTap(
         on currentEngine: AVAudioEngine,
         rawAudioPtr: UnsafeMutableRawPointer
     ) -> Bool {
@@ -395,7 +443,7 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
         return true
     }
 
-    private func configureIosAudioSession(requireMic: Bool) {
+    func configureIosAudioSession(requireMic: Bool) {
         #if os(iOS)
         isConfiguringSession = true
         defer { isConfiguringSession = false }
@@ -417,149 +465,6 @@ public final class CoreAudioSessionEngine: AudioSessionEngineProtocol, @unchecke
             // 模拟器或无音频硬件环境允许优雅降级，不阻断远控画面。
         }
         #endif
-    }
-
-    private func registerAudioEngineAndSessionNotifications(for audioEngine: AVAudioEngine) {
-        let nc = NotificationCenter.default
-        var addedTokens: [NSObjectProtocol] = []
-
-        // 监听硬件路由/蓝牙 HFP 采样率切换导致的引擎图配置变更（AirPods 连入/切麦必触发）
-        let configChangeToken = nc.addObserver(
-            forName: .AVAudioEngineConfigurationChange,
-            object: audioEngine,
-            queue: .main
-        ) { [weak self] _ in
-            self?.handleEngineConfigurationChange()
-        }
-        addedTokens.append(configChangeToken)
-
-        #if os(iOS)
-        let interruptToken = nc.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: AVAudioSession.sharedInstance(),
-            queue: .main
-        ) { [weak self] note in
-            guard let self,
-                  let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  let type = AVAudioSession.InterruptionType(rawValue: typeVal)
-            else { return }
-            switch type {
-            case .began:
-                self.pauseEngineForInterruption()
-            case .ended:
-                let optVal = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
-                let opts = AVAudioSession.InterruptionOptions(rawValue: optVal)
-                if opts.contains(.shouldResume) {
-                    self.resumeEngineAfterInterruption()
-                }
-            @unknown default:
-                break
-            }
-        }
-
-        let routeToken = nc.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: AVAudioSession.sharedInstance(),
-            queue: .main
-        ) { [weak self] note in
-            guard let self else { return }
-            // 过滤因本引擎自身切换 `.playback`/`.playAndRecord` 类别触发的 `.categoryChange` 通知，消除自激递归重配。
-            if let reasonVal = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-               let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal),
-               reason == .categoryChange || reason == .override {
-                return
-            }
-            self.handleEngineConfigurationChange()
-        }
-        addedTokens.append(contentsOf: [interruptToken, routeToken])
-        #endif
-
-        lock.lock()
-        notificationTokens.append(contentsOf: addedTokens)
-        lock.unlock()
-    }
-
-    /// 响应系统音频中断开始（如来电/Siri）：在控制锁内暂停引擎防止无效缓冲报错。
-    private func pauseEngineForInterruption() {
-        controlLock.lock()
-        defer { controlLock.unlock() }
-        lock.lock()
-        let currentEngine = engine
-        lock.unlock()
-        currentEngine?.pause()
-    }
-
-    /// 响应 `.AVAudioEngineConfigurationChange` 与外设路由切换：在 `controlLock` 内安全停止重置引擎，杜绝与停机并发 UAF。
-    private func handleEngineConfigurationChange() {
-        controlLock.lock()
-        defer { controlLock.unlock() }
-        if isConfiguringSession {
-            return
-        }
-
-        lock.lock()
-        guard let currentEngine = engine, let rawPtr = retainedAudioHandle else {
-            lock.unlock()
-            return
-        }
-        let currentSource = playbackSourceNode
-        let needMic = micActive
-        let hadTap = micTapInstalled
-        let isMuted = muted
-        micTapInstalled = false
-        lock.unlock()
-
-        currentEngine.stop()
-        if hadTap {
-            currentEngine.inputNode.removeTap(onBus: 0)
-        }
-        currentEngine.reset()
-
-        configureIosAudioSession(requireMic: needMic)
-        if let currentSource, let renderFormat = Self.makePlaybackRenderFormat() {
-            currentEngine.connect(currentSource, to: currentEngine.mainMixerNode, format: renderFormat)
-            currentEngine.mainMixerNode.outputVolume = isMuted ? 0.0 : 1.0
-        }
-
-        var reinstalledTap = false
-        if needMic {
-            reinstalledTap = installResamplingMicTap(on: currentEngine, rawAudioPtr: rawPtr)
-        }
-
-        currentEngine.prepare()
-        if !isMuted || needMic {
-            try? currentEngine.start()
-        }
-
-        if needMic {
-            lock.lock()
-            if engine === currentEngine && micActive {
-                micTapInstalled = reinstalledTap
-            }
-            lock.unlock()
-        }
-    }
-
-    private func resumeEngineAfterInterruption() {
-        controlLock.lock()
-        defer { controlLock.unlock() }
-
-        lock.lock()
-        let needMic = micActive
-        let isPlaybackMuted = muted
-        let currentEngine = engine
-        lock.unlock()
-
-        if needMic {
-            handleEngineConfigurationChange()
-            return
-        }
-        guard !isPlaybackMuted else { return }
-        configureIosAudioSession(requireMic: false)
-        if let currentEngine, !currentEngine.isRunning {
-            currentEngine.prepare()
-            try? currentEngine.start()
-        }
     }
     #endif
 }

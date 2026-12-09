@@ -26,6 +26,8 @@ public struct VirtualMouseCapsuleView: View {
     @State private var isDraggingCapsule: Bool = false
     @State private var measuredSize: CGSize = CGSize(width: 244, height: 42)
     @State private var lastWheelDragY: CGFloat = 0
+    @State private var isDraggingWheel: Bool = false
+    @State private var wheelAccumulator = WheelScrollAccumulator(gain: WheelScrollGain.virtualCapsule)
 
     public init(
         store: RemoteSessionStore,
@@ -152,15 +154,21 @@ public struct VirtualMouseCapsuleView: View {
             .gesture(
                 DragGesture(minimumDistance: 2)
                     .onChanged { value in
+                        if !isDraggingWheel {
+                            isDraggingWheel = true
+                            lastWheelDragY = 0
+                            wheelAccumulator.reset()
+                        }
                         let dy = value.translation.height - lastWheelDragY
                         lastWheelDragY = value.translation.height
-                        let step = Int32((-dy * 4.2).rounded())
-                        if step != 0 {
-                            store.sendWheel(deltaX: 0, deltaY: step, highResolution: true)
+                        if let step = wheelAccumulator.accumulate(dxPts: 0, dyPts: Double(dy)) {
+                            store.sendWheel(deltaX: step.deltaX, deltaY: step.deltaY, highResolution: true)
                         }
                     }
                     .onEnded { _ in
+                        isDraggingWheel = false
                         lastWheelDragY = 0
+                        wheelAccumulator.reset()
                     }
             )
             .accessibilityLabel("虚拟鼠标滚轮")

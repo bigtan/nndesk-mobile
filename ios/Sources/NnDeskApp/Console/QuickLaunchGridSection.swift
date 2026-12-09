@@ -4,9 +4,10 @@ import NnDeskIOSCore
 import SwiftUI
 
 /// 设备详情页「快速启动」应用网格区块：
-/// - 顶栏：左侧粗体 `快速启动` + 右侧 `[⊞ 刷新应用]` 胶囊；
-/// - 自适应列数：iPhone 紧凑视口 4 列，iPad 或宽屏视口自动升格为 6 列；
-/// - 10 类主题化渐变圆角图标、点击直拉远端应用进桌面、`+ 添加应用` 表单弹窗与长按移除自定义应用。
+/// - 顶栏：左侧粗体 `快速启动` + 运行中计数 + 右侧 `[⊞ 刷新应用]` 胶囊；
+/// - 顶部搜索框：支持中文全拼（`weixin`）、拼音首字母（`wx` 搜微信）、英文名与当前打开窗口标题实时检索；
+/// - 运行中置顶与徽标：`isRunning == true` 的应用稳定置顶并在磁贴右上角展示鲜明在线绿点；
+/// - 自适应列数：iPhone 紧凑视口 4 列，iPad 或宽屏视口自动升格为 6 列。
 @MainActor
 public struct QuickLaunchGridSection: View {
     @Environment(\.nnDeskColors) private var colors
@@ -23,9 +24,7 @@ public struct QuickLaunchGridSection: View {
 
     @State private var showAddSheet: Bool = false
     @State private var pendingRemoveItem: RemoteAppItem?
-    @State private var draftAppName: String = ""
-    @State private var draftExePath: String = ""
-    @State private var draftArgsText: String = ""
+    @State private var searchQuery: String = ""
 
     public init(
         device: DeviceItem,
@@ -67,8 +66,23 @@ public struct QuickLaunchGridSection: View {
         min(max(columns, 3), 6)
     }
 
+    private var mergedApps: [RemoteAppItem] {
+        appsState.mergedApps
+    }
+
+    private var filteredApps: [RemoteAppItem] {
+        RemoteAppSearchFilter.filter(mergedApps, query: searchQuery)
+    }
+
+    private var trimmedSearchQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var gridSlots: [GridSlot] {
-        appsState.mergedApps.map(GridSlot.app) + [.addButton]
+        if trimmedSearchQuery.isEmpty {
+            return filteredApps.map(GridSlot.app) + [.addButton]
+        }
+        return filteredApps.map(GridSlot.app)
     }
 
     private var gridColumnItems: [GridItem] {
@@ -76,20 +90,28 @@ public struct QuickLaunchGridSection: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             sectionHeader
 
-            if appsState.mergedApps.isEmpty {
-                emptyAppsGuideBanner
+            if !mergedApps.isEmpty || !searchQuery.isEmpty {
+                searchBar
             }
 
-            LazyVGrid(columns: gridColumnItems, spacing: 16) {
-                ForEach(gridSlots) { slot in
-                    switch slot {
-                    case .app(let item):
-                        appTileView(item: item)
-                    case .addButton:
-                        addCustomTileView
+            if mergedApps.isEmpty {
+                emptyAppsGuideBanner
+            } else if filteredApps.isEmpty && !trimmedSearchQuery.isEmpty {
+                emptySearchMatchBanner
+            }
+
+            if !gridSlots.isEmpty {
+                LazyVGrid(columns: gridColumnItems, spacing: 16) {
+                    ForEach(gridSlots) { slot in
+                        switch slot {
+                        case .app(let item):
+                            appTileView(item: item)
+                        case .addButton:
+                            addCustomTileView
+                        }
                     }
                 }
             }
@@ -100,7 +122,7 @@ public struct QuickLaunchGridSection: View {
             }
         }
         .sheet(isPresented: $showAddSheet) {
-            addCustomAppSheet
+            QuickLaunchAddAppSheet(isPresented: $showAddSheet, onSubmit: onAddCustomApp)
                 .presentationDetents([.medium, .large])
         }
         .alert(
@@ -127,10 +149,26 @@ public struct QuickLaunchGridSection: View {
     // MARK: - 标题行与 [⊞ 刷新应用] 胶囊
 
     private var sectionHeader: some View {
-        HStack {
+        let runningCount = mergedApps.filter(\.isRunning).count
+
+        return HStack(spacing: 8) {
             Text("快速启动")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(colors.foreground)
+
+            if runningCount > 0 {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(colors.successDot)
+                        .frame(width: 6, height: 6)
+                    Text("\(runningCount) 项运行中")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(colors.muted)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule(style: .continuous).fill(colors.surfaceSubtle))
+            }
 
             Spacer()
 
@@ -153,20 +191,50 @@ public struct QuickLaunchGridSection: View {
                 }
                 .padding(.horizontal, 11)
                 .frame(height: 30)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(colors.surface)
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(colors.border, lineWidth: 1)
-                )
+                .background(Capsule(style: .continuous).fill(colors.surface))
+                .overlay(Capsule(style: .continuous).strokeBorder(colors.border, lineWidth: 1))
                 .frame(minHeight: 48)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("刷新远端应用列表")
         }
+    }
+
+    // MARK: - 顶部拼音 / 首字母 / 窗口标题搜索框
+
+    private var searchBar: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+
+        return HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(colors.muted)
+                .padding(.leading, 12)
+
+            TextField("搜索应用（支持全拼/首字母，如 wx 搜微信）", text: $searchQuery)
+                .font(.system(size: 14))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .foregroundStyle(colors.foreground)
+                .frame(minHeight: 48)
+
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(colors.subtle)
+                        .frame(width: 48, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空应用搜索词")
+            }
+        }
+        .background(shape.fill(colors.surface))
+        .overlay(shape.strokeBorder(colors.borderStrong, lineWidth: 1))
     }
 
     private var emptyAppsGuideBanner: some View {
@@ -194,7 +262,19 @@ public struct QuickLaunchGridSection: View {
             .overlay(shape.strokeBorder(colors.border, lineWidth: 1))
     }
 
-    // MARK: - 10 类渐变应用磁贴与末尾添加瓦片
+    private var emptySearchMatchBanner: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return Text("未找到匹配「\(trimmedSearchQuery)」的应用，可尝试输入拼音首字母或点击「刷新应用」。")
+            .font(.system(size: 12))
+            .foregroundStyle(colors.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(shape.fill(colors.surface))
+            .overlay(shape.strokeBorder(colors.border, lineWidth: 1))
+    }
+
+    // MARK: - 10 类渐变应用磁贴（运行中置顶绿点徽标）与末尾添加瓦片
 
     private func appTileView(item: RemoteAppItem) -> some View {
         let iconColors = colors.remoteAppIconColors(category: item.category)
@@ -205,37 +285,48 @@ public struct QuickLaunchGridSection: View {
         return Button {
             onLaunchApp(item)
         } label: {
-            VStack(spacing: 7) {
-                ZStack {
-                    tileShape
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    iconColors.background.opacity(0.86 * effectiveOpacity),
-                                    iconColors.background.opacity(effectiveOpacity),
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
+            VStack(spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    ZStack {
+                        tileShape
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        iconColors.background.opacity(0.86 * effectiveOpacity),
+                                        iconColors.background.opacity(effectiveOpacity),
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
                             )
-                        )
 
-                    tileShape
-                        .strokeBorder(colors.primaryForeground.opacity(0.18), lineWidth: 1)
+                        tileShape
+                            .strokeBorder(colors.primaryForeground.opacity(0.18), lineWidth: 1)
 
-                    if isLaunching {
-                        ProgressView()
-                            .tint(iconColors.foreground)
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: symbolName(for: item.category))
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundStyle(iconColors.foreground.opacity(effectiveOpacity))
+                        if isLaunching {
+                            ProgressView()
+                                .tint(iconColors.foreground)
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: symbolName(for: item.category))
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundStyle(iconColors.foreground.opacity(effectiveOpacity))
+                        }
+                    }
+                    .frame(width: 52, height: 52)
+
+                    if item.isRunning {
+                        Circle()
+                            .fill(colors.successDot)
+                            .frame(width: 11, height: 11)
+                            .overlay(Circle().strokeBorder(colors.surface, lineWidth: 2))
+                            .offset(x: 3, y: -3)
+                            .accessibilityLabel("运行中")
                     }
                 }
-                .frame(width: 52, height: 52)
 
                 Text(item.name)
-                    .font(.system(size: 12))
+                    .font(.system(size: 12, weight: item.isRunning ? .medium : .regular))
                     .foregroundStyle(colors.foreground.opacity(effectiveOpacity))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -250,7 +341,11 @@ public struct QuickLaunchGridSection: View {
             Button {
                 onLaunchApp(item)
             } label: {
-                Label("启动并进入桌面", systemImage: "play.fill")
+                Label(item.isRunning ? "切至前台并进入桌面" : "启动并进入桌面", systemImage: "play.fill")
+            }
+
+            if let firstWindow = item.windowTitles.first, !firstWindow.isEmpty {
+                Text("当前窗口：\(firstWindow)")
             }
 
             if item.isCustom {
@@ -265,12 +360,9 @@ public struct QuickLaunchGridSection: View {
 
     private var addCustomTileView: some View {
         Button {
-            draftAppName = ""
-            draftExePath = ""
-            draftArgsText = ""
             showAddSheet = true
         } label: {
-            VStack(spacing: 7) {
+            VStack(spacing: 6) {
                 ZStack {
                     Circle()
                         .fill(colors.hover)
@@ -294,97 +386,6 @@ public struct QuickLaunchGridSection: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("添加自定义应用")
-    }
-
-    // MARK: - 添加自定义启动路径表单 Sheet
-
-    private var addCustomAppSheet: some View {
-        let trimmedName = draftAppName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedPath = draftExePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let canSubmit = !trimmedName.isEmpty && !trimmedPath.isEmpty
-        let fieldShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-
-        return NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("配置远端电脑上的程序显示名称与可执行文件完整路径，点击磁贴即可直拉该程序并进入远程桌面。")
-                        .font(.system(size: 13))
-                        .foregroundStyle(colors.muted)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("应用显示名称")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(colors.muted)
-
-                        TextField("例如：VS Code / Steam / 剪映", text: $draftAppName)
-                            .font(.system(size: 14))
-                            .foregroundStyle(colors.foreground)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 48)
-                            .background(fieldShape.fill(colors.surfaceSubtle))
-                            .overlay(fieldShape.strokeBorder(colors.borderStrong, lineWidth: 1))
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("远端可执行文件路径")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(colors.muted)
-
-                        TextField("例如：C:\\Windows\\notepad.exe", text: $draftExePath)
-                            .font(.system(size: 13, design: .monospaced))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .foregroundStyle(colors.foreground)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 48)
-                            .background(fieldShape.fill(colors.surfaceSubtle))
-                            .overlay(fieldShape.strokeBorder(colors.borderStrong, lineWidth: 1))
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("启动参数（可选，以空格分隔）")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(colors.muted)
-
-                        TextField("留空则默认无参启动", text: $draftArgsText)
-                            .font(.system(size: 13, design: .monospaced))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .foregroundStyle(colors.foreground)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 48)
-                            .background(fieldShape.fill(colors.surfaceSubtle))
-                            .overlay(fieldShape.strokeBorder(colors.borderStrong, lineWidth: 1))
-                    }
-
-                    PrimaryActionButton(title: "保存到快速启动", isDisabled: !canSubmit) {
-                        let parsedArgs = draftArgsText
-                            .split(whereSeparator: \.isWhitespace)
-                            .map(String.init)
-                        let newItem = RemoteAppItem(
-                            name: trimmedName,
-                            executablePath: trimmedPath,
-                            args: parsedArgs,
-                            isCustom: true
-                        )
-                        onAddCustomApp(newItem)
-                        showAddSheet = false
-                    }
-                    .padding(.top, 4)
-                }
-                .padding(18)
-            }
-            .background(colors.surface.ignoresSafeArea())
-            .navigationTitle("添加快速启动应用")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
-                        showAddSheet = false
-                    }
-                }
-            }
-        }
     }
 
     private func symbolName(for category: RemoteAppCategory) -> String {

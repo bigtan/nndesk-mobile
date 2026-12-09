@@ -142,9 +142,9 @@ enum LiveRustTypeMappers {
     }
 
     static func fromInteractionMode(_ m: SessionInteractionMode) -> MobileInteractionMode {
-        switch m {
+        switch m.wireMode {
         case .mousePointer: .mousePointer
-        case .directTouch: .directTouch
+        case .directTouch, .touchScroll: .directTouch
         case .viewOnly: .viewOnly
         }
     }
@@ -311,7 +311,13 @@ enum LiveRustTypeMappers {
             frameDelayMs: t.frameDelayMs,
             packetLossPct: t.packetLossPct,
             codecName: t.codecName,
-            hwAccelerated: t.hwAccelerated
+            hwAccelerated: t.hwAccelerated,
+            remoteAddr: t.remoteAddr,
+            localAddr: t.localAddr,
+            jitterMs: t.jitterMs,
+            txBitrateKbps: t.txBitrateKbps,
+            hostHwEncode: t.hostHwEncode,
+            captureBackend: t.captureBackend
         )
         return SessionSnapshot(
             sessionId: s.sessionId,
@@ -339,7 +345,12 @@ enum LiveRustTypeMappers {
             capabilities: caps,
             telemetry: telemetry,
             adjustmentReasons: s.adjustmentReasons,
-            lastError: s.lastError
+            lastError: s.lastError,
+            mobileWindowFitEnabled: s.mobileWindowFitEnabled,
+            mobileWindowFitActive: s.mobileWindowFitActive,
+            mobileWindowFitUserOverridden: s.mobileWindowFitUserOverridden,
+            mobileWindowFitDetail: s.mobileWindowFitDetail,
+            remoteFontZoomSteps: s.remoteFontZoomSteps
         )
     }
 

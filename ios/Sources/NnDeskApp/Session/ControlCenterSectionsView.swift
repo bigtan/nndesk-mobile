@@ -106,6 +106,11 @@ struct ControlCenterSectionsView: View {
                 }
             }
 
+            ControlCenterWindowFitSection(
+                store: store,
+                containerSize: containerSize
+            )
+
             if caps.supportsDisplayScaleSwitch, let activeDisplay {
                 Text("远端系统缩放 (DPI)")
                     .font(.system(size: CGFloat(metrics.fontXs), weight: .medium))

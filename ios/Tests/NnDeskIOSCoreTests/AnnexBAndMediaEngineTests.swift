@@ -154,7 +154,7 @@ final class AnnexBAndMediaEngineTests: XCTestCase {
     func testAnnexBCrossPacketParameterSetUpdateStaysDirtyUntilNextVclFrame() {
         var converter = AnnexBNalConverter()
         let sps1 = Data([0x67, 0x42, 0xC0, 0x1F, 0xDA, 0x01, 0x40, 0x16, 0xE4])
-        let sps2 = Data([0x67, 0x42, 0xC0, 0x1F, 0xDA, 0x02, 0x80, 0x2D, 0xC8])
+        let sps2 = Data([0x67, 0x42, 0xC0, 0x1F, 0xDA, 0x02, 0x80, 0xBE, 0x40])
         let pps = Data([0x68, 0xCE, 0x3C, 0x80])
         let idr = Data([0x65, 0x88, 0x84, 0x21, 0xA0])
 
@@ -185,5 +185,64 @@ final class AnnexBAndMediaEngineTests: XCTestCase {
         // 消费完 dirty 标志后的下一帧不再重复触发重建
         let out3 = converter.convertFrame(annexBData: nextIdr, codec: .h264)
         XCTAssertEqual(out3?.formatDescriptionChanged, false)
+    }
+
+    /// 验证 `SampleBufferVideoRendererEngine` 在 SPS 分辨率切换重建 `CMVideoFormatDescription` 时立即回调真实像素宽高。
+    func testSampleBufferRendererReportsDecodedDimensionsOnFormatChange() async throws {
+        final class DimensionsRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [(Int32, Int32)] = []
+            func append(_ w: Int32, _ h: Int32) { lock.withLock { values.append((w, h)) } }
+            var snapshot: [(Int32, Int32)] { lock.withLock { values } }
+        }
+
+        let recorder = DimensionsRecorder()
+        let engine = SampleBufferVideoRendererEngine()
+        engine.setDecodedDimensionsChangeHandler { w, h in
+            recorder.append(w, h)
+        }
+
+        // 第 1 帧：1280x720 H.264 SPS + PPS + IDR
+        let idr720p = Data([
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x1F, 0xDA, 0x01, 0x40, 0x16, 0xE4,
+            0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80,
+            0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21, 0xA0,
+        ])
+        // 第 2 帧：640x368 H.264 SPS (`pic_width_in_mbs_minus1=39, pic_height_in_map_units_minus1=22`) + PPS + IDR
+        // 注意：故意传入旧包头 `width: 1280, height: 720` 以模拟切屏瞬间包头滞后，Apple CoreMedia 仍须从 SPS 提取真实 640x368！
+        let idr368p = Data([
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x1F, 0xDA, 0x02, 0x80, 0xBE, 0x40,
+            0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80,
+            0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21, 0xA0,
+        ])
+
+        engine.enqueueEncodedFrame(
+            EncodedVideoFramePacket(codec: .h264, width: 1280, height: 720, isKeyframe: true, timestampUs: 10_000, annexBData: idr720p)
+        )
+        for _ in 0..<30 where engine.renderedFrameCount < 1 {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #if canImport(CoreMedia)
+        let headerW: UInt32 = 1280
+        let headerH: UInt32 = 720
+        #else
+        let headerW: UInt32 = 640
+        let headerH: UInt32 = 368
+        #endif
+        engine.enqueueEncodedFrame(
+            EncodedVideoFramePacket(codec: .h264, width: headerW, height: headerH, isKeyframe: true, timestampUs: 26_000, annexBData: idr368p)
+        )
+        for _ in 0..<30 where engine.renderedFrameCount < 2 {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+
+        let dims = recorder.snapshot
+        XCTAssertGreaterThanOrEqual(dims.count, 2)
+        if dims.count >= 2 {
+            XCTAssertEqual(dims[0].0, 1280)
+            XCTAssertEqual(dims[0].1, 720)
+            XCTAssertEqual(dims[1].0, 640)
+            XCTAssertEqual(dims[1].1, 368)
+        }
     }
 }

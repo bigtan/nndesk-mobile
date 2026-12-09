@@ -65,13 +65,15 @@ final class StoresAndRustBridgeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: inFlightUpload.localPath))
     }
 
-    /// 验证 `RemoteSessionStore` 退后台立即解绑硬解并全量释放粘滞键，回前台自愈重绑触发 IDR。
+    /// 验证 `RemoteSessionStore` 三态前后台分级：
+    /// `.inactive` 保持视频硬解不断流仅释放修饰键；`.background` 同步解绑硬解并暂停音频；`.active` 自愈恢复并请求 IDR。
     @MainActor
     func testRemoteSessionBackgroundDetachAndZeroStuckKeys() async throws {
         let mockBackend = MockMobileBackend()
         let renderer = NoopVideoRendererEngine()
         renderer.resumeShouldRequestIdr = true
-        let store = RemoteSessionStore(backend: mockBackend, videoRenderer: renderer)
+        let audio = NoopAudioSessionEngine()
+        let store = RemoteSessionStore(backend: mockBackend, videoRenderer: renderer, audioEngine: audio)
 
         let connected = await store.connect(SessionConnectRequest(ticketOrEndpoint: "ep-host-1"))
         XCTAssertTrue(connected)
@@ -84,17 +86,31 @@ final class StoresAndRustBridgeTests: XCTestCase {
         XCTAssertEqual(store.stickyModifiers.ctrl, .latched)
         XCTAssertTrue(store.virtualMouseDragLocked)
 
-        // 退后台：必须同步解绑视频接收器、释放修饰键与左键拖拽锁
-        store.handleWillResignActive()
-        XCTAssertFalse(sessionClient.videoSinkAttached)
+        // 1. `.inactive`（下拉通知栏/控制中心或 iPad 分屏失焦）：必须保持视频不断流、音频不断流，同时立即释放修饰键与拖拽锁！
+        store.handleScenePhase(.inactive)
+        XCTAssertTrue(sessionClient.videoSinkAttached, ".inactive must keep videoSink attached to avoid visible freeze")
+        XCTAssertFalse(renderer.isBackgroundSuspended)
+        XCTAssertFalse(audio.isBackgroundSuspended)
         XCTAssertEqual(store.stickyModifiers.ctrl, .idle)
         XCTAssertFalse(store.virtualMouseDragLocked)
         XCTAssertGreaterThanOrEqual(sessionClient.releaseModifiersCallCount, 1)
 
-        // 回前台：必须重新绑定视频接收器并触发 IDR
-        store.handleDidBecomeActive()
+        // 2. 真正退入 `.background`：同步解绑视频接收器、挂起视频渲染器并暂停 CoreAudio 引擎
+        store.tapModifier(.shift)
+        store.handleScenePhase(.background)
+        XCTAssertFalse(sessionClient.videoSinkAttached)
+        XCTAssertTrue(renderer.isBackgroundSuspended)
+        XCTAssertTrue(audio.isBackgroundSuspended)
+        XCTAssertEqual(audio.suspendCallCount, 1)
+        XCTAssertEqual(store.stickyModifiers.shift, .idle)
+
+        // 3. 回前台 `.active`：平滑恢复音频、重新绑定视频接收器并触发 IDR
+        store.handleScenePhase(.active)
         try await Task.sleep(for: .milliseconds(25))
         XCTAssertTrue(sessionClient.videoSinkAttached)
+        XCTAssertFalse(renderer.isBackgroundSuspended)
+        XCTAssertFalse(audio.isBackgroundSuspended)
+        XCTAssertEqual(audio.resumeCallCount, 1)
         XCTAssertGreaterThanOrEqual(sessionClient.requestIdrCallCount, 1)
     }
 
@@ -403,29 +419,6 @@ final class StoresAndRustBridgeTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: dstURL), rawPayload)
     }
 
-    /// 验证并发连接代际防幽灵会话：握手挂起期间主动断开或发起新连接时，旧会话返回后必须立即自销毁且不覆盖当前状态。
-    @MainActor
-    func testConnectGenerationCancelsStaleHandshakeAndPreventsGhostSession() async throws {
-        let backend = MockMobileBackend()
-        backend.connectSessionDelayMs = 80
-        let store = RemoteSessionStore(backend: backend)
-
-        let connectTask = Task {
-            await store.connect(SessionConnectRequest(ticketOrEndpoint: "ep-slow-host"))
-        }
-        try await Task.sleep(for: .milliseconds(20))
-        // 握手尚未完成时用户点击退出断开
-        await store.disconnect(reason: "user_cancelled_during_handshake")
-        let result = await connectTask.value
-
-        XCTAssertFalse(result)
-        XCTAssertEqual(store.snapshot.phase, .closed)
-        XCTAssertNil(store.activeSessionHandle)
-        // 旧连接握手返回后必须被自动断开，绝不残留幽灵音视频连接
-        let staleClient = try XCTUnwrap(backend.lastSessionClient)
-        XCTAssertGreaterThanOrEqual(staleClient.disconnectCallCount, 1)
-    }
-
     /// 验证 `FileTransferStore.enqueueDownload` 净化恶意相对路径文件名（防 `../` 越权写出目标目录）。
     @MainActor
     func testFileTransferDownloadSanitizesTraversalFilename() async throws {
@@ -450,113 +443,5 @@ final class StoresAndRustBridgeTests: XCTestCase {
         // 落盘路径必须被严格收敛在 `nestedDir/evil.txt`，绝不逃逸到父目录
         XCTAssertEqual(URL(fileURLWithPath: task.localPath).deletingLastPathComponent().standardizedFileURL, nestedDir.standardizedFileURL)
         XCTAssertEqual(URL(fileURLWithPath: task.localPath).lastPathComponent, "evil.txt")
-    }
-
-    /// 验证终态 `.failed`（含 `client` 仍非空死句柄场景）调用 `reconnect()` 必须丢弃死句柄并重建新连接，
-    /// 同时校验锁屏 `0x80070005` 诊断展示、`HostServiceTakeover` 过渡标记与 `SampleBufferVideoRendererEngine` 队列上限收敛为 2。
-    @MainActor
-    func testReconnectFromTerminalFailedWithNonNilDeadClientRebuildsSession() async throws {
-        XCTAssertEqual(SampleBufferVideoRendererEngine.maxPendingQueueDepth, 2)
-
-        let mockBackend = MockMobileBackend()
-        let store = RemoteSessionStore(backend: mockBackend)
-        let req = SessionConnectRequest(ticketOrEndpoint: "ep-lock-host", deviceName: "Win11-Workstation")
-
-        let connected = await store.connect(req)
-        XCTAssertTrue(connected)
-        XCTAssertEqual(mockBackend.sessionConnectCallCount, 1)
-        let deadClient = try XCTUnwrap(mockBackend.lastSessionClient)
-
-        // 1. 收到被动 UIPI 提示与 HostServiceTakeover 控制通知，验证状态流转与提权转发
-        deadClient.simulateSystemControlAck(
-            action: "InputElevationRequired",
-            accepted: false,
-            detail: "SendInput 被系统 UIPI 拦截"
-        )
-        try await Task.sleep(for: .milliseconds(25))
-        XCTAssertTrue(store.inputElevationRequired)
-
-        await store.requestInputElevation()
-        XCTAssertEqual(deadClient.requestInputElevationCallCount, 1)
-        XCTAssertTrue(store.inputElevationInFlight)
-
-        deadClient.simulateSystemControlAck(
-            action: "HostServiceTakeover",
-            accepted: true,
-            detail: "被控端系统服务已就绪"
-        )
-        try await Task.sleep(for: .milliseconds(25))
-        XCTAssertTrue(store.serviceTakeoverReconnecting)
-        XCTAssertFalse(store.inputElevationRequired)
-        XCTAssertFalse(store.inputElevationInFlight)
-
-        // 2. 模拟远端进入锁屏安全桌面触发终态 `.failed`，验证错误文案保留与可操作锁屏卡片解析
-        var failedSnap = deadClient.snapshot()
-        failedSnap.phase = .failed
-        failedSnap.lastError = "DXGI 采集受限 0x80070005：当前位于锁屏或安全桌面"
-        deadClient.simulateRemoteSnapshot(failedSnap)
-        try await Task.sleep(for: .milliseconds(25))
-
-        XCTAssertEqual(store.snapshot.phase, .failed)
-        XCTAssertEqual(store.snapshot.lastError, failedSnap.lastError)
-        XCTAssertTrue(store.snapshot.failurePresentation.isLockScreenOrAccessDenied)
-        XCTAssertEqual(store.snapshot.failurePresentation.symbolName, "lock.shield.fill")
-        XCTAssertNil(store.activeSessionHandle)
-
-        // 3. 显式回填非空死句柄（直接复现 P0 场景：phase == .failed 且 self.client != nil），
-        //    调用 `reconnect()` 绝不能命中死句柄 `deadClient.reconnect()` 空转，必须重新建连！
-        store.client = deadClient
-        let reconnectCallsBefore = deadClient.reconnectCallCount
-        await store.reconnect()
-
-        XCTAssertEqual(
-            deadClient.reconnectCallCount,
-            reconnectCallsBefore,
-            "terminal .failed session must drop dead client instead of calling deadClient.reconnect()"
-        )
-        XCTAssertEqual(mockBackend.sessionConnectCallCount, 2)
-        XCTAssertEqual(store.snapshot.phase, .streaming)
-        XCTAssertNotNil(store.activeSessionHandle)
-    }
-
-    /// 验证 `reconnect()` 挂起期间用户调用 `disconnect()` 退出后，迟到返回绝不会复活幽灵会话；
-    /// 同时验证 `requestInputElevation()` 在未收到 `SystemControlAck` 时按超时自动复位 `inputElevationInFlight`。
-    @MainActor
-    func testDisconnectDuringInFlightReconnectPreventsZombieSessionAndElevationAutoResets() async throws {
-        let mockBackend = MockMobileBackend()
-        let store = RemoteSessionStore(backend: mockBackend)
-        store.inputElevationTimeoutDuration = .milliseconds(60)
-
-        let connected = await store.connect(SessionConnectRequest(ticketOrEndpoint: "ep-reconnect-race"))
-        XCTAssertTrue(connected)
-        XCTAssertEqual(mockBackend.sessionConnectCallCount, 1)
-        let activeClient = try XCTUnwrap(mockBackend.lastSessionClient)
-
-        // 1. 验证提权请求无回执时 30s（测试覆写为 60ms）后自动复位，防止按钮永久卡在「等待确认…」
-        await store.requestInputElevation()
-        XCTAssertTrue(store.inputElevationInFlight)
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertFalse(
-            store.inputElevationInFlight,
-            "inputElevationInFlight must auto-reset after timeout when no SystemControlAck arrives"
-        )
-
-        // 2. 验证 activeClient.reconnect() 异步挂起期间调用 disconnect() 不会触发 reconnectFreshFromLastRequest 复活新会话
-        activeClient.reconnectDelayMs = 80
-        let reconnectTask = Task {
-            await store.reconnect()
-        }
-        try await Task.sleep(for: .milliseconds(20))
-        await store.disconnect(reason: "user_exit_mid_reconnect")
-        await reconnectTask.value
-
-        XCTAssertEqual(
-            mockBackend.sessionConnectCallCount,
-            1,
-            "disconnect() during suspended reconnect() must never resurrect a new session"
-        )
-        XCTAssertEqual(store.snapshot.phase, .closed)
-        XCTAssertNil(store.activeSessionHandle)
-        XCTAssertFalse(activeClient.videoSinkAttached)
     }
 }

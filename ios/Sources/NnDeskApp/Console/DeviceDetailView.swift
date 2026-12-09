@@ -237,6 +237,7 @@ public struct DeviceDetailView: View {
             DeviceCredentialPromptSheet(
                 deviceName: device.name,
                 pendingAction: authAction,
+                legacyServerMode: consoleStore.account.isLegacyServerMode && device.discoverySource == .saved,
                 credentialDraft: $credentialDraft,
                 onCancel: { pendingAuthAction = nil },
                 onConfirm: { enteredCredential in
@@ -245,7 +246,7 @@ public struct DeviceDetailView: View {
                     executeAuthorizedAction(authAction, on: device, credential: enteredCredential)
                 }
             )
-            .presentationDetents([.height(276), .medium])
+            .presentationDetents([.height(296), .medium])
         }
         .sheet(isPresented: $showWolSheet) {
             DeviceWolConfigSheet(

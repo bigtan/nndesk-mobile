@@ -1,22 +1,7 @@
 // @author kongweiguang
 #if canImport(SwiftUI) && canImport(UIKit)
 import NnDeskIOSCore
-import NnDeskIOSPlatform
 import SwiftUI
-import UniformTypeIdentifiers
-
-/// 惰性诊断日志分享载荷：仅在用户点击 `ShareLink` 时才在主线程按需导出脱敏日志，
-/// 彻底避免 SwiftUI 每次表单输入重绘 `body` 时重复跨 FFI 抓取并拷贝整段诊断日志。
-private struct LazyDiagnosticLogPayload: Transferable {
-    let exportLog: @MainActor @Sendable () -> String
-
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .plainText) { payload in
-            let text = await MainActor.run { payload.exportLog() }
-            return Data(text.utf8)
-        }
-    }
-}
 
 /// Tab 3「我的」与设置页：
 /// - 自建 `nndesk-server` 登录/注册/连通测速/一键同步/二次确认登出吊销凭证；
@@ -63,7 +48,13 @@ public struct ProfileSettingsTabView: View {
             VStack(spacing: 14) {
                 accountSyncCard
                 interactionPreferencesCard
-                networkAndDiagnosticsCard
+                ProfileDiagnosticsSectionView(
+                    container: container,
+                    customRelayDraft: $customRelayDraft,
+                    onCommitCustomRelay: { showFeedback in
+                        commitCustomRelayDraft(showFeedback: showFeedback)
+                    }
+                )
 
                 Text("nnDesk iOS v\(store.appVersion)")
                     .font(.system(size: 12))
@@ -120,9 +111,17 @@ public struct ProfileSettingsTabView: View {
                         .foregroundStyle(colors.muted)
                         .lineLimit(1)
 
-                    Text("已同步 \(store.account.syncedHostCount) 台受控电脑 · \(store.account.syncSummary)")
+                    Text(store.account.displaySyncStatusLine)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(colors.success)
+                        .foregroundStyle(store.account.isLegacyServerMode ? colors.warning : colors.success)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if store.account.isLegacyServerMode {
+                        Text("服务端版本偏旧，暂不支持同账号免密直连；升级 nndesk-server 至 v0.1.1+ 后点击「立即同步」即可开启。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(colors.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -314,9 +313,9 @@ public struct ProfileSettingsTabView: View {
                     .foregroundStyle(colors.muted)
 
                 SegmentedPreferencePicker(
-                    items: [SessionInteractionMode.mousePointer, .directTouch],
-                    selected: store.settings.defaultInteractionMode == .directTouch ? .directTouch : .mousePointer,
-                    label: { $0 == .mousePointer ? "鼠标指针（推荐）" : "触屏直点" }
+                    items: [SessionInteractionMode.mousePointer, .directTouch, .touchScroll],
+                    selected: store.settings.defaultInteractionMode == .viewOnly ? .mousePointer : store.settings.defaultInteractionMode,
+                    label: { $0 == .mousePointer ? "鼠标指针（推荐）" : $0.displayTitle }
                 ) { mode in
                     store.updateSettings { $0.defaultInteractionMode = mode }
                 }
@@ -365,137 +364,6 @@ public struct ProfileSettingsTabView: View {
         .padding(16)
         .background(cardShape.fill(colors.surface))
         .overlay(cardShape.strokeBorder(colors.border, lineWidth: 1))
-    }
-
-    // MARK: - 3. 网络、安全与诊断分组卡
-
-    private var networkAndDiagnosticsCard: some View {
-        let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        let fieldShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        let endpointReady = !store.localEndpointId.isEmpty
-
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("网络与诊断")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(colors.foreground)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("中继传输策略")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(colors.muted)
-
-                SegmentedPreferencePicker(
-                    items: RelayRoutingMode.allCases,
-                    selected: store.settings.relayMode,
-                    label: { mode in
-                        switch mode {
-                        case .defaultPublic: "自动 P2P/中继"
-                        case .directOnly: "仅直连"
-                        case .customServer: "私有中继"
-                        }
-                    }
-                ) { nextRelay in
-                    store.updateSettings { $0.relayMode = nextRelay }
-                }
-            }
-
-            if store.settings.relayMode == .customServer {
-                HStack(spacing: 8) {
-                    TextField("自定义 iroh-relay 地址（https://relay.example.com）", text: $customRelayDraft)
-                        .font(.system(size: 13, design: .monospaced))
-                        .keyboardType(.URL)
-                        .submitLabel(.done)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .foregroundStyle(colors.foreground)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 48)
-                        .background(fieldShape.fill(colors.surfaceSubtle))
-                        .overlay(fieldShape.strokeBorder(colors.borderStrong, lineWidth: 1))
-                        .onSubmit {
-                            commitCustomRelayDraft(showFeedback: true)
-                        }
-
-                    Button {
-                        commitCustomRelayDraft(showFeedback: true)
-                    } label: {
-                        Text("保存")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(colors.accent)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 48)
-                            .background(fieldShape.fill(colors.surface))
-                            .overlay(fieldShape.strokeBorder(colors.borderStrong, lineWidth: 1))
-                            .contentShape(fieldShape)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Rectangle()
-                .fill(colors.border)
-                .frame(height: 1)
-
-            // 点击一键复制本机主控节点标识
-            Button {
-                guard endpointReady else { return }
-                IosPasteboardBridge.writePlainText(store.localEndpointId)
-                container.showToast("已复制本机主控节点标识", style: .success)
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("本机主控节点标识（点击复制）")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(colors.foreground)
-
-                        Text(endpointReady ? shortenEndpointPreview(store.localEndpointId) : "正在初始化加密节点密钥…")
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(colors.subtle)
-                            .lineLimit(1)
-                    }
-
-                    Spacer()
-
-                    Text("复制")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(endpointReady ? colors.accent : colors.subtle)
-                }
-                .frame(minHeight: 48)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!endpointReady)
-
-            // 原生 ShareLink 惰性导出脱敏诊断日志（点击时按需抓取，避免表单输入重绘期间重复跨 FFI 导出）
-            ShareLink(
-                item: LazyDiagnosticLogPayload { [weak store] in
-                    store?.exportDiagnosticLogs() ?? ""
-                },
-                preview: SharePreview("nnDesk iOS 诊断日志")
-            ) {
-                HStack(spacing: 6) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 14, weight: .medium))
-                    Text("导出并分享诊断日志")
-                        .font(.system(size: 14, weight: .medium))
-                }
-                .foregroundStyle(colors.foreground)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(fieldShape.fill(colors.surface))
-                .overlay(fieldShape.strokeBorder(colors.borderStrong, lineWidth: 1))
-                .contentShape(fieldShape)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(16)
-        .background(cardShape.fill(colors.surface))
-        .overlay(cardShape.strokeBorder(colors.border, lineWidth: 1))
-    }
-
-    private func shortenEndpointPreview(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > 16 else { return trimmed }
-        return "\(trimmed.prefix(8))…\(trimmed.suffix(6))"
     }
 }
 #endif

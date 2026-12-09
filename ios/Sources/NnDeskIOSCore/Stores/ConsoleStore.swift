@@ -33,6 +33,10 @@ public final class ConsoleStore {
     public internal(set) var accountError: String?
     public internal(set) var settings: AppPreferences = AppPreferences()
     public internal(set) var localEndpointId: String = ""
+    /// 「我的」页免凭据本机网络环境体检报告（含 NAT/IPv6/TUN 探测、代理直连规则与双角色 AI 排障提示词）。
+    public internal(set) var localLinkDiagnosis: LinkDiagnosisSnapshot?
+    public internal(set) var isDiagnosingLocalLink: Bool = false
+    public internal(set) var localLinkDiagnosisError: String?
     public let appVersion: String = {
         // 仅在宿主为主应用 Bundle（com.nndesk.mobile）时读取 Info.plist，避免 macOS `swift test` 误读 xctest/Xcode 版本号。
         if Bundle.main.bundleIdentifier == "com.nndesk.mobile",
@@ -124,6 +128,7 @@ public final class ConsoleStore {
         if let local = try? backend.listDevices() {
             devices = local
         }
+        account = backend.accountSnapshot()
     }
 
     public func refreshDevices() async {
@@ -141,6 +146,7 @@ public final class ConsoleStore {
         if let local = try? backend.listDevices() {
             devices = local
         }
+        account = backend.accountSnapshot()
     }
 
     public func setLanDiscoveryEnabled(_ enabled: Bool) {
@@ -291,7 +297,7 @@ public final class ConsoleStore {
             credential: credential
         )
         do {
-            let apps = try await backend.listRemoteApps(target: target)
+            let apps = try await backend.listRemoteAppsV2(target: target)
             var next = appsState(for: device.deviceId)
             next.loading = false
             next.hasLoadedOnce = true

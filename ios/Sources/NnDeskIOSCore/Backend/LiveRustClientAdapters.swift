@@ -12,7 +12,10 @@ extension LiveRustTypeMappers {
             executablePath: item.executablePath,
             iconKey: item.iconKey,
             args: item.args,
-            isCustom: false
+            isCustom: false,
+            englishName: item.englishName,
+            isRunning: item.isRunning,
+            windowTitles: item.windowTitles
         )
     }
 
@@ -21,7 +24,10 @@ extension LiveRustTypeMappers {
             name: item.name,
             executablePath: item.executablePath,
             iconKey: item.iconKey,
-            args: item.args
+            args: item.args,
+            englishName: item.englishName,
+            isRunning: item.isRunning,
+            windowTitles: item.windowTitles
         )
     }
 
@@ -339,6 +345,38 @@ final class LiveRustRemoteSessionAdapter: RemoteSessionClientProtocol {
 
     func requestInputElevation() async throws {
         try await inner.requestInputElevation()
+    }
+
+    func setMobileWindowFit(
+        enabled: Bool,
+        canvasWidthPt: Int32,
+        canvasHeightPt: Int32,
+        devicePixelRatioX100: Int32,
+        isTablet: Bool
+    ) async throws {
+        try await inner.setMobileWindowFit(
+            enabled: enabled,
+            canvasWidthPt: canvasWidthPt,
+            canvasHeightPt: canvasHeightPt,
+            devicePixelRatioX100: devicePixelRatioX100,
+            isTablet: isTablet
+        )
+    }
+
+    func adjustRemoteFontZoom(delta: Int32) async throws {
+        try await inner.adjustRemoteFontZoom(delta: delta)
+    }
+
+    func restoreAllRemoteWindows() async throws {
+        try await inner.restoreAllRemoteWindows()
+    }
+
+    func diagnoseSessionLink() async throws -> LinkDiagnosisSnapshot {
+        LiveRustTypeMappers.toLinkDiagnosis(try await inner.diagnoseSessionLink())
+    }
+
+    func listRemoteAppsV2() async throws -> [RemoteAppItem] {
+        try await inner.listRemoteAppsV2().map(LiveRustTypeMappers.toRemoteAppItem)
     }
 
     func sendClipboardText(_ text: String) async throws {

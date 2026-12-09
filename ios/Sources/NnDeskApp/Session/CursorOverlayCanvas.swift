@@ -76,14 +76,14 @@ public struct CursorOverlayCanvas: View {
             return false
         case .mousePointer:
             return remoteCursor.visible || remoteCursor.shapeId == 0
-        case .directTouch:
+        case .directTouch, .touchScroll:
             return externalMouseActive && (remoteCursor.visible || remoteCursor.shapeId == 0)
         }
     }
 
     public var body: some View {
         Canvas { context, _ in
-            if let ripple = touchRipple, interactionMode == .directTouch {
+            if let ripple = touchRipple, interactionMode.usesAbsoluteTouchTarget {
                 drawTouchRipple(in: &context, ripple: ripple)
             }
 
