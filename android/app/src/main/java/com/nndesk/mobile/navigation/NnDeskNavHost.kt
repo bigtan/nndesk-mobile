@@ -281,7 +281,8 @@ private fun SessionRouteHost(
         }
     }
 
-    DisposableEffect(activity, isDarkTheme) {
+    val latestIsDarkTheme by androidx.compose.runtime.rememberUpdatedState(isDarkTheme)
+    DisposableEffect(activity) {
         onDispose {
             overlayTransferController?.close()
             overlayTerminalController?.close()
@@ -291,7 +292,7 @@ private fun SessionRouteHost(
                     activity = act,
                     inSession = false,
                     landscapeLocked = false,
-                    isDarkTheme = isDarkTheme,
+                    isDarkTheme = latestIsDarkTheme,
                 )
             }
         }

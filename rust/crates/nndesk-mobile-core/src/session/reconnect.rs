@@ -171,6 +171,7 @@ impl MobileRemoteSession {
             .lightweight_pool
             .evict(&self.target_endpoint())
             .await;
+        self.rpc_hub.fail_all("网络切换重连中，控制通道已重置");
         let mut req = {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(old_cancel) = guard.pump_cancel.take() {
@@ -263,6 +264,7 @@ impl MobileRemoteSession {
             .lightweight_pool
             .evict(&self.target_endpoint())
             .await;
+        self.rpc_hub.fail_all("网络切换重连中，控制通道已重置");
         let mut req = {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(old_cancel) = guard.pump_cancel.take() {

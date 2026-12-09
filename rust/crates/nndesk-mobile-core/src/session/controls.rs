@@ -362,7 +362,12 @@ impl MobileRemoteSession {
         x_unit: Option<f32>,
         y_unit: Option<f32>,
     ) {
-        if !self.allows_outgoing_input() {
+        let permitted = if pressed {
+            self.allows_outgoing_input()
+        } else {
+            self.allows_input_release()
+        };
+        if !permitted {
             return;
         }
         let pos = match (x_unit, y_unit) {
@@ -397,7 +402,12 @@ impl MobileRemoteSession {
     }
 
     pub(crate) fn dispatch_hid_key(&self, hid_usage: i32, pressed: bool, modifiers_mask: i32) {
-        if !self.allows_outgoing_input() || !(1..=0xFF).contains(&hid_usage) {
+        let permitted = if pressed {
+            self.allows_outgoing_input()
+        } else {
+            self.allows_input_release()
+        };
+        if !permitted || !(1..=0xFF).contains(&hid_usage) {
             return;
         }
         let ev = build_hid_key_event(hid_usage as u16, pressed, modifiers_mask as u8);

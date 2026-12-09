@@ -253,8 +253,23 @@ async fn p1_reconnect_resets_control_rpc_hub_closed_latch_and_stale_peer_capabil
     hub.fail_all("host service takeover");
     assert!(hub.is_closed());
 
-    // 重连完成 finish_reconnected_session 必须调用 reset_for_reconnect 清空闭锁与旧代次残留缓存
+    // 验证 reset_for_reconnect 会立即排空并失败所有遗留的 apps / apps_v2 / launch 等待者，不跨代悬挂
+    let apps_rx = hub.register_apps_waiter();
+    let apps_v2_rx = hub.register_apps_v2_waiter();
+    let launch_rx = hub.register_launch_waiter();
     hub.reset_for_reconnect();
+    assert!(
+        matches!(apps_rx.await, Ok(Err(_))),
+        "apps waiter must fail fast on reset_for_reconnect"
+    );
+    assert!(
+        matches!(apps_v2_rx.await, Ok(Err(_))),
+        "apps_v2 waiter must fail fast on reset_for_reconnect"
+    );
+    assert!(
+        matches!(launch_rx.await, Ok(Err(_))),
+        "launch waiter must fail fast on reset_for_reconnect"
+    );
     assert!(!hub.is_closed());
     assert!(hub.remote_capabilities_ext().is_none());
     assert!(hub.cached_apps().is_none());

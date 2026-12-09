@@ -206,17 +206,20 @@ fun LinkDiagnosisCard(
             }
             val metricsLine = diagnosis.metricsSummary()
             if (metricsLine.isNotEmpty()) {
-                Text(text = metricsLine, style = typography.monoXs, color = colors.subtle)
+                Text(text = metricsLine, style = typography.monoXs, color = colors.muted)
             }
             Text(
                 text = formatEnvBrief("本端", diagnosis.localEnv) +
-                    if (diagnosis.remoteEnv.natLabelZh.isNotBlank() && diagnosis.remoteAddr != null) {
+                    if (diagnosis.hasRemotePeer &&
+                        diagnosis.remoteEnv.natLabelZh.isNotBlank() &&
+                        diagnosis.remoteAddr != null
+                    ) {
                         " · " + formatEnvBrief("对端", diagnosis.remoteEnv)
                     } else {
                         ""
                     },
                 style = typography.micro,
-                color = colors.subtle,
+                color = colors.muted,
             )
         }
 

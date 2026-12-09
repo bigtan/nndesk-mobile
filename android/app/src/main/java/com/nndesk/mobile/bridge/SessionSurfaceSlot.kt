@@ -18,6 +18,10 @@ internal class SessionSurfaceSlot(
     private var pendingSurface: Surface? = null
     private var pendingWidth: Int = 0
     private var pendingHeight: Int = 0
+    private var attachedHandle: Long = 0L
+    private var attachedSurface: Surface? = null
+    private var attachedWidth: Int = 0
+    private var attachedHeight: Int = 0
 
     @Volatile
     var session: MobileRemoteSessionInterface? = null
@@ -32,46 +36,84 @@ internal class SessionSurfaceSlot(
     fun takeSession(): MobileRemoteSessionInterface? = synchronized(lock) {
         val old = session
         session = null
+        attachedHandle = 0L
+        attachedSurface = null
+        attachedWidth = 0
+        attachedHeight = 0
         old
     }
 
-    /** 缓存并立即尝试绑定硬件解码 `Surface`，成功触发挂载时返回 `true` 以便上层补发 IDR 请求。 */
+    /**
+     * 缓存并串行绑定硬件解码 `Surface`：
+     * - 全程在 `synchronized(lock)` 内完成 JNI `attach`/`detach` 串行化，根除 `Dispatchers.IO` 复挂与主线程 `surfaceDestroyed` 的 `ANativeWindow` 释放后使用竞态；
+     * - 对相同 `(handle, surface, width, height)` 自动去重，避免 `surfaceCreated` + `surfaceChanged` 连续触发重复重建 `AMediaCodec` 与双倍 IDR 闪烁。
+     */
     fun attach(surface: Surface, width: Int, height: Int): Boolean {
         if (!surface.isValid) return false
-        val handle = synchronized(lock) {
+        return synchronized(lock) {
             pendingSurface = surface
             pendingWidth = width
             pendingHeight = height
-            session?.nativeHandle()
-        }
-        if (handle != null && handle != 0L) {
+            val handle = session?.nativeHandle() ?: 0L
+            if (handle == 0L || !surface.isValid) return@synchronized false
+            if (attachedHandle == handle &&
+                attachedSurface === surface &&
+                attachedWidth == width &&
+                attachedHeight == height
+            ) {
+                return@synchronized false
+            }
             attachVideoSurfaceFn(handle, surface, width, height)
-            return true
+            attachedHandle = handle
+            attachedSurface = surface
+            attachedWidth = width
+            attachedHeight = height
+            true
         }
-        return false
     }
 
-    /** 握手完成后若已有缓存 `Surface` 立即挂载硬解，成功返回 `true`。 */
+    /** 握手完成后若已有缓存 `Surface` 立即串行挂载硬解，成功返回 `true`。 */
     fun bindPendingIfPresent(handle: Long): Boolean {
-        val (surf, w, h) = synchronized(lock) { Triple(pendingSurface, pendingWidth, pendingHeight) }
-        if (surf != null && surf.isValid && handle != 0L) {
-            attachVideoSurfaceFn(handle, surf, w, h)
-            return true
+        if (handle == 0L) return false
+        return synchronized(lock) {
+            val surf = pendingSurface
+            if (surf == null || !surf.isValid) return@synchronized false
+            if (attachedHandle == handle &&
+                attachedSurface === surf &&
+                attachedWidth == pendingWidth &&
+                attachedHeight == pendingHeight
+            ) {
+                return@synchronized false
+            }
+            attachVideoSurfaceFn(handle, surf, pendingWidth, pendingHeight)
+            attachedHandle = handle
+            attachedSurface = surf
+            attachedWidth = pendingWidth
+            attachedHeight = pendingHeight
+            true
         }
-        return false
     }
 
-    /** 同步解绑底层硬解 `Surface` 并清空缓存。 */
+    /** 同步解绑底层硬解 `Surface` 并清空缓存（与 `attach`/`bindPendingIfPresent` 共享互斥锁）。 */
     fun detach() {
         val cur = synchronized(lock) {
             pendingSurface = null
             pendingWidth = 0
             pendingHeight = 0
-            session
+            val oldHandle = attachedHandle
+            attachedHandle = 0L
+            attachedSurface = null
+            attachedWidth = 0
+            attachedHeight = 0
+            val currentSession = session
+            val handle = oldHandle.takeIf { it != 0L }
+                ?: runCatching { currentSession?.nativeHandle() ?: 0L }.getOrDefault(0L)
+            if (handle != 0L) {
+                detachVideoSurfaceFn(handle)
+            }
+            currentSession
         }
         if (cur != null) {
-            val handle = runCatching { cur.nativeHandle() }.getOrDefault(0L)
-            if (handle != 0L) detachVideoSurfaceFn(handle)
             runCatching { cur.detachSurface() }
         }
     }

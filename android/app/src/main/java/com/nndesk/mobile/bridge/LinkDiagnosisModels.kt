@@ -54,6 +54,7 @@ data class PeerNetEnvUi(
 data class LinkDiagnosisUi(
     val level: LinkDiagHealthUi = LinkDiagHealthUi.GOOD,
     val pathLabel: String = "直连检测中",
+    val hasRemotePeer: Boolean = true,
     val headline: String = "",
     val detail: String = "",
     val suggestGuides: Boolean = false,
@@ -143,6 +144,7 @@ fun MobileLinkDiagnosis.toUiDiagnosis(): LinkDiagnosisUi =
             MobileLinkPathMode.RELAY -> "加密中继转发 (Relay)"
             MobileLinkPathMode.UNKNOWN -> "本机网络环境体检"
         },
+        hasRemotePeer = pathMode != MobileLinkPathMode.UNKNOWN,
         headline = headline,
         detail = detail,
         suggestGuides = suggestGuides,

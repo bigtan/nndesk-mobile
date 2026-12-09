@@ -79,23 +79,30 @@ struct ControlCenterWindowFitSection: View {
                 }
             }
 
+            let canFontZoom = canControlWindow && store.snapshot.mobileWindowFitEnabled
             HStack(spacing: 6) {
                 fontZoomButton(title: "A-", highlighted: false) {
                     Task { await store.adjustRemoteFontZoom(delta: -1) }
                 }
+                .disabled(!canFontZoom)
+                .opacity(canFontZoom ? 1 : 0.45)
                 .accessibilityLabel("缩小远端窗口字号")
 
                 fontZoomButton(
                     title: "100%",
-                    highlighted: hostSupportsViewportFit && store.snapshot.remoteFontZoomSteps == 0
+                    highlighted: canFontZoom && store.snapshot.remoteFontZoomSteps == 0
                 ) {
                     Task { await store.adjustRemoteFontZoom(delta: 0) }
                 }
+                .disabled(!canFontZoom)
+                .opacity(canFontZoom ? 1 : 0.45)
                 .accessibilityLabel("重置远端窗口字号为 100%")
 
                 fontZoomButton(title: "A+", highlighted: false) {
                     Task { await store.adjustRemoteFontZoom(delta: 1) }
                 }
+                .disabled(!canFontZoom)
+                .opacity(canFontZoom ? 1 : 0.45)
                 .accessibilityLabel("放大远端窗口字号")
             }
 

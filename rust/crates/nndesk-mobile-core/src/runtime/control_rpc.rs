@@ -79,6 +79,8 @@ impl ControlRpcHub {
     /// - 清空上一代连接残留的 `peer_ext` 与应用缓存，确保新连接收到 `PeerCapabilitiesExt` 时正常回发本端扩展能力，
     ///   且 `resync_window_fit_after_reconnect` 绝不误读旧连接的能力快照。
     pub fn reset_for_reconnect(&self) {
+        // 先排空并失败上一代连接遗留的全部应用/启动/诊断等待者，防止旧 RPC 跨代悬挂或错收新连接回包。
+        self.fail_all("远控连接已重置并重连");
         self.closed.store(false, Ordering::Release);
         *self.peer_ext.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.cached_apps.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -86,10 +88,6 @@ impl ControlRpcHub {
             .cached_apps_v2
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
-        self.diag_waiters
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
     }
 
     /// 记录被控端上报的 `PeerCapabilitiesExt` 并立即唤醒等待扩展能力握手的协程。

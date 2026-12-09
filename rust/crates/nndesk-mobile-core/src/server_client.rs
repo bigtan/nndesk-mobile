@@ -418,9 +418,17 @@ pub(crate) fn is_legacy_controller_register_error(status: StatusCode, raw: &[u8]
         return true;
     };
     let haystack = format!("{} {}", env.error.code, env.error.message).to_ascii_lowercase();
+    // 严禁使用裸 `"os"` 子串（会误命中 `"empty host"` / `"invalid host"`），只匹配精确字段/枚举词元。
     [
-        "os",
-        "role",
+        "invalid_os",
+        "unsupported os",
+        "\"os\"",
+        "`os`",
+        " os ",
+        "invalid_role",
+        "\"role\"",
+        "`role`",
+        " role ",
         "ios",
         "android",
         "controller",

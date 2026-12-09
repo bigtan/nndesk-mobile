@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 internal object SessionElevationPolicy {
     const val ACTION_HOST_SERVICE_TAKEOVER: String = "HostServiceTakeover"
     const val ACTION_INPUT_ELEVATION_REQUIRED: String = "InputElevationRequired"
+    const val ACTION_ENABLE_HOST_SERVICE: String = "EnableHostService"
     const val TAKEOVER_RECONNECT_HINT: String = "被控端高权限系统服务已就绪，正在自动切换并重连…"
     const val ELEVATION_TIMEOUT_HINT: String = "被控端 30 秒内未确认高权限控制，请在远端处理 UAC 提示后重试"
 
@@ -25,7 +26,7 @@ internal object SessionElevationPolicy {
      * 根据被控端 `SystemControlAck` 回执归约新的会话状态；与提权无关的动作返回 `null` 交由调用方走通用分支。
      *
      * 约束：被动探测（detail 不含「系统服务」「观看模式」）仅点亮横幅不弹提示；
-     * 主动请求被拒或服务接管失败必须解除 `inputElevationPending`，防止按钮永久卡在等待态。
+     * 主动请求被拒、`EnableHostService` 回执或服务接管失败必须立即解除 `inputElevationPending`，防止按钮卡在等待态 30s。
      */
     fun reduceAck(
         state: RemoteSessionUiState,
@@ -50,6 +51,18 @@ internal object SessionElevationPolicy {
                 accepted -> state.copy(inputElevationRequired = false)
                 isPassiveProbe(text) -> state.copy(inputElevationRequired = true)
                 else -> state.copy(inputElevationPending = false, bannerMessage = text ?: "未能启用高权限控制")
+            }
+            ACTION_ENABLE_HOST_SERVICE -> if (accepted) {
+                state.copy(
+                    inputElevationRequired = false,
+                    inputElevationPending = false,
+                    bannerMessage = text ?: "被控端已启用系统服务高权限控制",
+                )
+            } else {
+                state.copy(
+                    inputElevationPending = false,
+                    bannerMessage = text ?: "未能启用高权限控制，请在被控端手动开启后台系统服务",
+                )
             }
             else -> null
         }

@@ -173,7 +173,9 @@ impl MobileTransportHub {
         let net_env_fut = tokio::task::spawn_blocking(detect_local_network_env);
         let stun_fut = async {
             if run_stun {
-                tokio::time::timeout(Duration::from_millis(1_300), probe_stun_topology())
+                // `probe_stun_topology()` 在 UDP 受阻路径需经历 DNS(320ms)+STUN(620ms)+TCP二次确认(350ms)=1290ms，
+                // 外层预留 2400ms 裕量，防止真实 UDP 受阻网络被过紧超时截断误判。
+                tokio::time::timeout(Duration::from_millis(2_400), probe_stun_topology())
                     .await
                     .ok()
             } else {
@@ -191,7 +193,8 @@ impl MobileTransportHub {
                     .unwrap_or_else(|p| p.into_inner()) = Some(nat);
                 (nat, true)
             }
-            None => (known_nat, run_stun || known_nat != NatTopologyKind::Unknown),
+            None if force_live_stun => (NatTopologyKind::Unknown, false),
+            None => (known_nat, known_nat != NatTopologyKind::Unknown),
         };
 
         (

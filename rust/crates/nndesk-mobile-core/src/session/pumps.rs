@@ -205,9 +205,18 @@ async fn handle_inbound_control(
             detail,
         } => {
             session.on_mobile_viewport_fit_ack(active, user_overridden, detail.clone());
+            // 用户主动关闭自适应或一键还原全部窗口时，被控端返回 `active=false, user_overridden=false`，
+            // 属于正常成功回执，不应伪装为失败告警弹红框。
+            let fit_enabled = session
+                .mirror
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .window_fit
+                .enabled;
+            let accepted = !user_overridden && (active || !fit_enabled);
             session.listener.on_system_control_ack(
                 "MobileViewportFit".to_owned(),
-                active && !user_overridden,
+                accepted,
                 detail,
             );
             session.emit_snapshot_changed();

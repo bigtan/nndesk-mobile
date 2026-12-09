@@ -161,7 +161,7 @@ pub(crate) fn spawn_input_pump(
 }
 
 impl MobileRemoteSession {
-    /// 检查当前是否允许向被控端发送键鼠事件（观看模式或非推流阶段严格拦截）。
+    /// 检查当前是否允许向被控端发送键鼠按下/移动事件（观看模式或非推流阶段严格拦截）。
     pub(crate) fn allows_outgoing_input(&self) -> bool {
         let mode = self
             .mirror
@@ -171,6 +171,12 @@ impl MobileRemoteSession {
         if mode == MobileInteractionMode::ViewOnly {
             return false;
         }
+        self.allows_input_release()
+    }
+
+    /// 检查当前是否允许发送按键/鼠标键抬起释放事件：只要会话处于推流态且服务端已授全控权即放行，
+    /// 即使本端刚切入 `ViewOnly` 模式也必须允许补发释放，彻底根除切模式瞬间的远端卡键/卡拖拽。
+    pub(crate) fn allows_input_release(&self) -> bool {
         let snap = self.orchestrator.snapshot();
         snap.phase == SessionPhase::Streaming && is_full_control(snap.access_mode)
     }

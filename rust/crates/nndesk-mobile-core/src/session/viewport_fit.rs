@@ -180,7 +180,7 @@ impl MobileRemoteSession {
             .is_some_and(|ext| ext.supports(FEAT_MOBILE_VIEWPORT_FIT))
     }
 
-    /// 开关或更新原物理屏「单窗就地自适应」画布尺寸。
+    /// 开关或更新原物理屏「单窗就地自适应」画布尺寸（发送失败自动回滚本地镜像态，杜绝 UI 与远端失同步）。
     pub(crate) async fn set_mobile_window_fit_inner(
         &self,
         enabled: bool,
@@ -190,32 +190,54 @@ impl MobileRemoteSession {
         is_tablet: bool,
     ) -> Result<(), MobileError> {
         self.ensure_window_fit_supported_and_permitted().await?;
-        let params = {
+        let (prev_state, params) = {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
-            guard.window_fit.apply_toggle(
+            let prev = guard.window_fit.clone();
+            let params = guard.window_fit.apply_toggle(
                 enabled,
                 canvas_width_pt,
                 canvas_height_pt,
                 device_pixel_ratio_x100,
                 is_tablet,
-            )
+            );
+            (prev, params)
         };
-        self.orchestrator.send_mobile_viewport_fit(params).await?;
+        if let Err(err) = self.orchestrator.send_mobile_viewport_fit(params).await {
+            self.mirror
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .window_fit = prev_state;
+            return Err(err.into());
+        }
         self.emit_snapshot_changed();
         Ok(())
     }
 
-    /// 步进调整或重置（`delta == 0` -> `100%`）被控端活动窗口字号缩放。
+    /// 步进调整或重置（`delta == 0` -> `100%`）被控端活动窗口字号缩放：
+    /// 要求先开启「单窗就地自适应」，避免下发 `enabled = false` 触发被控端短路还原并破坏本地步数计数。
     pub(crate) async fn adjust_remote_font_zoom_inner(
         &self,
         delta: i32,
     ) -> Result<(), MobileError> {
         self.ensure_window_fit_supported_and_permitted().await?;
-        let params = {
+        let (prev_state, params) = {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
-            guard.window_fit.apply_font_zoom_delta(delta)
+            if !guard.window_fit.enabled {
+                return Err(MobileError::invalid_arg(
+                    "请先开启「单窗就地自适应」后再调整远端窗口字号",
+                ));
+            }
+            let prev = guard.window_fit.clone();
+            let params = guard.window_fit.apply_font_zoom_delta(delta);
+            (prev, params)
         };
-        self.orchestrator.send_mobile_viewport_fit(params).await?;
+        if let Err(err) = self.orchestrator.send_mobile_viewport_fit(params).await {
+            self.mirror
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .window_fit = prev_state;
+            return Err(err.into());
+        }
         self.emit_snapshot_changed();
         Ok(())
     }
@@ -223,11 +245,19 @@ impl MobileRemoteSession {
     /// 一键强制还原被控端所有被移动视口调整过的窗口尺寸、最大化态与字号缩放。
     pub(crate) async fn restore_all_remote_windows_inner(&self) -> Result<(), MobileError> {
         self.ensure_window_fit_supported_and_permitted().await?;
-        let params = {
+        let (prev_state, params) = {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
-            guard.window_fit.apply_force_restore_all()
+            let prev = guard.window_fit.clone();
+            let params = guard.window_fit.apply_force_restore_all();
+            (prev, params)
         };
-        self.orchestrator.send_mobile_viewport_fit(params).await?;
+        if let Err(err) = self.orchestrator.send_mobile_viewport_fit(params).await {
+            self.mirror
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .window_fit = prev_state;
+            return Err(err.into());
+        }
         self.emit_snapshot_changed();
         Ok(())
     }

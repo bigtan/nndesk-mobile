@@ -184,7 +184,8 @@ internal fun DisplayManagementSection(
             )
         }
 
-        // 远端活动窗口字号缩放快捷条：三等分 A- / 100% / A+，不支持时灰态禁用；还原单独占行
+        // 远端活动窗口字号缩放快捷条：仅开启「单窗就地自适应」后启用，避免被控端短路还原造成步数失同步
+        val canFontZoom = canWindowFit && uiState.mobileWindowFitEnabled
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -193,7 +194,7 @@ internal fun DisplayManagementSection(
             SelectableChipButton(
                 text = "A-",
                 selected = false,
-                enabled = canWindowFit,
+                enabled = canFontZoom,
                 modifier = Modifier.weight(1f),
                 onClick = { controller.adjustRemoteFontZoom(-1) },
             )
@@ -204,15 +205,15 @@ internal fun DisplayManagementSection(
             }
             SelectableChipButton(
                 text = zoomResetLabel,
-                selected = canWindowFit && uiState.remoteFontZoomSteps == 0,
-                enabled = canWindowFit,
+                selected = canFontZoom && uiState.remoteFontZoomSteps == 0,
+                enabled = canFontZoom,
                 modifier = Modifier.weight(1.2f),
                 onClick = { controller.adjustRemoteFontZoom(0) },
             )
             SelectableChipButton(
                 text = "A+",
                 selected = false,
-                enabled = canWindowFit,
+                enabled = canFontZoom,
                 modifier = Modifier.weight(1f),
                 onClick = { controller.adjustRemoteFontZoom(1) },
             )

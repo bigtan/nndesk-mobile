@@ -184,7 +184,7 @@ public struct LinkDiagnosisCardView: View {
                             .font(.system(size: 11, weight: .medium))
                         Text("选择代理软件与 AI 模式（默认 \(selectedFlavor.displayTitle) / \(selectedRole.displayTitle)）")
                             .font(.system(size: CGFloat(metrics.fontMicro), weight: .medium))
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .foregroundStyle(colors.muted)
                     .frame(maxWidth: .infinity, minHeight: CGFloat(metrics.minTouchTarget), alignment: .leading)
@@ -252,6 +252,7 @@ public struct LinkDiagnosisCardView: View {
                         .monospacedDigit()
                         .foregroundStyle(colors.muted)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
 
@@ -262,20 +263,25 @@ public struct LinkDiagnosisCardView: View {
                     .font(.system(size: CGFloat(metrics.monoXs), design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(colors.muted)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Text("本机：\(report.localEnv.natLabelZh) · \(ipv6Tag)\(tunTag)")
                 .font(.system(size: CGFloat(metrics.monoXs), design: .monospaced))
-                .foregroundStyle(colors.subtle)
-                .lineLimit(1)
+                .foregroundStyle(colors.muted)
+                .fixedSize(horizontal: false, vertical: true)
 
-            if let remoteAddr = report.remoteAddr, !remoteAddr.isEmpty {
+            if report.pathMode != .unknown, let remoteAddr = report.remoteAddr, !remoteAddr.isEmpty {
                 let remoteIpv6 = report.remoteEnv.hasGlobalIpv6 ? "IPv6✓" : "IPv6—"
                 Text("对端：\(remoteAddr) · \(report.remoteEnv.natLabelZh) · \(remoteIpv6)")
                     .font(.system(size: CGFloat(metrics.monoXs), design: .monospaced))
+                    .foregroundStyle(colors.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if report.pathMode == .unknown, let relayAddr = report.remoteAddr, !relayAddr.isEmpty {
+                Text("默认中继：\(relayAddr)")
+                    .font(.system(size: CGFloat(metrics.monoXs), design: .monospaced))
                     .foregroundStyle(colors.subtle)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -313,6 +319,7 @@ public struct LinkDiagnosisCardView: View {
                 .font(.system(size: CGFloat(metrics.fontXs), weight: selected ? .semibold : .medium))
                 .foregroundStyle(selected ? colors.accent : colors.muted)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity, minHeight: CGFloat(metrics.minTouchTarget))
                 .background(shape.fill(selected ? colors.selected : NnDeskPalette.clear))

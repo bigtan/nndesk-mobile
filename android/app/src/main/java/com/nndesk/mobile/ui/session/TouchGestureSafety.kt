@@ -38,9 +38,11 @@ internal class TouchGestureRuntimeRefs {
     var directTouchDragging: Boolean = false
     var heldExternalMouseMask: Int = 0
     var momentumJob: Job? = null
+    private var momentumGeneration: Long = 0L
 
     /** 首毫秒急停：立即取消正在运行的 60/120Hz 惯性协程并清空衰减器，返回调用前是否处于滑行态。 */
     fun brakeMomentum(): Boolean {
+        momentumGeneration += 1L
         val wasJobActive = momentumJob?.isActive == true
         momentumJob?.cancel()
         momentumJob = null
@@ -52,7 +54,8 @@ internal class TouchGestureRuntimeRefs {
      * 启动帧率无关 `60/120Hz` VSync 驱动的滚轮惯性滑行协程。
      *
      * 约束：依赖 `withFrameNanos` 实测真实物理帧间隔 `dtSec`，经 [InertialScrollEngine] 按
-     * `0.95^(dt * 60)` 指数衰减并经高精度微步累积器输出；发送权限失效则立即终止。
+     * `0.95^(dt * 60)` 指数衰减并经高精度微步累积器输出；通过单调代次守卫 `finally` 块，
+     * 彻底避免被取消的旧协程退出时误刹刚启动的新一次连续惯性滑行。
      */
     fun launchMomentum(
         scope: CoroutineScope,
@@ -62,21 +65,25 @@ internal class TouchGestureRuntimeRefs {
         onWheelStep: (Int, Int) -> Unit,
     ) {
         brakeMomentum()
+        val myGen = ++momentumGeneration
         inertialEngine.start(velocity)
         if (!inertialEngine.isCoasting) return
         momentumJob = scope.launch {
             var lastNanos = 0L
             try {
-                while (isActive && inertialEngine.isCoasting && canSend()) {
+                while (isActive && momentumGeneration == myGen && inertialEngine.isCoasting && canSend()) {
                     val nowNanos = withFrameNanos { it }
+                    if (momentumGeneration != myGen) break
                     val dtSec = if (lastNanos == 0L) 1.0 / 60.0 else (nowNanos - lastNanos) / 1_000_000_000.0
                     lastNanos = nowNanos
                     inertialEngine.step(dtSec, density)?.let { (dx, dy) ->
-                        if (canSend()) onWheelStep(dx, dy)
+                        if (momentumGeneration == myGen && canSend()) onWheelStep(dx, dy)
                     }
                 }
             } finally {
-                inertialEngine.brake()
+                if (momentumGeneration == myGen) {
+                    inertialEngine.brake()
+                }
             }
         }
     }

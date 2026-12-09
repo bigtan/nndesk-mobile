@@ -129,6 +129,11 @@ extension RemoteSessionStore {
                 onToast?(nonEmptyDetail ?? "未能启用高权限控制，请在被控端手动开启后台系统服务", .warning)
             }
 
+        case "MobileViewportFit":
+            if let nonEmptyDetail {
+                onToast?(nonEmptyDetail, accepted ? .info : .warning)
+            }
+
         default:
             if !accepted, let nonEmptyDetail {
                 onToast?(nonEmptyDetail, .warning)
