@@ -57,9 +57,9 @@ data class TerminalCellCoord(
     }
 }
 
-/** 供纯算法提取选区文本使用的轻量单元格投影，解耦具体 JNI/UniFFI DTO。 */
+/** 供纯算法提取选区文本使用的轻量单元格投影，支持完整 UTF-16 字簇（含 Emoji 代理对与 Nerd Font 图标）。 */
 data class TerminalSelectableCell(
-    val ch: Char,
+    val text: String,
     val wideSpacer: Boolean = false,
 )
 
@@ -119,7 +119,12 @@ data class TerminalSelectionRange(
             for (c in fromCol..toCol) {
                 val cell = cells[c]
                 if (!cell.wideSpacer) {
-                    sb.append(if (cell.ch < ' ') ' ' else cell.ch)
+                    val raw = cell.text
+                    if (raw.isEmpty() || (raw.length == 1 && raw[0] < ' ')) {
+                        sb.append(' ')
+                    } else {
+                        sb.append(raw)
+                    }
                 }
             }
             lines.add(sb.toString().trimEnd(' '))

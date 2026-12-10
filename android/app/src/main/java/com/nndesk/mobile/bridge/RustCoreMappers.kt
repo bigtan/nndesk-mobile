@@ -251,7 +251,8 @@ internal object RustCoreMappers {
                 MobileSessionPhase.FAILED -> SessionLifecyclePhase.FAILED
             },
             reconnectAttempt = reconnectAttempt,
-            interactionMode = interactionMode.toUiMode(),
+            grantedFullControl = grantedFullControl,
+            interactionMode = if (!grantedFullControl) SessionInteractionMode.VIEW_ONLY else interactionMode.toUiMode(),
             qualityTier = qualityPreset.toUiTier(),
             targetFps = targetFps,
             forceRelay = forceRelay,
@@ -358,11 +359,12 @@ internal object RustCoreMappers {
             cursor = TerminalCursorUi(row = cursorRow, col = cursorCol, visible = cursorVisible),
             scrollOffset = scrollOffset,
             scrollbackLen = scrollbackLen,
+            isAlternateScreen = isAlternateScreen,
         )
     }
 
     private fun MobileTerminalCell.toUiCell(): TerminalCellUi {
-        val ch = text.firstOrNull() ?: ' '
+        val glyph = text.ifEmpty { " " }
         val fgSpec = when (fgKind) {
             MobileColorKind.DEFAULT -> TerminalColorSpec.Default
             MobileColorKind.ANSI16 -> TerminalColorSpec.Ansi(fgAnsiIndex)
@@ -374,7 +376,7 @@ internal object RustCoreMappers {
             MobileColorKind.RGB -> TerminalColorSpec.Rgb(bgR, bgG, bgB)
         }
         return TerminalCellUi(
-            ch = ch,
+            text = glyph,
             fg = fgSpec,
             bg = bgSpec,
             bold = (flagsBitmask and (1 shl 0)) != 0,

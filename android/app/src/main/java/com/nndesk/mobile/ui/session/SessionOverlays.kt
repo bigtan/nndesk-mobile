@@ -4,6 +4,7 @@ package com.nndesk.mobile.ui.session
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -126,8 +127,8 @@ fun VirtualMouseFloatingPad(
     val safeTopPx = with(density) { (cutout.calculateTopPadding() + 10.dp).toPx() }
     val safeBottomPx = with(density) { (cutout.calculateBottomPadding() + 10.dp).toPx() }
 
-    var padWidthPx by remember { mutableFloatStateOf(with(density) { 238.dp.toPx() }) }
-    var padHeightPx by remember { mutableFloatStateOf(with(density) { 42.dp.toPx() }) }
+    var padWidthPx by remember { mutableFloatStateOf(with(density) { 276.dp.toPx() }) }
+    var padHeightPx by remember { mutableFloatStateOf(with(density) { 48.dp.toPx() }) }
     var posXFraction by remember { mutableFloatStateOf(0.03f) }
     var posYFraction by remember { mutableFloatStateOf(0.84f) }
 
@@ -138,10 +139,15 @@ fun VirtualMouseFloatingPad(
 
     val currentX = (minX + (maxX - minX) * posXFraction.coerceIn(0f, 1f)).coerceIn(minX, maxX)
     val currentY = (minY + (maxY - minY) * posYFraction.coerceIn(0f, 1f)).coerceIn(minY, maxY)
+    val latestMinX = rememberUpdatedState(minX); val latestMaxX = rememberUpdatedState(maxX)
+    val latestMinY = rememberUpdatedState(minY); val latestMaxY = rememberUpdatedState(maxY)
+    val latestCurrentX = rememberUpdatedState(currentX); val latestCurrentY = rememberUpdatedState(currentY)
+    val latestDensity = rememberUpdatedState(density.density)
 
     val wheelAccumulator = remember { WheelScrollAccumulator(dpPerWheelNotch = 26f) }
 
-    Row(
+    // 外层 48dp 透明容器提供完整 48dp 触控热区并拦截边缘误触，内层保留 40dp 紧凑视觉胶囊
+    Box(
         modifier = modifier
             .offset { IntOffset(currentX.roundToInt(), currentY.roundToInt()) }
             .onSizeChanged { sz ->
@@ -150,162 +156,165 @@ fun VirtualMouseFloatingPad(
                     padHeightPx = sz.height.toFloat()
                 }
             }
-            .height(40.dp)
-            .clip(shapes.pill)
-            .background(colors.hudSurface)
-            .border(metrics.hairline, colors.controlBallBorder, shapes.pill)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .height(metrics.minTouchTarget)
+            .clickable(remember { MutableInteractionSource() }, null, onClick = {}),
+        contentAlignment = Alignment.Center,
     ) {
-        // 1. 自由拖拽手柄
         Box(
             modifier = Modifier
-                .size(28.dp)
+                .matchParentSize()
+                .padding(vertical = 4.dp)
                 .clip(shapes.pill)
-                .pointerInput(minX, maxX, minY, maxY) {
-                    var dragX = currentX
-                    var dragY = currentY
-                    detectDragGestures(
-                        onDragStart = {
-                            dragX = currentX
-                            dragY = currentY
-                        },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            dragX = (dragX + amount.x).coerceIn(minX, maxX)
-                            dragY = (dragY + amount.y).coerceIn(minY, maxY)
-                            val spanX = (maxX - minX).coerceAtLeast(1f)
-                            val spanY = (maxY - minY).coerceAtLeast(1f)
-                            posXFraction = ((dragX - minX) / spanX).coerceIn(0f, 1f)
-                            posYFraction = ((dragY - minY) / spanY).coerceIn(0f, 1f)
-                        },
-                    )
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.DragIndicator,
-                contentDescription = "拖动虚拟鼠标胶囊",
-                tint = colors.hudForeground.copy(alpha = 0.65f),
-                modifier = Modifier.size(16.dp),
-            )
-        }
-
-        // 2. 左键单击
-        MouseCapsuleActionButton(
-            label = "左键",
-            highlighted = false,
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                if (leftDragLocked) {
-                    releaseDragLockIfNeeded()
-                } else {
-                    val u = latestCursorU.value
-                    val v = latestCursorV.value
-                    controller.sendMouseButtonUnit(RemoteMouseButton.LEFT, true, activeDisplayId, u, v)
-                    controller.sendMouseButtonUnit(RemoteMouseButton.LEFT, false, activeDisplayId, u, v)
-                    onRemoteClickCompleted()
-                }
-            },
+                .background(colors.hudSurface)
+                .border(metrics.hairline, colors.controlBallBorder, shapes.pill),
         )
-
-        // 3. 单手框选/拖窗神器：左键按住拖拽锁
-        MouseCapsuleActionButton(
-            label = if (leftDragLocked) "拖拽中" else "拖拽",
-            highlighted = leftDragLocked,
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                if (leftDragLocked) {
-                    releaseDragLockIfNeeded()
-                } else {
-                    leftDragLocked = true
-                    controller.sendMouseButtonUnit(
-                        button = RemoteMouseButton.LEFT,
-                        pressed = true,
-                        displayId = activeDisplayId,
-                        xUnit = latestCursorU.value,
-                        yUnit = latestCursorV.value,
-                    )
-                }
-            },
-        )
-
-        // 4. 上下滑动高精度平滑滚轮区（轻点向下微滚，上下搓动连续滚轮）
         Row(
-            modifier = Modifier
-                .height(32.dp)
-                .clip(shapes.pill)
-                .background(colors.hudForeground.copy(alpha = 0.12f))
-                .border(metrics.hairline, colors.hudBorder, shapes.pill)
-                .pointerInput(density.density) {
-                    detectVerticalDragGestures(
-                        onDragStart = { wheelAccumulator.reset() },
-                        onVerticalDrag = { change, dragAmountY ->
-                            change.consume()
-                            // 统一自然滚轮极性（与画布双指/单指滚屏一致：手指上滑 dy<0 向下滚，手指下滑 dy>0 向上滚）
-                            wheelAccumulator.consumePanDelta(0f, dragAmountY, density.density)?.let { step ->
-                                latestController.value.sendMouseWheel(step.first, step.second, highRes = true)
-                            }
-                        },
-                        onDragEnd = { wheelAccumulator.reset() },
-                        onDragCancel = { wheelAccumulator.reset() },
-                    )
-                }
-                .clickable(role = Role.Button) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    controller.sendMouseWheel(0, -120, highRes = true)
-                }
-                .padding(horizontal = 8.dp),
+            modifier = Modifier.height(metrics.minTouchTarget),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.UnfoldMore,
-                contentDescription = null,
-                tint = colors.hudForeground,
-                modifier = Modifier.size(13.dp),
-            )
-            Text(
-                text = "滚轮",
-                style = typography.micro,
-                color = colors.hudForeground,
-                maxLines = 1,
-            )
-        }
+            // 1. 自由拖拽手柄（48dp × 48dp 透明热区，pointerInput(Unit) 读取最新坐标防二次起拖瞬移）
+            Box(
+                modifier = Modifier
+                    .size(metrics.minTouchTarget)
+                    .clip(shapes.pill)
+                    .pointerInput(Unit) {
+                        var dragX = 0f
+                        var dragY = 0f
+                        detectDragGestures(
+                            onDragStart = {
+                                dragX = latestCurrentX.value
+                                dragY = latestCurrentY.value
+                            },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                val lx = latestMinX.value; val rx = latestMaxX.value
+                                val ty = latestMinY.value; val by = latestMaxY.value
+                                dragX = (dragX + amount.x).coerceIn(lx, rx)
+                                dragY = (dragY + amount.y).coerceIn(ty, by)
+                                posXFraction = ((dragX - lx) / (rx - lx).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                posYFraction = ((dragY - ty) / (by - ty).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DragIndicator,
+                    contentDescription = "拖动虚拟鼠标胶囊",
+                    tint = colors.hudForeground.copy(alpha = 0.65f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
 
-        // 5. 右键单击
-        MouseCapsuleActionButton(
-            label = "右键",
-            highlighted = false,
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                releaseDragLockIfNeeded()
-                val u = latestCursorU.value
-                val v = latestCursorV.value
-                controller.sendMouseButtonUnit(RemoteMouseButton.RIGHT, true, activeDisplayId, u, v)
-                controller.sendMouseButtonUnit(RemoteMouseButton.RIGHT, false, activeDisplayId, u, v)
-                onRemoteClickCompleted()
-            },
-        )
-
-        // 6. 快捷收起小按钮
-        Box(
-            modifier = Modifier
-                .size(26.dp)
-                .clip(shapes.pill)
-                .clickable(role = Role.Button) {
-                    releaseDragLockIfNeeded()
-                    onRequestHide()
+            // 2. 左键单击
+            MouseCapsuleActionButton(
+                label = "左键",
+                highlighted = false,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (leftDragLocked) {
+                        releaseDragLockIfNeeded()
+                    } else {
+                        val u = latestCursorU.value; val v = latestCursorV.value
+                        controller.sendMouseButtonUnit(RemoteMouseButton.LEFT, true, activeDisplayId, u, v)
+                        controller.sendMouseButtonUnit(RemoteMouseButton.LEFT, false, activeDisplayId, u, v)
+                        onRemoteClickCompleted()
+                    }
                 },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = "隐藏虚拟鼠标胶囊",
-                tint = colors.hudForeground.copy(alpha = 0.65f),
-                modifier = Modifier.size(13.dp),
             )
+
+            // 3. 单手框选/拖窗神器：左键按住拖拽锁
+            MouseCapsuleActionButton(
+                label = if (leftDragLocked) "拖拽中" else "拖拽",
+                highlighted = leftDragLocked,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (leftDragLocked) {
+                        releaseDragLockIfNeeded()
+                    } else {
+                        leftDragLocked = true
+                        controller.sendMouseButtonUnit(
+                            button = RemoteMouseButton.LEFT,
+                            pressed = true,
+                            displayId = activeDisplayId,
+                            xUnit = latestCursorU.value,
+                            yUnit = latestCursorV.value,
+                        )
+                    }
+                },
+            )
+
+            // 4. 上下滑动高精度平滑滚轮区（48dp 透明热区高度，视觉维持 32dp 紧凑胶囊）
+            Box(
+                modifier = Modifier
+                    .height(metrics.minTouchTarget)
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { wheelAccumulator.reset() },
+                            onVerticalDrag = { change, dragAmountY ->
+                                change.consume()
+                                wheelAccumulator.consumePanDelta(0f, dragAmountY, latestDensity.value)?.let { step ->
+                                    latestController.value.sendMouseWheel(step.first, step.second, highRes = true)
+                                }
+                            },
+                            onDragEnd = { wheelAccumulator.reset() },
+                            onDragCancel = { wheelAccumulator.reset() },
+                        )
+                    }
+                    .clickable(role = Role.Button) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        controller.sendMouseWheel(0, -120, highRes = true)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(shapes.pill)
+                        .background(colors.hudForeground.copy(alpha = 0.12f))
+                        .border(metrics.hairline, colors.hudBorder, shapes.pill)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(Icons.Outlined.UnfoldMore, contentDescription = null, tint = colors.hudForeground, modifier = Modifier.size(13.dp))
+                    Text(text = "滚轮", style = typography.micro, color = colors.hudForeground, maxLines = 1)
+                }
+            }
+
+            // 5. 右键单击
+            MouseCapsuleActionButton(
+                label = "右键",
+                highlighted = false,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    releaseDragLockIfNeeded()
+                    val u = latestCursorU.value; val v = latestCursorV.value
+                    controller.sendMouseButtonUnit(RemoteMouseButton.RIGHT, true, activeDisplayId, u, v)
+                    controller.sendMouseButtonUnit(RemoteMouseButton.RIGHT, false, activeDisplayId, u, v)
+                    onRemoteClickCompleted()
+                },
+            )
+
+            // 6. 快捷收起按钮（48dp × 48dp 透明热区）
+            Box(
+                modifier = Modifier
+                    .size(metrics.minTouchTarget)
+                    .clip(shapes.pill)
+                    .clickable(role = Role.Button) {
+                        releaseDragLockIfNeeded()
+                        onRequestHide()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "隐藏虚拟鼠标胶囊",
+                    tint = colors.hudForeground.copy(alpha = 0.65f),
+                    modifier = Modifier.size(13.dp),
+                )
+            }
         }
     }
 }
@@ -323,26 +332,26 @@ private fun MouseCapsuleActionButton(
 
     Box(
         modifier = Modifier
-            .height(32.dp)
-            .clip(shapes.pill)
-            .background(if (highlighted) colors.accent else colors.hudForeground.copy(alpha = 0.14f))
-            .border(
-                width = metrics.hairline,
-                color = if (highlighted) colors.accent else colors.hudBorder,
-                shape = shapes.pill,
-            )
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .height(metrics.minTouchTarget)
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            style = typography.micro.copy(
-                fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
-            ),
-            color = if (highlighted) colors.primaryForeground else colors.hudForeground,
-            maxLines = 1,
-        )
+        Box(
+            modifier = Modifier
+                .height(32.dp)
+                .clip(shapes.pill)
+                .background(if (highlighted) colors.accent else colors.hudForeground.copy(alpha = 0.14f))
+                .border(metrics.hairline, if (highlighted) colors.accent else colors.hudBorder, shapes.pill)
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = typography.micro.copy(fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium),
+                color = if (highlighted) colors.primaryForeground else colors.hudForeground,
+                maxLines = 1,
+            )
+        }
     }
 }
 

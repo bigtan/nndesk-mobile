@@ -106,8 +106,14 @@ internal class RustSessionControllerAdapter(
             for ((gen, block) in controlQueue) {
                 if (closed.get() || gen != connectGeneration.get()) continue
                 val session = rustSession ?: continue
-                runCatching { block(session) }
-                    .onFailure { err -> _state.update { it.copy(bannerMessage = readableError(err)) } }
+                runCatching { block(session) }.onFailure { err ->
+                    if (closed.get() || gen != connectGeneration.get()) return@onFailure
+                    val fresh = runCatching { session.snapshot() }.getOrNull()
+                    val msg = readableError(err)
+                    _state.update { cur -> (fresh?.mergeIntoUiState(cur) ?: cur).copy(bannerMessage = msg) }
+                    val handle = runCatching { session.nativeHandle() }.getOrDefault(0L)
+                    if (handle != 0L) syncAudioAndForegroundService(handle)
+                }
             }
         }
         startConnection(connectRequest)
@@ -254,17 +260,26 @@ internal class RustSessionControllerAdapter(
     override fun sendText(text: String) { rustSession?.sendText(text) }
     override fun releaseAllModifiers() { rustSession?.releaseAllModifiers() }
 
+    /**
+     * 切换本地操控模式：只读授权会话强制锁定为 `VIEW_ONLY` 并给出明确提示，杜绝假解锁画假光标空转。
+     */
     override fun setInteractionMode(mode: SessionInteractionMode) {
+        if (!_state.value.grantedFullControl && mode != SessionInteractionMode.VIEW_ONLY) {
+            _state.update {
+                it.copy(interactionMode = SessionInteractionMode.VIEW_ONLY, bannerMessage = "当前会话为只读观看授权，无法切换操控模式")
+            }
+            return
+        }
         _state.update { it.copy(interactionMode = mode) }
         rustSession?.setControlInteractionMode(mode.toCoreMode())
     }
 
     override fun switchDisplay(displayId: Int) = launchControl { it.switchDisplay(displayId) }
-    override fun attachVirtualDisplay(width: Int, height: Int, refreshHz: Int) = launchControl { it.createVirtualDisplay(width, height, refreshHz) }
-    override fun detachVirtualDisplay(displayId: Int) = launchControl { it.removeVirtualDisplay(displayId) }
+    override fun attachVirtualDisplay(width: Int, height: Int, refreshHz: Int) = launchMutation { it.createVirtualDisplay(width, height, refreshHz) }
+    override fun detachVirtualDisplay(displayId: Int) = launchMutation { it.removeVirtualDisplay(displayId) }
     override fun setPhoneAspectVirtualDisplay(enabled: Boolean, widthPx: Int, heightPx: Int, refreshHz: Int) =
-        launchControl { it.setAdaptiveMobileDisplay(enabled, widthPx, heightPx, refreshHz) }
-    override fun setDisplayDpiScale(displayId: Int, scalePercent: Int) = launchControl { it.setDisplayDpiScale(displayId, scalePercent) }
+        launchMutation { it.setAdaptiveMobileDisplay(enabled, widthPx, heightPx, refreshHz) }
+    override fun setDisplayDpiScale(displayId: Int, scalePercent: Int) = launchMutation { it.setDisplayDpiScale(displayId, scalePercent) }
     override fun setStreamQuality(tier: StreamQualityTier, targetFps: Int) = launchControl { it.setStreamQuality(tier.toCorePreset(), targetFps) }
     override fun setForceRelay(enabled: Boolean) = launchControl { it.setForceRelay(enabled) }
 
@@ -284,14 +299,15 @@ internal class RustSessionControllerAdapter(
         }
     }
 
-    override fun setHostMuted(muted: Boolean) = launchControl { it.setHostAudioMuted(muted) }
-    override fun setPrivacyScreen(enabled: Boolean) = launchControl { it.setPrivacyCurtain(enabled) }
-    override fun setLockOnDisconnect(enabled: Boolean) = launchControl { it.setAutoLockOnDisconnect(enabled) }
+    override fun setHostMuted(muted: Boolean) = launchMutation { it.setHostAudioMuted(muted) }
+    override fun setPrivacyScreen(enabled: Boolean) = launchMutation { it.setPrivacyCurtain(enabled) }
+    override fun setLockOnDisconnect(enabled: Boolean) = launchMutation { it.setAutoLockOnDisconnect(enabled) }
     override fun setLandscapeLocked(landscape: Boolean) { _state.update { it.copy(landscapeLocked = landscape) } }
     override fun sendCtrlAltDel() = sendPowerCommand(RemotePowerCommand.SEND_CTRL_ALT_DEL)
-    override fun sendPowerCommand(command: RemotePowerCommand) = launchControl { it.sendPowerAction(command.toCorePower()) }
+    override fun sendPowerCommand(command: RemotePowerCommand) = launchMutation { it.sendPowerAction(command.toCorePower()) }
 
     override fun syncClipboardToRemote(textOverride: String?) {
+        if (!_state.value.canMutateRemote) return
         val text = textOverride ?: clipboardBridge?.readPrimaryText()
         if (text.isNullOrEmpty()) {
             _state.update { it.copy(bannerMessage = "手机剪贴板当前没有可发送的文本") }
@@ -315,6 +331,7 @@ internal class RustSessionControllerAdapter(
     }
 
     override fun setMobileWindowFit(enabled: Boolean, canvasWidthPt: Int, canvasHeightPt: Int, devicePixelRatioX100: Int, isTablet: Boolean) {
+        if (!_state.value.canMutateRemote) return
         if (!_state.value.capabilities.supportsMobileViewportFit) {
             _state.update { it.copy(bannerMessage = "远端电脑版本暂不支持单窗就地自适应，请升级至新版") }
             return
@@ -324,11 +341,13 @@ internal class RustSessionControllerAdapter(
     }
 
     override fun adjustRemoteFontZoom(delta: Int) {
-        if (_state.value.capabilities.supportsMobileViewportFit) launchControl { it.adjustRemoteFontZoom(delta) }
+        if (_state.value.canMutateRemote && _state.value.capabilities.supportsMobileViewportFit) {
+            launchControl { it.adjustRemoteFontZoom(delta) }
+        }
     }
 
     override fun restoreAllRemoteWindows() {
-        if (!_state.value.capabilities.supportsMobileViewportFit) return
+        if (!_state.value.canMutateRemote || !_state.value.capabilities.supportsMobileViewportFit) return
         launchControl {
             it.restoreAllRemoteWindows()
             _state.update { cur -> cur.copy(bannerMessage = "已请求还原被控端全部窗口几何与字号") }
@@ -465,6 +484,10 @@ internal class RustSessionControllerAdapter(
                 }
             }
         }
+    }
+
+    private fun launchMutation(block: suspend (MobileRemoteSessionInterface) -> Unit) {
+        if (_state.value.canMutateRemote) launchControl(block)
     }
 
     private fun launchControl(block: suspend (MobileRemoteSessionInterface) -> Unit) {

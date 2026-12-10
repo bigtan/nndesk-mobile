@@ -29,7 +29,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -118,9 +117,15 @@ fun TerminalCanvas(
 
     val latestCtrlLatch = rememberUpdatedState(ctrlLatchState)
     val latestAltLatch = rememberUpdatedState(altLatchState)
+    val latestAppCursorMode = rememberUpdatedState(grid?.isAlternateScreen == true)
     val latestSendStdin = rememberUpdatedState(onSendStdin)
     val latestConsumeCtrl = rememberUpdatedState(onConsumeCtrlAfterCombo)
     val latestConsumeAlt = rememberUpdatedState(onConsumeAltAfterCombo)
+    val latestSelection = rememberUpdatedState(selection)
+    val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
+    val latestOnRequestShowKeyboard = rememberUpdatedState(onRequestShowKeyboard)
+    val latestOnFontSizeChange = rememberUpdatedState(onFontSizeChange)
+    val latestOnScrollByLines = rememberUpdatedState(onScrollByLines)
 
     val padXPx = with(density) { CANVAS_PADDING_X.toPx() }
     val padYPx = with(density) { CANVAS_PADDING_Y.toPx() }
@@ -141,13 +146,16 @@ fun TerminalCanvas(
         cw to ch
     }
 
+    val latestClampedSp = rememberUpdatedState(clampedSp)
+    val latestCellWidthPx = rememberUpdatedState(cellWidthPx)
+    val latestCellHeightPx = rememberUpdatedState(cellHeightPx)
+
     val inputCoordinator = remember { TerminalInputCoordinator() }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var cursorBlinkOn by remember { mutableStateOf(true) }
     var hardwareFocused by remember { mutableStateOf(false) }
     var imeFocused by remember { mutableStateOf(false) }
     var showZoomToast by remember { mutableStateOf(false) }
-    var zoomAccumulator by remember(clampedSp) { mutableFloatStateOf(clampedSp) }
     var composingPreviewText by remember { mutableStateOf("") }
     var imeFieldValue by remember {
         mutableStateOf(
@@ -219,6 +227,7 @@ fun TerminalCanvas(
                     isShiftPressed = keyEvent.isShiftPressed,
                     ctrlLatched = latestCtrlLatch.value.isActive,
                     altLatched = latestAltLatch.value.isActive,
+                    appCursorMode = latestAppCursorMode.value,
                 )
                 if (step.bytesToSend.isNotEmpty()) {
                     latestSendStdin.value(step.bytesToSend)
@@ -276,63 +285,80 @@ fun TerminalCanvas(
         )
 
         if (grid != null) {
-            val activeRows = grid.rows.coerceAtLeast(1)
-            val activeCols = grid.cols.coerceAtLeast(2)
+            val latestActiveRows = rememberUpdatedState(grid.rows.coerceAtLeast(1))
+            val latestActiveCols = rememberUpdatedState(grid.cols.coerceAtLeast(2))
 
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(selection != null) {
+                    .pointerInput(Unit) {
                         detectTapGestures {
-                            if (selection != null) onSelectionChange(null) else onRequestShowKeyboard()
+                            if (latestSelection.value != null) {
+                                latestOnSelectionChange.value(null)
+                            } else {
+                                latestOnRequestShowKeyboard.value()
+                            }
                         }
                     }
-                    .pointerInput(activeRows, activeCols, cellWidthPx, cellHeightPx) {
+                    .pointerInput(Unit) {
                         var anchorCoord: TerminalCellCoord? = null
                         detectDragGesturesAfterLongPress(
                             onDragStart = { offset ->
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 val coord = mapPointToTerminalCell(
-                                    offset.x, offset.y, padXPx, padYPx, cellWidthPx, cellHeightPx, activeRows, activeCols,
+                                    offset.x, offset.y, padXPx, padYPx,
+                                    latestCellWidthPx.value, latestCellHeightPx.value,
+                                    latestActiveRows.value, latestActiveCols.value,
                                 )
                                 anchorCoord = coord
-                                onSelectionChange(TerminalSelectionRange(coord, coord))
+                                latestOnSelectionChange.value(TerminalSelectionRange(coord, coord))
                             },
                             onDrag = { change, _ ->
                                 val start = anchorCoord ?: return@detectDragGesturesAfterLongPress
                                 change.consume()
                                 val cur = mapPointToTerminalCell(
-                                    change.position.x, change.position.y, padXPx, padYPx, cellWidthPx, cellHeightPx, activeRows, activeCols,
+                                    change.position.x, change.position.y, padXPx, padYPx,
+                                    latestCellWidthPx.value, latestCellHeightPx.value,
+                                    latestActiveRows.value, latestActiveCols.value,
                                 )
-                                onSelectionChange(TerminalSelectionRange(start, cur))
+                                latestOnSelectionChange.value(TerminalSelectionRange(start, cur))
                             },
                         )
                     }
-                    .pointerInput(cellHeightPx) {
+                    .pointerInput(Unit) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             var scrollRemainderPx = 0f
+                            var pinchBaseSp: Float? = null
+                            var cumulativeZoom = 1f
                             do {
                                 val event = awaitPointerEvent()
                                 val pressedCount = event.changes.count { it.pressed }
                                 if (pressedCount >= 2) {
+                                    val baseSp = pinchBaseSp ?: latestClampedSp.value.also {
+                                        pinchBaseSp = it
+                                        cumulativeZoom = 1f
+                                    }
                                     val zoom = event.calculateZoom()
-                                    if (zoom.isFinite() && abs(zoom - 1f) > 0.01f) {
-                                        zoomAccumulator = (zoomAccumulator * zoom)
-                                            .coerceIn(MIN_TERMINAL_FONT_SP, MAX_TERMINAL_FONT_SP)
-                                        onFontSizeChange(clampTerminalFontSizeSp(zoomAccumulator))
+                                    if (zoom.isFinite() && zoom > 0f && abs(zoom - 1f) > 0.005f) {
+                                        cumulativeZoom *= zoom
+                                        val nextSp = clampTerminalFontSizeSp(baseSp * cumulativeZoom)
+                                        if (nextSp != latestClampedSp.value) {
+                                            latestOnFontSizeChange.value(nextSp)
+                                        }
                                         showZoomToast = true
                                         event.changes.forEach { if (it.positionChanged()) it.consume() }
                                     }
-                                } else if (pressedCount == 1 && selection == null) {
+                                } else if (pressedCount == 1 && pinchBaseSp == null && latestSelection.value == null) {
                                     val pointer = event.changes.first()
                                     val dy = pointer.position.y - pointer.previousPosition.y
+                                    val rowHeight = latestCellHeightPx.value.coerceAtLeast(1f)
                                     if (abs(dy) > 0.5f) {
                                         scrollRemainderPx += dy
-                                        val lineDelta = (scrollRemainderPx / cellHeightPx).toInt()
+                                        val lineDelta = (scrollRemainderPx / rowHeight).toInt()
                                         if (lineDelta != 0) {
-                                            scrollRemainderPx -= lineDelta * cellHeightPx
-                                            onScrollByLines(lineDelta)
+                                            scrollRemainderPx -= lineDelta * rowHeight
+                                            latestOnScrollByLines.value(lineDelta)
                                             pointer.consume()
                                         }
                                     }

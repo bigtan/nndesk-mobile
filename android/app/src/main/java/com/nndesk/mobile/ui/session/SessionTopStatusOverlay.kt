@@ -4,12 +4,14 @@ package com.nndesk.mobile.ui.session
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +59,7 @@ fun SessionTopStatusOverlay(
     onExitSession: () -> Unit,
     onDismissBanner: () -> Unit,
     modifier: Modifier = Modifier,
+    grantedFullControl: Boolean = true,
     overlayOpen: Boolean = false,
     inputElevationRequired: Boolean = false,
     inputElevationPending: Boolean = false,
@@ -117,90 +121,123 @@ fun SessionTopStatusOverlay(
             if (interactionMode == SessionInteractionMode.VIEW_ONLY &&
                 phase == SessionLifecyclePhase.STREAMING
             ) {
-                Row(
-                    modifier = Modifier
-                        .heightIn(min = 36.dp)
-                        .clip(shapes.pill)
-                        .background(colors.hudSurface)
-                        .border(metrics.hairline, colors.hudBorder, shapes.pill)
-                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                // 外层透明容器保证「解锁操控」>= 48dp 热区并拦截底板边缘误触，内层视觉胶囊维持 36dp 紧凑高度
+                Box(
+                    modifier = Modifier.clickable(remember { MutableInteractionSource() }, null, onClick = {}),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Lock,
-                        contentDescription = null,
-                        tint = colors.warning,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = "观看模式 · 防误触已锁",
-                        style = typography.xs,
-                        color = colors.hudForeground,
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .padding(vertical = 6.dp)
+                            .clip(shapes.pill)
+                            .background(colors.hudSurface)
+                            .border(metrics.hairline, colors.hudBorder, shapes.pill),
                     )
                     Row(
                         modifier = Modifier
-                            .heightIn(min = 32.dp)
-                            .clip(shapes.pill)
-                            .background(colors.accentSoft)
-                            .clickable(role = Role.Button, onClick = onUnlockViewOnly)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .heightIn(min = metrics.minTouchTarget)
+                            .padding(start = 12.dp, end = if (grantedFullControl) 4.dp else 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.LockOpen,
+                            imageVector = Icons.Outlined.Lock,
                             contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(13.dp),
+                            tint = colors.warning,
+                            modifier = Modifier.size(15.dp),
                         )
                         Text(
-                            text = "解锁操控",
-                            style = typography.micro,
+                            text = if (grantedFullControl) "观看模式 · 防误触已锁" else "只读观看授权 · 仅限浏览",
+                            style = typography.xs,
                             color = colors.hudForeground,
                         )
+                        if (grantedFullControl) {
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = metrics.minTouchTarget, minHeight = metrics.minTouchTarget)
+                                    .clickable(role = Role.Button, onClick = onUnlockViewOnly),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 28.dp)
+                                        .clip(shapes.pill)
+                                        .background(colors.accentSoft)
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.LockOpen,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "解锁操控",
+                                        style = typography.micro,
+                                        color = colors.hudForeground,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
             if (phase == SessionLifecyclePhase.RECONNECTING) {
-                Row(
-                    modifier = Modifier
-                        .clip(shapes.pill)
-                        .background(colors.hudSurface)
-                        .border(metrics.hairline, colors.warning, shapes.pill)
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Box(
+                    modifier = Modifier.clickable(remember { MutableInteractionSource() }, null, onClick = {}),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    val attemptLabel = if (reconnectAttempt > 0) "（第 $reconnectAttempt 次）" else ""
-                    Text(
-                        text = "网络波动，正在自动重连$attemptLabel…",
-                        style = typography.xs,
-                        color = colors.hudForeground,
-                    )
-                    Text(
-                        text = "立即重试",
-                        style = typography.smMedium,
-                        color = colors.accent,
+                    Box(
                         modifier = Modifier
-                            .clip(shapes.sm)
-                            .clickable(role = Role.Button, onClick = onRetryReconnect)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .matchParentSize()
+                            .padding(vertical = 6.dp)
+                            .clip(shapes.pill)
+                            .background(colors.hudSurface)
+                            .border(metrics.hairline, colors.warning, shapes.pill),
                     )
-                    Text(
-                        text = "退出",
-                        style = typography.smMedium,
-                        color = colors.danger,
+                    Row(
                         modifier = Modifier
-                            .clip(shapes.sm)
-                            .clickable(role = Role.Button, onClick = onExitSession)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
+                            .heightIn(min = metrics.minTouchTarget)
+                            .padding(start = 14.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val attemptLabel = if (reconnectAttempt > 0) "（第 $reconnectAttempt 次）" else ""
+                        Text(
+                            text = "网络波动，正在自动重连$attemptLabel…",
+                            style = typography.xs,
+                            color = colors.hudForeground,
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = metrics.minTouchTarget, minHeight = metrics.minTouchTarget)
+                                .clip(shapes.sm)
+                                .clickable(role = Role.Button, onClick = onRetryReconnect)
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(text = "立即重试", style = typography.smMedium, color = colors.accent)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = metrics.minTouchTarget, minHeight = metrics.minTouchTarget)
+                                .clip(shapes.sm)
+                                .clickable(role = Role.Button, onClick = onExitSession)
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(text = "退出", style = typography.smMedium, color = colors.danger)
+                        }
+                    }
                 }
             }
 
-            if (inputElevationRequired && phase == SessionLifecyclePhase.STREAMING &&
+            if (inputElevationRequired && grantedFullControl && phase == SessionLifecyclePhase.STREAMING &&
                 interactionMode != SessionInteractionMode.VIEW_ONLY
             ) {
                 InputElevationBanner(

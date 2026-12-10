@@ -151,6 +151,74 @@ class RustSessionTerminalReconnectTest {
         }
     }
 
+    /** 验证只读观看授权（`grantedFullControl=false`）与本地 `VIEW_ONLY` 严格拦截模式解锁与远端变更，且 FFI 失败回刷真实快照。 */
+    @Test
+    fun `enforces view only mutation gate and rolls back optimistic toggles on ffi failure`() {
+        val listeners = CopyOnWriteArrayList<MobileSessionListener>()
+        val session = FakeCoreSession(handle = 201L)
+        val adapter = RustSessionControllerAdapter(
+            runtime = null,
+            connectRequest = sampleConnectRequest(),
+            initialDisplayName = "Work-PC",
+            initialDeviceId = "dev-2",
+            defaultLandscape = true,
+            clipboardBridge = null,
+            onForegroundStateChanged = { _, _, _ -> },
+            onSessionClosed = {},
+            connectSessionFn = { _, listener ->
+                listeners += listener
+                session
+            },
+            attachVideoSurfaceFn = { _, _, _, _ -> },
+            detachVideoSurfaceFn = {},
+            audioPump = SessionAudioPump({ _, _, _ -> 0 }, { _, _, _ -> false }, hardware = NoOpHardware),
+        )
+        try {
+            waitUntil { adapter.state.value.phase == SessionLifecyclePhase.STREAMING }
+
+            // 1. 只读授权：强制锁定 VIEW_ONLY，拦截切回操控并提示，拦截单窗自适应与虚拟屏变更
+            listeners[0].onSessionSnapshotChanged(
+                sampleSnapshot(MobileSessionPhase.STREAMING, grantedFullControl = false),
+            )
+            assertFalse(adapter.state.value.grantedFullControl)
+            assertEquals(SessionInteractionMode.VIEW_ONLY, adapter.state.value.interactionMode)
+            assertFalse(adapter.state.value.canMutateRemote)
+            adapter.setInteractionMode(SessionInteractionMode.POINTER)
+            assertEquals(SessionInteractionMode.VIEW_ONLY, adapter.state.value.interactionMode)
+            assertTrue(adapter.state.value.bannerMessage.orEmpty().contains("只读观看"))
+            adapter.setMobileWindowFit(true, 412, 915, 275, false)
+            adapter.attachVirtualDisplay(1920, 1080, 60)
+            assertEquals(0, session.windowFitCalls.get())
+            assertEquals(0, session.virtualDisplayCalls.get())
+
+            // 2. 恢复完整授权但本地切为 VIEW_ONLY：仍拦截单窗自适应，切回 POINTER 后放行
+            listeners[0].onSessionSnapshotChanged(
+                sampleSnapshot(MobileSessionPhase.STREAMING, grantedFullControl = true),
+            )
+            adapter.setInteractionMode(SessionInteractionMode.VIEW_ONLY)
+            assertFalse(adapter.state.value.canMutateRemote)
+            adapter.setMobileWindowFit(true, 412, 915, 275, false)
+            assertEquals(0, session.windowFitCalls.get())
+
+            // 3. FFI 失败回刷真实快照：乐观开启单窗自适应与麦克风失败后自动回滚开关并保留错误提示
+            adapter.setInteractionMode(SessionInteractionMode.POINTER)
+            session.failWindowFit = true
+            session.failMic = true
+            adapter.setMobileWindowFit(true, 412, 915, 275, false)
+            waitUntil {
+                !adapter.state.value.mobileWindowFitEnabled &&
+                    adapter.state.value.bannerMessage == "窗口适配发送失败"
+            }
+            adapter.setMicPassthrough(true)
+            waitUntil {
+                !adapter.state.value.micPassthroughEnabled &&
+                    adapter.state.value.bannerMessage == "麦克风开启失败"
+            }
+        } finally {
+            adapter.disconnect()
+        }
+    }
+
     private fun waitUntil(timeoutMs: Long = 2_000L, predicate: () -> Boolean) {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000L
         while (System.nanoTime() < deadline) {
@@ -177,6 +245,7 @@ class RustSessionTerminalReconnectTest {
     private fun sampleSnapshot(
         phase: MobileSessionPhase,
         supportsWindowFit: Boolean = true,
+        grantedFullControl: Boolean = true,
     ) = MobileSessionSnapshot(
         sessionId = "sid-1",
         phase = phase,
@@ -184,7 +253,7 @@ class RustSessionTerminalReconnectTest {
         targetEndpoint = "ep-test-1",
         remoteHostName = "Work-PC",
         remoteOs = MobileDeviceOs.WINDOWS,
-        grantedFullControl = true,
+        grantedFullControl = grantedFullControl,
         interactionMode = MobileInteractionMode.MOUSE_POINTER,
         qualityPreset = MobileQualityPreset.AUTO,
         targetFps = 60,
@@ -239,11 +308,14 @@ class RustSessionTerminalReconnectTest {
         val elevationCalls = AtomicInteger(0)
         val closedCount = AtomicInteger(0)
         val windowFitCalls = AtomicInteger(0)
+        val virtualDisplayCalls = AtomicInteger(0)
         val fontZoomDeltas = CopyOnWriteArrayList<Int>()
         val restoreAllCalls = AtomicInteger(0)
         val diagnoseCalls = AtomicInteger(0)
         val disconnectReasons = CopyOnWriteArrayList<String>()
         @Volatile var failReconnect = false
+        @Volatile var failWindowFit = false
+        @Volatile var failMic = false
 
         override fun nativeHandle(): Long = handle
         override fun sessionMediaHandle(): ULong = handle.toULong()
@@ -258,6 +330,7 @@ class RustSessionTerminalReconnectTest {
         override suspend fun requestInputElevation() { elevationCalls.incrementAndGet() }
         override suspend fun setMobileWindowFit(enabled: Boolean, canvasWidthPt: Int, canvasHeightPt: Int, devicePixelRatioX100: Int, isTablet: Boolean) {
             windowFitCalls.incrementAndGet()
+            if (failWindowFit) throw IllegalStateException("窗口适配发送失败")
         }
         override suspend fun adjustRemoteFontZoom(delta: Int) { fontZoomDeltas += delta }
         override suspend fun restoreAllRemoteWindows() { restoreAllCalls.incrementAndGet() }
@@ -305,7 +378,9 @@ class RustSessionTerminalReconnectTest {
         override fun attachVideoSink(sink: MobileVideoFrameSink) = Unit
         override fun detachSurface() = Unit
         override fun detachVideoSink() = Unit
-        override suspend fun createVirtualDisplay(width: Int, height: Int, refreshHz: Int) = Unit
+        override suspend fun createVirtualDisplay(width: Int, height: Int, refreshHz: Int) {
+            virtualDisplayCalls.incrementAndGet()
+        }
         override suspend fun launchRemoteApp(app: MobileRemoteAppItem) = Unit
         override suspend fun listRemoteApps(): List<MobileRemoteAppItem> = emptyList()
         override fun releaseAllModifiers() = Unit
@@ -328,7 +403,9 @@ class RustSessionTerminalReconnectTest {
         override suspend fun setForceRelay(enabled: Boolean) = Unit
         override suspend fun setHostAudioMuted(muted: Boolean) = Unit
         override suspend fun setLocalAudioMuted(muted: Boolean) = Unit
-        override suspend fun setMicPassthrough(enabled: Boolean) = Unit
+        override suspend fun setMicPassthrough(enabled: Boolean) {
+            if (failMic) throw IllegalStateException("麦克风开启失败")
+        }
         override suspend fun setPrivacyCurtain(enabled: Boolean) = Unit
         override suspend fun setStreamQuality(preset: MobileQualityPreset, targetFps: Int) = Unit
         override suspend fun switchDisplay(displayId: Int) = Unit

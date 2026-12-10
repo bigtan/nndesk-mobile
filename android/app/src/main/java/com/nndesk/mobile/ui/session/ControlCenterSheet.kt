@@ -208,6 +208,7 @@ fun ControlCenterSheet(
                     }
                     ControlModeSegmentedSelector(
                         currentMode = uiState.interactionMode,
+                        grantedFullControl = uiState.grantedFullControl,
                         onSelectMode = { mode -> controller.setInteractionMode(mode) },
                     )
 
@@ -215,7 +216,7 @@ fun ControlCenterSheet(
                         title = "虚拟鼠标快捷胶囊",
                         subtitle = "悬浮左键拖拽锁、平滑滚轮与右键快捷条（单手框选更顺手）",
                         checked = showVirtualMousePad,
-                        enabled = uiState.interactionMode != SessionInteractionMode.VIEW_ONLY,
+                        enabled = uiState.canMutateRemote,
                         onCheckedChange = onToggleVirtualMousePad,
                     )
 
@@ -223,6 +224,8 @@ fun ControlCenterSheet(
                         landscapeLocked = uiState.landscapeLocked,
                         isCanvasZoomed = isCanvasZoomed,
                         supportsTerminal = uiState.capabilities.supportsRemoteTerminal,
+                        canUseVirtualKeyboard = uiState.grantedFullControl,
+                        canMutateRemote = uiState.canMutateRemote,
                         onVirtualKeyboard = { onDismiss(); onOpenVirtualKeyboard() },
                         onSyncClipboard = { controller.syncClipboardToRemote(); onDismiss() },
                         onOpenFileTransfer = { onDismiss(); onOpenFileTransfer() },
@@ -344,11 +347,13 @@ private fun ControlCenterHeader(
 
 /**
  * 四态操控模式分段选择器：指针 | 触屏 | 滚屏 | 观看。
- * 设计原因：336dp 抽屉四等分每格净宽约 72dp，二字词条在 1.5x 系统字号下依然零折行零截断。
+ * 设计原因：336dp 抽屉四等分每格净宽约 72dp，二字词条在 1.5x 系统字号下依然零折行零截断；
+ * 只读观看授权（`grantedFullControl == false`）时灰禁非 `VIEW_ONLY` 选项，防止误操作空转。
  */
 @Composable
 private fun ControlModeSegmentedSelector(
     currentMode: SessionInteractionMode,
+    grantedFullControl: Boolean,
     onSelectMode: (SessionInteractionMode) -> Unit,
 ) {
     val colors = NnDeskTheme.colors; val typography = NnDeskTheme.typography
@@ -371,20 +376,25 @@ private fun ControlModeSegmentedSelector(
     ) {
         options.forEach { (mode, title) ->
             val selected = mode == currentMode
+            val itemEnabled = grantedFullControl || mode == SessionInteractionMode.VIEW_ONLY
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = metrics.minTouchTarget)
                     .clip(shapes.sm)
                     .background(if (selected) colors.accent else colors.surfaceSubtle)
-                    .clickable(role = Role.Tab) { onSelectMode(mode) }
+                    .clickable(enabled = itemEnabled, role = Role.Tab) { onSelectMode(mode) }
                     .padding(horizontal = 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = title,
                     style = typography.xs,
-                    color = if (selected) colors.primaryForeground else colors.foreground,
+                    color = when {
+                        !itemEnabled -> colors.subtle
+                        selected -> colors.primaryForeground
+                        else -> colors.foreground
+                    },
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,

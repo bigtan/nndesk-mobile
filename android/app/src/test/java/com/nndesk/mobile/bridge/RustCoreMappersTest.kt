@@ -88,13 +88,46 @@ class RustCoreMappersTest {
         assertEquals(2, uiGrid.visibleLines[0].size)
 
         val c0 = uiGrid.visibleLines[0][0]
-        assertEquals('好', c0.ch)
+        assertEquals("好", c0.text)
         assertEquals(TerminalColorSpec.Ansi(2), c0.fg)
         assertTrue(c0.bold && c0.underline && c0.wide)
 
         val c1 = uiGrid.visibleLines[0][1]
         assertEquals(TerminalColorSpec.Rgb(12, 34, 56), c1.bg)
         assertTrue(c1.wideSpacer)
+    }
+
+    /** 验证终端网格完整保留 `isAlternateScreen` 与非 BMP Emoji / Nerd Font UTF-16 代理对字簇，杜绝单 Char 截断乱码。 */
+    @Test
+    fun `preserves alternate screen flag and full utf16 surrogate pair glyphs in terminal grid`() {
+        val rocket = "\uD83D\uDE80" // 🚀
+        val nerdIcon = "\uDB80\uDC01" // U+F0001
+        val cell = { text: String, flags: Int ->
+            MobileTerminalCell(
+                text = text,
+                fgKind = MobileColorKind.DEFAULT, fgAnsiIndex = 0, fgR = 0, fgG = 0, fgB = 0,
+                bgKind = MobileColorKind.DEFAULT, bgAnsiIndex = 0, bgR = 0, bgG = 0, bgB = 0,
+                flagsBitmask = flags,
+            )
+        }
+        val snap = MobileTerminalGridSnapshot(
+            sessionId = "vim-1",
+            rows = 1,
+            cols = 3,
+            cursorRow = 0,
+            cursorCol = 0,
+            cursorVisible = true,
+            isAlternateScreen = true,
+            scrollOffset = 0,
+            scrollbackLen = 0,
+            title = "vim",
+            cells = listOf(cell(rocket, 1 shl 6), cell("", 1 shl 7), cell(nerdIcon, 0)),
+        )
+        val grid = snap.toUiGrid()
+        assertTrue(grid.isAlternateScreen)
+        assertEquals(rocket, grid.visibleLines[0][0].text)
+        assertEquals(" ", grid.visibleLines[0][1].text)
+        assertEquals(nerdIcon, grid.visibleLines[0][2].text)
     }
 
     @Test

@@ -123,6 +123,15 @@ class FakeRemoteSessionController(
     }
 
     override fun setInteractionMode(mode: SessionInteractionMode) {
+        if (!_state.value.grantedFullControl && mode != SessionInteractionMode.VIEW_ONLY) {
+            _state.update {
+                it.copy(
+                    interactionMode = SessionInteractionMode.VIEW_ONLY,
+                    bannerMessage = "当前会话为只读观看授权，无法切换操控模式",
+                )
+            }
+            return
+        }
         if (mode == SessionInteractionMode.VIEW_ONLY) {
             releaseAllModifiers()
         }

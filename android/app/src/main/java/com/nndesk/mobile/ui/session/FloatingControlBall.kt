@@ -35,6 +35,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -146,6 +147,17 @@ fun FloatingControlBall(
     val dockedTargetY = (minY + (maxY - minY) * verticalFraction.coerceIn(0.05f, 0.92f))
         .coerceIn(minY, maxY)
 
+    // 经 rememberUpdatedState 供单一长驻 pointerInput(Unit) 协程实时读取，防止闲置胶囊展开更新 maxX 导致第 2 帧自杀取消
+    val latestMinX = rememberUpdatedState(minX)
+    val latestMaxX = rememberUpdatedState(maxX)
+    val latestMinY = rememberUpdatedState(minY)
+    val latestMaxY = rememberUpdatedState(maxY)
+    val latestDockedX = rememberUpdatedState(dockedTargetX)
+    val latestDockedY = rememberUpdatedState(dockedTargetY)
+    val latestHitWidthPx = rememberUpdatedState(effectiveHitWidthPx)
+    val latestContainerWidthPx = rememberUpdatedState(containerWidthPx)
+    val latestOnDockChanged = rememberUpdatedState(onDockChanged)
+
     val animatedSnapX by animateFloatAsState(
         targetValue = if (isDragging) dragRawX else dockedTargetX,
         animationSpec = tween(durationMillis = if (isDragging) 0 else transitionMs, easing = FastOutSlowInEasing),
@@ -196,37 +208,41 @@ fun FloatingControlBall(
             }
             .alpha(ballAlpha)
             .semantics { contentDescription = "打开远控控制中心" }
-            .pointerInput(minX, maxX, minY, maxY, dockEdge, verticalFraction) {
-                detectDragGestures(
-                    onDragStart = {
-                        interactionTick++
-                        dragRawX = dockedTargetX
-                        dragRawY = dockedTargetY
-                        isDragging = true
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        dragRawX = (dragRawX + dragAmount.x).coerceIn(minX, maxX)
-                        dragRawY = (dragRawY + dragAmount.y).coerceIn(minY, maxY)
-                    },
-                    onDragEnd = {
-                        isDragging = false
-                        interactionTick++
-                        val center = dragRawX + effectiveHitWidthPx * 0.5f
-                        val nextEdge = if (center < containerWidthPx * 0.5f) {
-                            ControlBallDockEdge.LEFT
-                        } else {
-                            ControlBallDockEdge.RIGHT
-                        }
-                        val spanY = (maxY - minY).coerceAtLeast(1f)
-                        val nextFrac = ((dragRawY - minY) / spanY).coerceIn(0.05f, 0.92f)
-                        onDockChanged(nextEdge, nextFrac)
-                    },
-                    onDragCancel = {
-                        isDragging = false
-                        interactionTick++
-                    },
-                )
+            .pointerInput(Unit) {
+                try {
+                    detectDragGestures(
+                        onDragStart = {
+                            interactionTick++
+                            dragRawX = latestDockedX.value
+                            dragRawY = latestDockedY.value
+                            isDragging = true
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            dragRawX = (dragRawX + dragAmount.x).coerceIn(latestMinX.value, latestMaxX.value)
+                            dragRawY = (dragRawY + dragAmount.y).coerceIn(latestMinY.value, latestMaxY.value)
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            interactionTick++
+                            val center = dragRawX + latestHitWidthPx.value * 0.5f
+                            val nextEdge = if (center < latestContainerWidthPx.value * 0.5f) {
+                                ControlBallDockEdge.LEFT
+                            } else {
+                                ControlBallDockEdge.RIGHT
+                            }
+                            val spanY = (latestMaxY.value - latestMinY.value).coerceAtLeast(1f)
+                            val nextFrac = ((dragRawY - latestMinY.value) / spanY).coerceIn(0.05f, 0.92f)
+                            latestOnDockChanged.value(nextEdge, nextFrac)
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            interactionTick++
+                        },
+                    )
+                } finally {
+                    isDragging = false
+                }
             }
             .clickable(role = Role.Button) {
                 interactionTick++

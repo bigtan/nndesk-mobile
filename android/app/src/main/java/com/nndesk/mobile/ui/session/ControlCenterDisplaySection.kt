@@ -43,13 +43,14 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 /**
- * 监听横竖屏/折叠屏净画布宽高变化（排除软键盘临时遮挡），在开启「单窗就地自适应」且未被远端手动接管时，
- * 经 `120ms` 防抖自动通知内核重算远端活动窗口比例，防止转屏后窗口长宽比反置。
+ * 监听横竖屏/折叠屏净画布宽高变化（排除软键盘临时遮挡），在具备写权限（[canMutate]）、开启「单窗就地自适应」
+ * 且未被远端手动接管时，经 `120ms` 防抖自动通知内核重算远端活动窗口比例；观看或只读模式下严格阻断转屏改窗。
  */
 @Composable
 internal fun SessionWindowFitAutoSyncEffect(
     enabled: Boolean,
     supportsMobileViewportFit: Boolean,
+    canMutate: Boolean,
     userOverridden: Boolean,
     fullWidthPx: Float,
     fullHeightPx: Float,
@@ -62,8 +63,8 @@ internal fun SessionWindowFitAutoSyncEffect(
     val isTablet = minOf(widthPt, heightPt) >= 600
     var lastSyncedDims by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
-    LaunchedEffect(enabled, supportsMobileViewportFit, userOverridden, widthPt, heightPt) {
-        if (!enabled || !supportsMobileViewportFit || userOverridden) {
+    LaunchedEffect(enabled, supportsMobileViewportFit, canMutate, userOverridden, widthPt, heightPt) {
+        if (!enabled || !supportsMobileViewportFit || !canMutate || userOverridden) {
             lastSyncedDims = null
             return@LaunchedEffect
         }
@@ -99,6 +100,7 @@ internal fun DisplayManagementSection(
     val density = LocalDensity.current.density.coerceAtLeast(1f)
     val activeDisplay = uiState.displays.find { it.id == uiState.activeDisplayId }
         ?: uiState.displays.firstOrNull()
+    val canMutate = uiState.canMutateRemote
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(text = "屏幕管理", style = typography.smMedium, color = colors.muted)
@@ -113,7 +115,7 @@ internal fun DisplayManagementSection(
                     display = disp,
                     selected = disp.id == uiState.activeDisplayId,
                     onSelect = { controller.switchDisplay(disp.id) },
-                    onRemoveVirtual = if (disp.isVirtual) {
+                    onRemoveVirtual = if (disp.isVirtual && canMutate) {
                         { controller.detachVirtualDisplay(disp.id) }
                     } else {
                         null
@@ -127,8 +129,8 @@ internal fun DisplayManagementSection(
                         .heightIn(min = metrics.minTouchTarget)
                         .clip(shapes.ctrl)
                         .background(colors.surfaceSubtle)
-                        .border(metrics.hairline, colors.borderStrong, shapes.ctrl)
-                        .clickable(role = Role.Button) {
+                        .border(metrics.hairline, if (canMutate) colors.borderStrong else colors.border, shapes.ctrl)
+                        .clickable(enabled = canMutate, role = Role.Button) {
                             controller.attachVirtualDisplay(1920, 1080, 60)
                         }
                         .padding(horizontal = 12.dp),
@@ -138,15 +140,16 @@ internal fun DisplayManagementSection(
                     Icon(
                         imageVector = Icons.Outlined.Add,
                         contentDescription = null,
-                        tint = colors.accent,
+                        tint = if (canMutate) colors.accent else colors.subtle,
                         modifier = Modifier.size(16.dp),
                     )
-                    Text(text = "虚拟屏", style = typography.smMedium, color = colors.accent)
+                    Text(text = "虚拟屏", style = typography.smMedium, color = if (canMutate) colors.accent else colors.subtle)
                 }
             }
         }
 
-        val canWindowFit = uiState.capabilities.supportsMobileViewportFit
+        val supportsWindowFit = uiState.capabilities.supportsMobileViewportFit
+        val canWindowFit = supportsWindowFit && canMutate
         val invokeWindowFit: (Boolean) -> Unit = { enable ->
             val widthPt = (containerWidthPx / density).roundToInt().coerceAtLeast(320)
             val heightPt = (containerHeightPx / density).roundToInt().coerceAtLeast(240)
@@ -164,13 +167,14 @@ internal fun DisplayManagementSection(
         ControlSwitchRow(
             title = "单窗就地自适应（免驱动）",
             subtitle = when {
-                !canWindowFit -> "升级远端电脑至新版后可用"
+                !supportsWindowFit -> "升级远端电脑至新版后可用"
+                !canMutate -> "观看模式下已锁定远端窗口与分辨率调整"
                 uiState.mobileWindowFitUserOverridden -> "远端已手动调整窗口，可点下方按钮一键重新接管"
                 !uiState.mobileWindowFitDetail.isNullOrBlank() -> uiState.mobileWindowFitDetail
                 uiState.mobileWindowFitActive -> "正将远端活动窗口贴合至手机画布比例"
                 else -> "跨平台在原物理屏就地缩放活动窗口，无需安装虚拟屏驱动"
             },
-            checked = canWindowFit && uiState.mobileWindowFitEnabled,
+            checked = supportsWindowFit && uiState.mobileWindowFitEnabled,
             enabled = canWindowFit,
             onCheckedChange = invokeWindowFit,
         )
@@ -179,12 +183,13 @@ internal fun DisplayManagementSection(
             SelectableChipButton(
                 text = "重新接管适配",
                 selected = true,
+                enabled = canWindowFit,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = { invokeWindowFit(true) },
             )
         }
 
-        // 远端活动窗口字号缩放快捷条：仅开启「单窗就地自适应」后启用，避免被控端短路还原造成步数失同步
+        // 远端活动窗口字号缩放快捷条：仅具备操控权且开启「单窗就地自适应」后启用
         val canFontZoom = canWindowFit && uiState.mobileWindowFitEnabled
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -219,10 +224,11 @@ internal fun DisplayManagementSection(
             )
         }
 
-        if (canWindowFit && (uiState.mobileWindowFitEnabled || uiState.mobileWindowFitActive || uiState.remoteFontZoomSteps != 0)) {
+        if (supportsWindowFit && (uiState.mobileWindowFitEnabled || uiState.mobileWindowFitActive || uiState.remoteFontZoomSteps != 0)) {
             SelectableChipButton(
                 text = "还原全部远端窗口与字号",
                 selected = false,
+                enabled = canWindowFit,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = { controller.restoreAllRemoteWindows() },
             )
@@ -232,7 +238,7 @@ internal fun DisplayManagementSection(
             title = "自适应手机屏幕比例",
             subtitle = "自动创建贴合本机全面屏比例的无黑边专属桌面",
             checked = uiState.phoneAspectVirtualDisplayEnabled,
-            enabled = uiState.capabilities.supportsVirtualDisplay,
+            enabled = uiState.capabilities.supportsVirtualDisplay && canMutate,
             onCheckedChange = { enable ->
                 val (targetW, targetH) = SessionViewportGeometry.computeAdaptiveMobileResolution(
                     screenWidthPx = containerWidthPx.roundToInt().coerceAtLeast(1280),
@@ -261,6 +267,7 @@ internal fun DisplayManagementSection(
                     SelectableChipButton(
                         text = "$pct%",
                         selected = selected,
+                        enabled = canMutate,
                         modifier = Modifier.weight(1f),
                         onClick = { controller.setDisplayDpiScale(activeDisplay.id, pct) },
                     )

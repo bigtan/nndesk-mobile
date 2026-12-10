@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -158,8 +159,7 @@ internal fun ControlCenterQualityAndSecuritySections(
             title = "麦克风语音",
             subtitle = "将手机麦克风实时编码传输至远端电脑",
             checked = uiState.micPassthroughEnabled,
-            enabled = uiState.capabilities.supportsMicPassthrough &&
-                uiState.interactionMode != SessionInteractionMode.VIEW_ONLY,
+            enabled = uiState.capabilities.supportsMicPassthrough && uiState.canMutateRemote,
             onCheckedChange = { wantEnable ->
                 if (!wantEnable) {
                     micPermissionDeniedHint = false
@@ -186,7 +186,7 @@ internal fun ControlCenterQualityAndSecuritySections(
                     .clip(shapes.ctrl)
                     .background(colors.dangerSoft)
                     .border(metrics.hairline, colors.danger.copy(alpha = 0.35f), shapes.ctrl)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(start = 10.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -194,13 +194,11 @@ internal fun ControlCenterQualityAndSecuritySections(
                     text = "未授予录音权限，麦克风未开启",
                     style = typography.xs,
                     color = colors.danger,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(vertical = 8.dp),
                 )
-                Text(
-                    text = "去设置",
-                    style = typography.xs,
-                    color = colors.accent,
+                Box(
                     modifier = Modifier
+                        .defaultMinSize(minWidth = metrics.minTouchTarget, minHeight = metrics.minTouchTarget)
                         .clip(shapes.sm)
                         .clickable(role = Role.Button) {
                             runCatching {
@@ -211,8 +209,11 @@ internal fun ControlCenterQualityAndSecuritySections(
                                 context.startActivity(intent)
                             }
                         }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                )
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = "去设置", style = typography.xs, color = colors.accent)
+                }
             }
         }
 
@@ -220,7 +221,7 @@ internal fun ControlCenterQualityAndSecuritySections(
             title = "被控端静音运行",
             subtitle = "静音远端电脑物理音箱，手机端仍正常播放声音",
             checked = uiState.hostAudioMuted,
-            enabled = uiState.capabilities.supportsHostMute,
+            enabled = uiState.capabilities.supportsHostMute && uiState.canMutateRemote,
             onCheckedChange = { controller.setHostMuted(it) },
         )
 
@@ -228,7 +229,7 @@ internal fun ControlCenterQualityAndSecuritySections(
             title = "被控端防窥黑屏",
             subtitle = "在远端电脑物理屏幕铺设防窥黑幕保护隐私",
             checked = uiState.privacyScreenEnabled,
-            enabled = uiState.capabilities.supportsPrivacyScreen,
+            enabled = uiState.capabilities.supportsPrivacyScreen && uiState.canMutateRemote,
             onCheckedChange = { controller.setPrivacyScreen(it) },
         )
 
@@ -236,6 +237,7 @@ internal fun ControlCenterQualityAndSecuritySections(
             title = "结束自动锁屏",
             subtitle = "断开本次远控时自动锁定被控电脑系统桌面",
             checked = uiState.lockOnDisconnectEnabled,
+            enabled = uiState.canMutateRemote,
             onCheckedChange = { controller.setLockOnDisconnect(it) },
         )
 
@@ -243,7 +245,7 @@ internal fun ControlCenterQualityAndSecuritySections(
             title = "长按震动左键拖拽",
             subtitle = "指针/滚屏模式下按住 300ms 震动后滑动即可拖窗框选",
             checked = longPressDragEnabled,
-            enabled = uiState.interactionMode != SessionInteractionMode.VIEW_ONLY,
+            enabled = uiState.canMutateRemote,
             onCheckedChange = onToggleLongPressDrag,
         )
 
@@ -254,8 +256,7 @@ internal fun ControlCenterQualityAndSecuritySections(
             onCheckedChange = onToggleTelemetryPill,
         )
 
-        val canSendCad = uiState.capabilities.supportsCtrlAltDel &&
-            uiState.interactionMode != SessionInteractionMode.VIEW_ONLY
+        val canSendCad = uiState.capabilities.supportsCtrlAltDel && uiState.canMutateRemote
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -287,6 +288,8 @@ internal fun QuickActionMatrixSection(
     landscapeLocked: Boolean,
     isCanvasZoomed: Boolean,
     supportsTerminal: Boolean,
+    canUseVirtualKeyboard: Boolean = true,
+    canMutateRemote: Boolean = true,
     onVirtualKeyboard: () -> Unit,
     onSyncClipboard: () -> Unit,
     onOpenFileTransfer: () -> Unit,
@@ -298,8 +301,8 @@ internal fun QuickActionMatrixSection(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QuickToolTile(Icons.Outlined.Keyboard, "虚拟键盘", Modifier.weight(1f), onClick = onVirtualKeyboard)
-            QuickToolTile(Icons.Outlined.ContentPaste, "剪贴板同步", Modifier.weight(1f), onClick = onSyncClipboard)
+            QuickToolTile(Icons.Outlined.Keyboard, "虚拟键盘", Modifier.weight(1f), enabled = canUseVirtualKeyboard, onClick = onVirtualKeyboard)
+            QuickToolTile(Icons.Outlined.ContentPaste, "剪贴板同步", Modifier.weight(1f), enabled = canMutateRemote, onClick = onSyncClipboard)
             QuickToolTile(Icons.Outlined.FolderOpen, "文件传输", Modifier.weight(1f), onClick = onOpenFileTransfer)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

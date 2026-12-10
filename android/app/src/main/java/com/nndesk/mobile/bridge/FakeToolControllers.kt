@@ -175,7 +175,7 @@ class FakeTerminalController(
             val c0 = if (r == r0) minOf(startCol, endCol).coerceAtLeast(0) else 0
             val c1 = if (r == r1) maxOf(startCol, endCol).coerceAtMost(rowCells.lastIndex) else rowCells.lastIndex
             if (c0 <= c1 && rowCells.isNotEmpty()) {
-                rowCells.subList(c0, c1 + 1).map { it.ch }.joinToString("").trimEnd()
+                rowCells.subList(c0, c1 + 1).filterNot { it.wideSpacer }.joinToString("") { it.text }.trimEnd()
             } else {
                 ""
             }
@@ -204,7 +204,7 @@ class FakeTerminalController(
         val visible = List(rows) { r ->
             val text = rawLines.getOrNull(r).orEmpty()
             List(cols) { c ->
-                TerminalCellUi(ch = text.getOrElse(c) { ' ' })
+                TerminalCellUi(text = text.getOrNull(c)?.toString() ?: " ")
             }
         }
         val curRow = (rawLines.lastIndex).coerceIn(0, (rows - 1).coerceAtLeast(0))

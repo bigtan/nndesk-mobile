@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
@@ -93,6 +94,8 @@ fun RemoteSessionScreen(
     var ballVerticalFraction by rememberSaveable { mutableFloatStateOf(0.38f) }
     var controlCenterOpen by rememberSaveable { mutableStateOf(false) }
     var keyboardMode by rememberSaveable { mutableStateOf(SessionKeyboardMode.HIDDEN) }
+    var wasSystemImeShown by remember { mutableStateOf(false) }
+    val isImeOpen = WindowInsets.ime.getBottom(density) > 0
     var showTelemetryPill by rememberSaveable { mutableStateOf(true) }
     var showVirtualMousePad by rememberSaveable { mutableStateOf(false) }
     var longPressDragEnabled by rememberSaveable { mutableStateOf(false) }
@@ -104,8 +107,7 @@ fun RemoteSessionScreen(
     val stickyMachine = remember { StickyModifierMachine() }
     var modifierStates by remember { mutableStateOf(stickyMachine.snapshot()) }
 
-    val canSendInput = uiState.phase == SessionLifecyclePhase.STREAMING &&
-        uiState.interactionMode != SessionInteractionMode.VIEW_ONLY
+    val canSendInput = uiState.phase == SessionLifecyclePhase.STREAMING && uiState.canMutateRemote
 
     fun dispatchKeyboardWireCommands(commands: List<KeyboardWireCommand>) {
         if (commands.isEmpty()) return
@@ -129,9 +131,9 @@ fun RemoteSessionScreen(
         },
     )
 
-    // 观看模式自动收起虚拟键盘；切回内置 PC 键盘或隐藏键盘时确保系统 IME 隐藏并归还画布焦点
-    LaunchedEffect(uiState.interactionMode) {
-        if (uiState.interactionMode == SessionInteractionMode.VIEW_ONLY) {
+    // 观看模式或只读授权自动收起虚拟键盘；切回内置 PC 键盘或隐藏键盘时确保系统 IME 隐藏并归还画布焦点
+    LaunchedEffect(uiState.interactionMode, uiState.grantedFullControl) {
+        if (!uiState.canMutateRemote) {
             keyboardMode = SessionKeyboardMode.HIDDEN
         } else if (uiState.interactionMode == SessionInteractionMode.POINTER) {
             cursorU = uiState.cursor.xUnit.coerceIn(0f, 1f)
@@ -140,9 +142,23 @@ fun RemoteSessionScreen(
     }
 
     LaunchedEffect(keyboardMode) {
+        wasSystemImeShown = false
         if (keyboardMode != SessionKeyboardMode.SYSTEM_IME) {
             softwareKeyboardController?.hide()
             runCatching { canvasFocusRequester.requestFocus() }
+        }
+    }
+
+    // 监听系统导航栏「▼」或输入法收起键：IME 由开变关时同步释放粘滞键并归位 HIDDEN，避免扩展栏僵留
+    LaunchedEffect(isImeOpen, keyboardMode) {
+        if (keyboardMode == SessionKeyboardMode.SYSTEM_IME) {
+            if (isImeOpen) {
+                wasSystemImeShown = true
+            } else if (wasSystemImeShown) {
+                wasSystemImeShown = false
+                resetAndReleaseModifiers()
+                keyboardMode = SessionKeyboardMode.HIDDEN
+            }
         }
     }
 
@@ -171,11 +187,7 @@ fun RemoteSessionScreen(
         }
     }
 
-    val effectiveKeyboardMode = if (uiState.interactionMode == SessionInteractionMode.VIEW_ONLY) {
-        SessionKeyboardMode.HIDDEN
-    } else {
-        keyboardMode
-    }
+    val effectiveKeyboardMode = if (!uiState.canMutateRemote) SessionKeyboardMode.HIDDEN else keyboardMode
     val anyOverlayOpen = controlCenterOpen || externalOverlayOpen
 
     BoxWithConstraints(
@@ -189,6 +201,7 @@ fun RemoteSessionScreen(
         SessionWindowFitAutoSyncEffect(
             enabled = uiState.mobileWindowFitEnabled,
             supportsMobileViewportFit = uiState.capabilities.supportsMobileViewportFit,
+            canMutate = uiState.canMutateRemote,
             userOverridden = uiState.mobileWindowFitUserOverridden,
             fullWidthPx = fullWidthPx,
             fullHeightPx = fullHeightPx,
@@ -326,6 +339,7 @@ fun RemoteSessionScreen(
                 // 第 3 层：顶缘状态胶囊（抽屉打开时自动隐藏，彻底消除背景重影）
                 SessionTopStatusOverlay(
                     showTelemetryPill = showTelemetryPill,
+                    grantedFullControl = uiState.grantedFullControl,
                     interactionMode = uiState.interactionMode,
                     phase = uiState.phase,
                     reconnectAttempt = uiState.reconnectAttempt,
@@ -422,6 +436,7 @@ fun RemoteSessionScreen(
             controller = controller,
             onDismiss = { controlCenterOpen = false },
             onOpenVirtualKeyboard = {
+                if (!uiState.grantedFullControl) return@ControlCenterSheet
                 if (uiState.interactionMode == SessionInteractionMode.VIEW_ONLY) {
                     controller.setInteractionMode(SessionInteractionMode.POINTER)
                 }

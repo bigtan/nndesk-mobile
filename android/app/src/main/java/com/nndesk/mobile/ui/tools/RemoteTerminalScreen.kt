@@ -268,10 +268,12 @@ fun RemoteTerminalScreen(
         }
 
         val isTerminalEnabled = activeTab != null && activeTab.alive
+        val appCursorMode = uiState.activeGrid?.isAlternateScreen == true
         TerminalShortcutBar(
             ctrlLatchState = ctrlLatchState,
             keyboardMode = effectiveKeyboardMode,
             enabled = isTerminalEnabled,
+            appCursorMode = appCursorMode,
             onCtrlLatchChanged = { ctrlLatchState = it },
             onSendBytes = controller::sendStdin,
             onToggleKeyboard = {
@@ -296,6 +298,7 @@ fun RemoteTerminalScreen(
                 altLatchState = altLatchState,
                 shiftLatchState = shiftLatchState,
                 enabled = isTerminalEnabled,
+                appCursorMode = appCursorMode,
                 onCtrlLatchChanged = { ctrlLatchState = it },
                 onAltLatchChanged = { altLatchState = it },
                 onShiftLatchChanged = { shiftLatchState = it },
@@ -412,7 +415,7 @@ private fun extractSelectionFromControllerOrGrid(
     val grid = uiState.activeGrid ?: return ""
     return selection.extractText(totalRows = grid.rows) { row ->
         grid.visibleLines.getOrNull(row).orEmpty().map { cell ->
-            TerminalSelectableCell(ch = cell.ch, wideSpacer = cell.wideSpacer)
+            TerminalSelectableCell(text = cell.text, wideSpacer = cell.wideSpacer)
         }
     }
 }

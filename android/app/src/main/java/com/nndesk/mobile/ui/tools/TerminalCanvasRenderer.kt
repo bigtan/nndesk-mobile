@@ -87,8 +87,8 @@ internal fun DrawScope.drawTerminalGridContent(
                 )
             }
 
-            val ch = cell.ch
-            if (ch > ' ') {
+            val glyph = cell.text
+            if (glyph.isNotEmpty() && glyph != " " && glyph.any { it > ' ' }) {
                 val fg = if (cell.dim) fgBase.copy(alpha = 0.68f) else fgBase
                 val cellStyle = baseMonoStyle.copy(
                     color = fg,
@@ -97,7 +97,7 @@ internal fun DrawScope.drawTerminalGridContent(
                 )
                 drawText(
                     textMeasurer = textMeasurer,
-                    text = ch.toString(),
+                    text = glyph,
                     topLeft = Offset(leftX, topY),
                     style = cellStyle,
                     softWrap = false,

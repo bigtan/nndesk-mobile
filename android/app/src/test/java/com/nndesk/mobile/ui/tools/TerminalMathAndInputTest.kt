@@ -95,30 +95,40 @@ class TerminalMathAndInputTest {
         )
         assertEquals(TerminalCellCoord(row = 1, col = 4), startCoord)
 
+        val rocket = "\uD83D\uDE80" // 🚀 完整 UTF-16 代理对
         val rows = listOf(
             listOf(
-                TerminalSelectableCell('你'),
-                TerminalSelectableCell(' ', wideSpacer = true),
-                TerminalSelectableCell('好'),
-                TerminalSelectableCell(' ', wideSpacer = true),
-                TerminalSelectableCell(' '),
+                TerminalSelectableCell("你"),
+                TerminalSelectableCell(" ", wideSpacer = true),
+                TerminalSelectableCell("好"),
+                TerminalSelectableCell(" ", wideSpacer = true),
+                TerminalSelectableCell(rocket),
+                TerminalSelectableCell(" ", wideSpacer = true),
             ),
             listOf(
-                TerminalSelectableCell('l'),
-                TerminalSelectableCell('s'),
-                TerminalSelectableCell(' '),
-                TerminalSelectableCell('-'),
-                TerminalSelectableCell('l'),
+                TerminalSelectableCell("l"),
+                TerminalSelectableCell("s"),
+                TerminalSelectableCell(" "),
+                TerminalSelectableCell("-"),
+                TerminalSelectableCell("l"),
+                TerminalSelectableCell(" "),
             ),
         )
         val selection = TerminalSelectionRange(
-            start = TerminalCellCoord(1, 4),
+            start = TerminalCellCoord(1, 5),
             end = TerminalCellCoord(0, 0),
         )
         assertTrue(selection.isNonEmpty)
         assertTrue(selection.contains(0, 2))
         assertFalse(selection.contains(2, 0))
-        assertEquals("你好\nls -l", selection.extractText(totalRows = 2) { rows[it] })
+        assertEquals("你好$rocket\nls -l", selection.extractText(totalRows = 2) { rows[it] })
+
+        // Alternate Screen (vim/tmux/htop) 下硬件方向键必须输出 SS3 Application Cursor 序列
+        val altCoord = TerminalInputCoordinator()
+        val altUp = altCoord.onKeyEvent(true, false, android.view.KeyEvent.KEYCODE_DPAD_UP, 0, appCursorMode = true)
+        assertArrayEquals("\u001BOA".encodeToByteArray(), altUp.bytesToSend)
+        val normalUp = altCoord.onKeyEvent(true, false, android.view.KeyEvent.KEYCODE_DPAD_UP, 0, appCursorMode = false)
+        assertArrayEquals("\u001B[A".encodeToByteArray(), normalUp.bytesToSend)
     }
 
     /** 验证极客快捷栏各功能键与常用符号生成标准 VT/ANSI 转义字节序列。 */

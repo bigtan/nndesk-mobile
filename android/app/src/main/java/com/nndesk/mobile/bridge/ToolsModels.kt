@@ -21,10 +21,12 @@ sealed interface TerminalColorSpec {
 
 /**
  * 终端网格单个字符单元视图模型。
+ *
+ * 设计原因：使用完整 UTF-16 `String` 承载单个字簇（而非单 `Char`），避免 Emoji 与 Nerd Font 代理对被截断乱码。
  */
 @Immutable
 data class TerminalCellUi(
-    val ch: Char = ' ',
+    val text: String = " ",
     val fg: TerminalColorSpec = TerminalColorSpec.Default,
     val bg: TerminalColorSpec = TerminalColorSpec.Default,
     val bold: Boolean = false,
@@ -72,6 +74,8 @@ data class TerminalGridUiSnapshot(
     val cursor: TerminalCursorUi = TerminalCursorUi(),
     val scrollOffset: Int = 0,
     val scrollbackLen: Int = 0,
+    /** 是否处于备用屏幕（如 `vim`、`tmux`、`htop`），决定方向键走 Application Cursor（SS3）序列。 */
+    val isAlternateScreen: Boolean = false,
 )
 
 /**

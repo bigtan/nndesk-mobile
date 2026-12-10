@@ -221,6 +221,8 @@ data class RemoteSessionUiState(
     val phase: SessionLifecyclePhase = SessionLifecyclePhase.CONNECTING_TRANSPORT,
     val reconnectAttempt: Int = 0,
     val connectedElapsedSecs: Long = 0L,
+    /** 被控端握手是否授予完整操控权限；`false` 表示远端强制只读观看，不可切离 `VIEW_ONLY`。 */
+    val grantedFullControl: Boolean = true,
     val interactionMode: SessionInteractionMode = SessionInteractionMode.POINTER,
     val qualityTier: StreamQualityTier = StreamQualityTier.AUTO,
     val targetFps: Int = 60,
@@ -261,7 +263,16 @@ data class RemoteSessionUiState(
     val linkDiagnosis: LinkDiagnosisUi? = null,
     /** 是否正在执行会话链路诊断。 */
     val linkDiagnosing: Boolean = false,
-)
+) {
+    /**
+     * 当前会话是否允许向远端发起操控或变更。
+     *
+     * 设计原因：必须同时满足「被控端已授予完整操控权限」且「本地未锁定为观看防误触模式」，
+     * 防止只读授权或本地观看模式下触发窗口自适应、分辨率变更、剪贴板推送或键鼠输入。
+     */
+    val canMutateRemote: Boolean
+        get() = grantedFullControl && interactionMode != SessionInteractionMode.VIEW_ONLY
+}
 
 /**
  * USB HID Usage Page 0x07 常用键码与修饰键掩码常量，对齐 `nndesk_protocol::hid::usage`。
