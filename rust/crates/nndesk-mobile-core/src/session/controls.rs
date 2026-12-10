@@ -104,11 +104,10 @@ impl MobileRemoteSession {
             .device_id
             .as_deref()
             .and_then(|raw| parse_device_uuid(raw).ok());
-        let access_mode = if req.initial_interaction_mode == MobileInteractionMode::ViewOnly {
-            AccessMode::ViewOnly
-        } else {
-            AccessMode::FullControl
-        };
+        // 设计关键：客户端「默认操控模式 = 观看模式」属于本端防误触交互护栏，绝不能在握手层请求只读 AccessMode::ViewOnly，
+        // 否则被控端会将整场会话定死为 granted_full_control = false，导致用户进场后永久无法点「解锁操控」。
+        // 真实是否降级为只读会话完全由被控端凭据/宿主策略在握手回包 snap.access_mode 中权威裁决。
+        let access_mode = AccessMode::FullControl;
         let profile = req.quality_preset.into_stream_profile(
             req.target_fps.clamp(15, 120) as u16,
             req.audio_enabled,
@@ -183,7 +182,11 @@ impl MobileRemoteSession {
             service_takeover_in_flight: std::sync::atomic::AtomicBool::new(false),
             reconnect_mutex: tokio::sync::Mutex::new(()),
             mirror: std::sync::Mutex::new(SessionUiMirrorState {
-                interaction_mode: req.initial_interaction_mode,
+                interaction_mode: if crate::types::is_full_control(snap.access_mode) {
+                    req.initial_interaction_mode
+                } else {
+                    MobileInteractionMode::ViewOnly
+                },
                 quality_preset: req.quality_preset,
                 adaptive: AdaptiveDisplayState::with_previous_display(snap.active_display_id),
                 window_fit: MobileWindowFitState::default(),
@@ -254,6 +257,7 @@ impl MobileRemoteSession {
         &self,
         enabled: bool,
     ) -> Result<(), MobileError> {
+        self.ensure_remote_mutation_permitted("切换远端隐私防窥幕布")?;
         let mode = if enabled {
             PrivacyScreenMode::BlackoutCurtain
         } else {
@@ -273,6 +277,7 @@ impl MobileRemoteSession {
         &self,
         action: MobilePowerAction,
     ) -> Result<(), MobileError> {
+        self.ensure_remote_mutation_permitted("执行远端电源或安全指令")?;
         if action == MobilePowerAction::SendCtrlAltDel {
             let _ = self
                 .send_raw_control(ControlMessage::PowerAction(
@@ -297,6 +302,7 @@ impl MobileRemoteSession {
         if text.is_empty() {
             return Ok(());
         }
+        self.ensure_remote_mutation_permitted("向远端同步剪贴板")?;
         self.send_raw_control(ControlMessage::ClipboardUpdate(ClipboardPayload::Text(
             text,
         )))

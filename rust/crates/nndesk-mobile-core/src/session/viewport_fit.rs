@@ -181,6 +181,9 @@ impl MobileRemoteSession {
     }
 
     /// 开关或更新原物理屏「单窗就地自适应」画布尺寸（发送失败自动回滚本地镜像态，杜绝 UI 与远端失同步）。
+    ///
+    /// 约束：开启或同步新视口尺寸（`enabled == true`）要求当前不处于「观看模式」（防止观看模式下转屏改动远端窗口）；
+    /// 关闭还原（`enabled == false`）只要拥有 `full_control` 即可放行，避免切入观看模式后无法还原已调整的窗口。
     pub(crate) async fn set_mobile_window_fit_inner(
         &self,
         enabled: bool,
@@ -189,6 +192,9 @@ impl MobileRemoteSession {
         device_pixel_ratio_x100: i32,
         is_tablet: bool,
     ) -> Result<(), MobileError> {
+        if enabled {
+            self.ensure_remote_mutation_permitted("调整单窗就地自适应视口")?;
+        }
         self.ensure_window_fit_supported_and_permitted().await?;
         let (prev_state, params) = {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());
@@ -219,6 +225,7 @@ impl MobileRemoteSession {
         &self,
         delta: i32,
     ) -> Result<(), MobileError> {
+        self.ensure_remote_mutation_permitted("调整远端窗口字号缩放")?;
         self.ensure_window_fit_supported_and_permitted().await?;
         let (prev_state, params) = {
             let mut guard = self.mirror.lock().unwrap_or_else(|p| p.into_inner());

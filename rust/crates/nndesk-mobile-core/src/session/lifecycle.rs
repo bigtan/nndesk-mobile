@@ -181,6 +181,29 @@ impl MobileRemoteSession {
         snap.phase == SessionPhase::Streaming && is_full_control(snap.access_mode)
     }
 
+    /// 检查当前是否允许改变被控端状态（既要求服务端授予完整控制权，也要求本端未处于「观看模式」防误触锁）。
+    pub(crate) fn ensure_remote_mutation_permitted(
+        &self,
+        action_desc: &str,
+    ) -> Result<(), MobileError> {
+        if !is_full_control(self.orchestrator.snapshot().access_mode) {
+            return Err(MobileError::PermissionDenied {
+                reason: format!("当前远控会话处于只读观看授权，无法{action_desc}"),
+            });
+        }
+        let mode = self
+            .mirror
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .interaction_mode;
+        if mode == MobileInteractionMode::ViewOnly {
+            return Err(MobileError::PermissionDenied {
+                reason: format!("当前处于观看模式，请先解锁操控模式后再{action_desc}"),
+            });
+        }
+        Ok(())
+    }
+
     /// 推送最新会话快照至外层监听器（先在锁外构造快照，严防跨 FFI 重入死锁）。
     pub(crate) fn emit_snapshot_changed(&self) {
         let snap = self.build_snapshot();
@@ -341,16 +364,12 @@ impl MobileRemoteSession {
         query_remote_apps_v2_over_transport(transport.as_ref(), &self.rpc_hub).await
     }
 
-    /// 在活跃远控会话上一键拉起远端电脑指定桌面应用（要求拥有完整控制权限）。
+    /// 在活跃远控会话上一键拉起远端电脑指定桌面应用（要求拥有完整控制权限且非观看模式）。
     pub(crate) async fn launch_remote_app_inner(
         &self,
         app: MobileRemoteAppItem,
     ) -> Result<(), MobileError> {
-        if !is_full_control(self.orchestrator.snapshot().access_mode) {
-            return Err(MobileError::PermissionDenied {
-                reason: "当前远控会话处于只读观看授权，无法启动远端电脑应用".to_owned(),
-            });
-        }
+        self.ensure_remote_mutation_permitted("启动远端电脑应用")?;
         let transport = self
             .orchestrator
             .active_transport()

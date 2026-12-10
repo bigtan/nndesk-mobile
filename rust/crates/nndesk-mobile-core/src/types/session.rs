@@ -186,12 +186,57 @@ pub struct MobileDisplayItem {
     pub dpi_scale_percent: i32,
 }
 
+/// 将底层操作系统原始显示器设备名（如 Windows GDI `\\.\DISPLAY1`）清洗为人性化可读名称。
+///
+/// 设计原因与约束：
+/// - Windows 枚举物理屏常返回 `\\.\DISPLAY1` 或 `DISPLAY2`，直接暴露给移动端抽屉既生硬又挤占宽度；
+/// - 统一在跨语言 `MobileDisplayItem::from` 入口转换为 `显示器 1`（保留可能附带的括号型号后缀），
+///   使 Android 与 iOS 控制中心零重复代码共享美观一致的屏幕标题；
+/// - macOS / Linux 已具可读性的名称（如 `Built-in Retina Display`）原样保留。
+pub fn format_humane_display_name(raw_name: &str, id: u16, is_virtual: bool) -> String {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return if is_virtual {
+            format!("虚拟显示器 {}", u32::from(id) + 1)
+        } else {
+            format!("显示器 {}", u32::from(id) + 1)
+        };
+    }
+    let stripped = trimmed
+        .strip_prefix(r"\\.\")
+        .or_else(|| trimmed.strip_prefix("//./"))
+        .unwrap_or(trimmed);
+    if stripped
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"DISPLAY"))
+    {
+        let after = &stripped[7..];
+        let digit_len = after.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digit_len > 0 {
+            let num = &after[..digit_len];
+            let tail = after[digit_len..].trim();
+            let prefix = if is_virtual {
+                "虚拟显示器"
+            } else {
+                "显示器"
+            };
+            return if tail.is_empty() {
+                format!("{prefix} {num}")
+            } else {
+                format!("{prefix} {num} {tail}")
+            };
+        }
+    }
+    trimmed.to_owned()
+}
+
 impl From<&DisplayDescriptor> for MobileDisplayItem {
-    /// 从协议层 `DisplayDescriptor` 转换。
+    /// 从协议层 `DisplayDescriptor` 转换，自动清洗 Windows GDI 设备路径前缀。
     fn from(d: &DisplayDescriptor) -> Self {
         Self {
             id: i32::from(d.id),
-            name: d.name.clone(),
+            name: format_humane_display_name(&d.name, d.id, d.is_virtual),
             model_name: d.model_name.clone(),
             width: d.width as i32,
             height: d.height as i32,
