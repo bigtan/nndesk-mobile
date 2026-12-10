@@ -102,10 +102,9 @@ impl MobileRemoteSession {
         self.build_snapshot()
     }
 
-    /// 切换操控模式：
-    /// - 若被控端握手仅授予只读观看权限（`!is_full_control`），拒绝切离 `ViewOnly` 并回推权威快照；
-    /// - 切至观看模式时无条件立即发送 `ReleaseAllModifiers`。
+    /// 切换操控模式；切至观看模式时无条件立即发送 `ReleaseAllModifiers`。
     pub fn set_control_interaction_mode(&self, mode: MobileInteractionMode) {
+        // 若被控端握手仅授予只读观看权限（!is_full_control），拒绝切离 ViewOnly 并回推权威快照。
         let granted = crate::types::is_full_control(self.orchestrator.snapshot().access_mode);
         if !granted && mode != MobileInteractionMode::ViewOnly {
             self.emit_snapshot_changed();
