@@ -22,7 +22,7 @@ extension RemoteSessionStore {
             state: next,
             cursorNormalized: localCursorNormalized
         )
-        viewport = next
+        updateViewportIfChanged(next)
     }
 
     public func handlePinchZoom(scaleDelta: Double, focalPoint: ViewportPoint) {
@@ -35,7 +35,7 @@ extension RemoteSessionStore {
             state: next,
             cursorNormalized: localCursorNormalized
         )
-        viewport = next
+        updateViewportIfChanged(next)
     }
 
     public func handlePanOrTwoFingerScroll(deltaX: Double, deltaY: Double, pointerCount: Int) {
@@ -54,7 +54,7 @@ extension RemoteSessionStore {
             )
             applyGestureOutputs(outputs)
         } else {
-            viewport = SessionViewportMath.applyPan(state: viewport, deltaX: deltaX, deltaY: deltaY)
+            updateViewportIfChanged(SessionViewportMath.applyPan(state: viewport, deltaX: deltaX, deltaY: deltaY))
         }
     }
 
@@ -63,9 +63,11 @@ extension RemoteSessionStore {
         next.scale = 1.0
         next.panX = 0
         next.panY = 0
-        viewport = SessionViewportMath.followCursorForKeyboardAvoidance(
-            state: next,
-            cursorNormalized: localCursorNormalized
+        updateViewportIfChanged(
+            SessionViewportMath.followCursorForKeyboardAvoidance(
+                state: next,
+                cursorNormalized: localCursorNormalized
+            )
         )
     }
 
@@ -88,13 +90,18 @@ extension RemoteSessionStore {
 
         let du = Float(dxPts / rect.width)
         let dv = Float(dyPts / rect.height)
-        localCursorNormalized = NormalizedPoint(
+        let nextNorm = NormalizedPoint(
             x: localCursorNormalized.x + du,
             y: localCursorNormalized.y + dv
         )
-        viewport = SessionViewportMath.followCursorInVisibleViewport(
-            state: viewport,
-            cursorNormalized: localCursorNormalized
+        if localCursorNormalized != nextNorm {
+            localCursorNormalized = nextNorm
+        }
+        updateViewportIfChanged(
+            SessionViewportMath.followCursorInVisibleViewport(
+                state: viewport,
+                cursorNormalized: localCursorNormalized
+            )
         )
         client?.sendMouseMoveUnit(
             displayId: snapshot.activeDisplayId,
@@ -107,10 +114,14 @@ extension RemoteSessionStore {
         guard snapshot.interactionMode != .viewOnly,
               let norm = SessionViewportMath.viewPointToNormalized(state: viewport, point: viewPoint)
         else { return }
-        localCursorNormalized = norm
-        viewport = SessionViewportMath.followCursorForKeyboardAvoidance(
-            state: viewport,
-            cursorNormalized: norm
+        if localCursorNormalized != norm {
+            localCursorNormalized = norm
+        }
+        updateViewportIfChanged(
+            SessionViewportMath.followCursorForKeyboardAvoidance(
+                state: viewport,
+                cursorNormalized: norm
+            )
         )
         client?.sendMouseMoveUnit(displayId: snapshot.activeDisplayId, xUnit: norm.x, yUnit: norm.y)
     }
@@ -133,7 +144,7 @@ extension RemoteSessionStore {
             yUnit: targetNorm.y
         )
         dispatchKeyboardWireCommands(stickyMachine.onPointerClickCompleted())
-        stickyModifiers = stickyMachine.snapshot
+        updateStickyModifiersIfChanged(stickyMachine.snapshot)
     }
 
     public func doubleClickMouse(at viewPoint: ViewportPoint? = nil) {
@@ -175,10 +186,17 @@ extension RemoteSessionStore {
         next.videoWidth = width
         next.videoHeight = height
         next = SessionViewportMath.clampPanBounds(state: next)
-        viewport = SessionViewportMath.followCursorForKeyboardAvoidance(
-            state: next,
-            cursorNormalized: localCursorNormalized
+        updateViewportIfChanged(
+            SessionViewportMath.followCursorForKeyboardAvoidance(
+                state: next,
+                cursorNormalized: localCursorNormalized
+            )
         )
+    }
+
+    func updateViewportIfChanged(_ next: SessionViewportState) {
+        guard viewport != next else { return }
+        viewport = next
     }
 
     func resolveTargetNormalized(viewPoint: ViewportPoint?) -> NormalizedPoint {

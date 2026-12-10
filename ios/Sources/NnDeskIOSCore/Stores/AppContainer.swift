@@ -86,11 +86,11 @@ public final class AppContainer {
     public let fileTransferStore: FileTransferStore
     public let portForwardStore: PortForwardStore
 
-    private var backend: (any MobileBackendProtocol)?
-    private let backendFactory: (@Sendable () throws -> any MobileBackendProtocol)?
-    private let networkObserver: (any NetworkPathObserverProtocol)?
-    private var toastDismissTask: Task<Void, Never>?
-    private var isBootstrapping: Bool = false
+    @ObservationIgnored private var backend: (any MobileBackendProtocol)?
+    @ObservationIgnored private let backendFactory: (@Sendable () throws -> any MobileBackendProtocol)?
+    @ObservationIgnored private let networkObserver: (any NetworkPathObserverProtocol)?
+    @ObservationIgnored private var toastDismissTask: Task<Void, Never>?
+    @ObservationIgnored private var isBootstrapping: Bool = false
 
     public var hasActiveSession: Bool {
         sessionStore.snapshot.phase.isActiveOrConnecting
@@ -159,21 +159,9 @@ public final class AppContainer {
                 .appendingPathComponent("nnDesk", isDirectory: true)
             let cachesBase = try fm.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 .appendingPathComponent("nnDesk", isDirectory: true)
-            return try LiveRustMobileBackend(
-                filesDir: appSupportBase.path,
-                cacheDir: cachesBase.path,
-                deviceName: deviceName,
-                masterKeyStorage: masterKeyProvider
-            )
+            return try LiveRustMobileBackend(filesDir: appSupportBase.path, cacheDir: cachesBase.path, deviceName: deviceName, masterKeyStorage: masterKeyProvider)
         }
-        return AppContainer(
-            backendFactory: factory,
-            videoRenderer: videoRenderer,
-            audioEngine: audioEngine,
-            fileStreamBridge: resolvedBridge,
-            networkObserver: networkObserver,
-            bonjourBrowser: bonjourBrowser
-        )
+        return AppContainer(backendFactory: factory, videoRenderer: videoRenderer, audioEngine: audioEngine, fileStreamBridge: resolvedBridge, networkObserver: networkObserver, bonjourBrowser: bonjourBrowser)
     }
 
     /// 在后台高优线程执行共享内核冷启动初始化，完成后自动装配五大 Store 并清理超期暂存文件。

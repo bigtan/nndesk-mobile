@@ -25,11 +25,11 @@ public final class FileTransferStore {
     public private(set) var transfers: [FileTransferTaskItem] = []
     public private(set) var errorMessage: String?
 
-    private var rawEntries: [RemoteFileEntry] = []
-    private var stagedUploadPathsByTransferId: [String: String] = [:]
-    private var backend: (any MobileBackendProtocol)?
-    private var client: (any FileTransferClientProtocol)?
-    private let fileStreamBridge: any FileImportExportBridgeProtocol
+    @ObservationIgnored private var rawEntries: [RemoteFileEntry] = []
+    @ObservationIgnored private var stagedUploadPathsByTransferId: [String: String] = [:]
+    @ObservationIgnored private var backend: (any MobileBackendProtocol)?
+    @ObservationIgnored private var client: (any FileTransferClientProtocol)?
+    @ObservationIgnored private let fileStreamBridge: any FileImportExportBridgeProtocol
 
     public var activeTransferCount: Int {
         transfers.filter(\.state.isActive).count

@@ -432,7 +432,12 @@ public struct SessionKeyInputView: UIViewRepresentable {
                 }
             }
         } else if !isFirstResponderDesired && uiView.isFirstResponder {
-            _ = uiView.resignFirstResponder()
+            DispatchQueue.main.async { [weak uiView] in
+                MainActor.assumeIsolated {
+                    guard let uiView, !uiView.isFirstResponderDesired, uiView.isFirstResponder else { return }
+                    _ = uiView.resignFirstResponder()
+                }
+            }
         }
     }
 

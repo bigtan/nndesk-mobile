@@ -1,5 +1,6 @@
 // @author kongweiguang
 
+import Observation
 import XCTest
 @testable import NnDeskIOSCore
 
@@ -280,5 +281,36 @@ final class AuditRoundFixesTests: XCTestCase {
         )
         let reloaded = backend2.loadSettings()
         XCTAssertEqual(reloaded.defaultInteractionMode, .touchScroll, "重启进程后默认操控模式必须恢复为 .touchScroll")
+    }
+
+    // MARK: - 6. @Observable 同步观察防自激回归（UIViewRepresentable.updateUIView 绑定钩子与幂等赋值零重入）
+
+    @MainActor
+    func testObservationTrackingDoesNotSelfTriggerOnHookBindingAndIdempotentWrites() {
+        final class ChangeFlag: @unchecked Sendable {
+            var count = 0
+        }
+
+        let store = RemoteSessionStore(backend: MockMobileBackend())
+        store.updateViewportGeometry(size: ViewportSize(width: 844, height: 390), bottomOccludedPts: 0)
+        let flag = ChangeFlag()
+        let token = UUID()
+
+        withObservationTracking {
+            // 模拟 SwiftUI PlatformViewChild.updateValue() 在观察域内读取可观察属性并执行钩子注册、解绑与幂等更新
+            _ = store.snapshot.interactionMode
+            _ = store.viewport
+            _ = store.stickyModifiers
+            store.bindHardwareKeyReleaseHook(token: token) {}
+            store.bindMomentumBrakeHook(token: token) {}
+            store.bindHardwareKeyReleaseHook(token: token) {}
+            store.releaseHardwareModifiersImmediately()
+            store.updateViewportGeometry(size: ViewportSize(width: 844, height: 390), bottomOccludedPts: 0)
+            store.unbindHardwareKeyReleaseHook(token: token)
+        } onChange: {
+            flag.count += 1
+        }
+
+        XCTAssertEqual(flag.count, 0, "updateUIView 观察域内注册/解绑内部钩子或幂等写入不得触发 @Observable 自激重绘循环")
     }
 }

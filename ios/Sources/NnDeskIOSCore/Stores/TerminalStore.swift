@@ -26,12 +26,12 @@ public final class TerminalStore {
     public private(set) var imeMarkedText: String?
     public private(set) var selection: TerminalTextSelection?
 
-    private var backend: (any MobileBackendProtocol)?
-    private var client: (any TerminalClientProtocol)?
-    private var stickyMachine = StickyModifierMachine()
-    private var inputArbiter = TerminalInputArbiter()
-    private var resizeDebounceTask: Task<Void, Never>?
-    private var lastRequestedSize: (rows: Int32, cols: Int32) = (24, 80)
+    @ObservationIgnored private var backend: (any MobileBackendProtocol)?
+    @ObservationIgnored private var client: (any TerminalClientProtocol)?
+    @ObservationIgnored private var stickyMachine = StickyModifierMachine()
+    @ObservationIgnored private var inputArbiter = TerminalInputArbiter()
+    @ObservationIgnored private var resizeDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var lastRequestedSize: (rows: Int32, cols: Int32) = (24, 80)
 
     public init(backend: (any MobileBackendProtocol)?) {
         self.backend = backend

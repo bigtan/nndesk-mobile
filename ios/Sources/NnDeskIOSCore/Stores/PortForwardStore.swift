@@ -21,8 +21,8 @@ public final class PortForwardStore {
     public private(set) var validation: PortForwardFormValidation = PortForwardFormValidation()
     public private(set) var errorMessage: String?
 
-    private var backend: (any MobileBackendProtocol)?
-    private var client: (any PortForwardClientProtocol)?
+    @ObservationIgnored private var backend: (any MobileBackendProtocol)?
+    @ObservationIgnored private var client: (any PortForwardClientProtocol)?
 
     public init(backend: (any MobileBackendProtocol)?) {
         self.backend = backend

@@ -216,7 +216,7 @@ extension TouchGestureHostUIView {
     /// 设计原因与约束：
     /// - 覆盖 `GCKeyboard`（`hardwareKeyboardTracker.pressedHidUsages`）与 `UIPresses`（`pressedResponderHidUsages`）双通道；
     /// - 以 `isReleasingHardwareKeys` 重入守卫消除与 `RemoteSessionStore.releaseAllModifiersAndLocks()` 双向联动时的递归。
-    func releaseAllTrackedHardwareKeys(notifyStoreModifiers: Bool) {
+    func releaseAllTrackedHardwareKeys(notifyStoreModifiers: Bool, deferStoreMutation: Bool = false) {
         guard !isReleasingHardwareKeys else { return }
         isReleasingHardwareKeys = true
         defer { isReleasingHardwareKeys = false }
@@ -236,7 +236,14 @@ extension TouchGestureHostUIView {
         }
 
         if notifyStoreModifiers || hadGCKeys || !responderKeyUps.isEmpty {
-            store?.releaseHardwareModifiersImmediately()
+            if deferStoreMutation {
+                let targetStore = store
+                Task { @MainActor in
+                    targetStore?.releaseHardwareModifiersImmediately()
+                }
+            } else {
+                store?.releaseHardwareModifiersImmediately()
+            }
         }
     }
 

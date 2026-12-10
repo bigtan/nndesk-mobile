@@ -52,35 +52,35 @@ public final class RemoteSessionStore {
     /// 会话链路诊断最近一次失败说明。
     public internal(set) var linkDiagnosisError: String?
     /// 串行化单窗自适应、远端字号缩放与窗口还原指令的 FIFO 尾链任务（防止连续快点 `A+` / `100%` 在异步 FFI 挂起期间乱序到达）。
-    var lastWindowFitControlTask: Task<Void, Never>?
+    @ObservationIgnored var lastWindowFitControlTask: Task<Void, Never>?
     /// 手机旋转或分屏容器净尺寸变化触发单窗自适应重同步的 `120ms` 防抖任务。
-    var windowFitResizeDebounceTask: Task<Void, Never>?
+    @ObservationIgnored var windowFitResizeDebounceTask: Task<Void, Never>?
     /// 最近一次已向被控端同步成功的单窗自适应净画布尺寸（pt），用于过滤软键盘开合与微抖动重复发包。
-    public internal(set) var lastSyncedWindowFitSizePt: (width: Int32, height: Int32)?
+    @ObservationIgnored public internal(set) var lastSyncedWindowFitSizePt: (width: Int32, height: Int32)?
 
-    public let videoRenderer: any VideoRendererEngineProtocol
-    public let audioEngine: any AudioSessionEngineProtocol
+    @ObservationIgnored public let videoRenderer: any VideoRendererEngineProtocol
+    @ObservationIgnored public let audioEngine: any AudioSessionEngineProtocol
 
-    var onToast: ((String, ToastStyle) -> Void)?
+    @ObservationIgnored var onToast: ((String, ToastStyle) -> Void)?
     /// 远端电脑推送剪贴板文本时的写入协调回调（写入系统粘贴板不触发 iOS 粘贴隐私横幅）。
-    public var onRemoteClipboardReceived: ((String) -> Void)?
-    var backend: (any MobileBackendProtocol)?
-    var client: (any RemoteSessionClientProtocol)?
-    var lastConnectRequest: SessionConnectRequest?
+    @ObservationIgnored public var onRemoteClipboardReceived: ((String) -> Void)?
+    @ObservationIgnored var backend: (any MobileBackendProtocol)?
+    @ObservationIgnored var client: (any RemoteSessionClientProtocol)?
+    @ObservationIgnored var lastConnectRequest: SessionConnectRequest?
     /// 单调递增的连接代次守卫：防止建连握手或断线重连期间用户点击「取消」或切换设备后迟到结果劫持会话状态与音频。
-    var connectGeneration: UInt64 = 0
+    @ObservationIgnored var connectGeneration: UInt64 = 0
     /// 提权请求等待远端 `SystemControlAck` 回执的超时自动复位任务（防按钮永久卡在「等待确认…」）。
-    var inputElevationTimeoutTask: Task<Void, Never>?
+    @ObservationIgnored var inputElevationTimeoutTask: Task<Void, Never>?
     /// 提权请求未收到回执时的自动复位超时时长（默认 30 秒，供单元测试注入短超时）。
-    var inputElevationTimeoutDuration: Duration = .seconds(30)
+    @ObservationIgnored var inputElevationTimeoutDuration: Duration = .seconds(30)
     /// 按视图实例 `UUID` 注册的外接物理键盘已按下键排空回调（失焦/开抽屉/切观看模式/退后台同步触发）。
-    var hardwareKeyReleaseHooks: [UUID: @MainActor () -> Void] = [:]
+    @ObservationIgnored var hardwareKeyReleaseHooks: [UUID: @MainActor () -> Void] = [:]
     /// 按视图实例 `UUID` 注册的 `CADisplayLink` 惯性滚屏急停钩子（转屏/弹内置键盘/开抽屉/切模式同步刹停）。
-    var momentumBrakeHooks: [UUID: @MainActor () -> Void] = [:]
+    @ObservationIgnored var momentumBrakeHooks: [UUID: @MainActor () -> Void] = [:]
 
-    var gestureMachine = PointerGestureMachine()
-    var stickyMachine = StickyModifierMachine()
-    var imeArbiter = ImeInputArbiter()
+    @ObservationIgnored var gestureMachine = PointerGestureMachine()
+    @ObservationIgnored var stickyMachine = StickyModifierMachine()
+    @ObservationIgnored var imeArbiter = ImeInputArbiter()
 
     public var activeSessionHandle: Int64? {
         client?.nativeHandle()

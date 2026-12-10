@@ -24,15 +24,16 @@ extension RemoteSessionStore {
     public func setKeyboardMode(_ mode: SessionKeyboardMode) {
         if mode != keyboardMode {
             brakeActiveMomentum()
+            if mode == .hidden {
+                imeArbiter.unmarkText()
+                if imeMarkedText != nil { imeMarkedText = nil }
+            }
+            keyboardMode = mode
         }
-        if mode == .hidden {
-            imeArbiter.unmarkText()
-            imeMarkedText = nil
-        }
-        keyboardMode = mode
     }
 
     public func setPcKeyboardPage(_ page: PcKeyboardPage) {
+        guard pcKeyboardPage != page else { return }
         pcKeyboardPage = page
     }
 
@@ -48,28 +49,30 @@ extension RemoteSessionStore {
                 self?.capsLockOn.toggle()
             }
         )
-        stickyModifiers = stickyMachine.snapshot
+        updateStickyModifiersIfChanged(stickyMachine.snapshot)
         dispatchKeyboardWireCommands(cmds)
     }
 
     public func tapModifier(_ mod: SessionModifierKey) {
         guard snapshot.interactionMode != .viewOnly else { return }
         let cmds = stickyMachine.onModifierTap(mod, nowMs: Self.monotonicNowMs())
-        stickyModifiers = stickyMachine.snapshot
+        updateStickyModifiersIfChanged(stickyMachine.snapshot)
         dispatchKeyboardWireCommands(cmds)
     }
 
     public func tapShortcutCombo(_ hidUsages: [Int32]) {
         guard snapshot.interactionMode != .viewOnly, !hidUsages.isEmpty else { return }
         let releaseCmds = stickyMachine.onPointerClickCompleted()
-        stickyModifiers = stickyMachine.snapshot
+        updateStickyModifiersIfChanged(stickyMachine.snapshot)
         dispatchKeyboardWireCommands(releaseCmds)
         client?.sendKeyCombo(hidUsages: hidUsages)
     }
 
     public func setImeMarkedText(_ text: String?) {
         imeArbiter.updateMarkedText(text)
-        imeMarkedText = imeArbiter.markedText
+        if imeMarkedText != imeArbiter.markedText {
+            imeMarkedText = imeArbiter.markedText
+        }
     }
 
     public func commitImeText(_ text: String) {
@@ -79,8 +82,10 @@ extension RemoteSessionStore {
             stickyMachine: &stickyMachine,
             nowMs: Self.monotonicNowMs()
         )
-        imeMarkedText = imeArbiter.markedText
-        stickyModifiers = stickyMachine.snapshot
+        if imeMarkedText != imeArbiter.markedText {
+            imeMarkedText = imeArbiter.markedText
+        }
+        updateStickyModifiersIfChanged(stickyMachine.snapshot)
 
         for item in submissions {
             switch item {
@@ -95,7 +100,7 @@ extension RemoteSessionStore {
     public func sendBackspaceKey() {
         guard snapshot.interactionMode != .viewOnly else { return }
         let cmds = imeArbiter.handleDeleteBackward(stickyMachine: &stickyMachine)
-        stickyModifiers = stickyMachine.snapshot
+        updateStickyModifiersIfChanged(stickyMachine.snapshot)
         dispatchKeyboardWireCommands(cmds)
     }
 
@@ -117,7 +122,7 @@ extension RemoteSessionStore {
     /// 立即清空本地粘滞修饰键并向远端下发 `releaseAllModifiers()`（供外接物理键盘失焦排空普通键 `keyUp` 后联动调用）。
     public func releaseHardwareModifiersImmediately() {
         let cmds = stickyMachine.forceReleaseAll()
-        stickyModifiers = stickyMachine.snapshot
+        updateStickyModifiersIfChanged(stickyMachine.snapshot)
         dispatchKeyboardWireCommands(cmds)
     }
 
@@ -140,10 +145,15 @@ extension RemoteSessionStore {
             )
         }
         let cmds = stickyMachine.forceReleaseAll()
-        stickyModifiers = stickyMachine.snapshot
+        updateStickyModifiersIfChanged(stickyMachine.snapshot)
         imeArbiter.unmarkText()
-        imeMarkedText = nil
+        if imeMarkedText != nil { imeMarkedText = nil }
         dispatchKeyboardWireCommands(cmds)
+    }
+
+    func updateStickyModifiersIfChanged(_ next: StickyModifierSnapshot) {
+        guard stickyModifiers != next else { return }
+        stickyModifiers = next
     }
 
     // MARK: - 控制中心全量实时控制开关
@@ -402,7 +412,7 @@ extension RemoteSessionStore {
             case .pinchZoom(let delta, let focal):
                 handlePinchZoom(scaleDelta: delta, focalPoint: focal)
             case .panViewport(let dx, let dy):
-                viewport = SessionViewportMath.applyPan(state: viewport, deltaX: dx, deltaY: dy)
+                updateViewportIfChanged(SessionViewportMath.applyPan(state: viewport, deltaX: dx, deltaY: dy))
             case .triggerHapticLongPress, .triggerHapticDragLock, .momentumLaunched:
                 break
             }

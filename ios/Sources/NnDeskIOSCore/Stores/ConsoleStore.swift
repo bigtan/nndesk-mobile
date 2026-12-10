@@ -47,10 +47,10 @@ public final class ConsoleStore {
         return "0.1.2"
     }()
 
-    var onToast: ((String, ToastStyle) -> Void)?
-    var backend: (any MobileBackendProtocol)?
-    var bonjourBrowser: (any BonjourPeerBrowserProtocol)?
-    var customQuickAppsStorageURL: URL?
+    @ObservationIgnored var onToast: ((String, ToastStyle) -> Void)?
+    @ObservationIgnored var backend: (any MobileBackendProtocol)?
+    @ObservationIgnored var bonjourBrowser: (any BonjourPeerBrowserProtocol)?
+    @ObservationIgnored var customQuickAppsStorageURL: URL?
 
     /// 已保存或同账号同步的受控电脑列表（收藏置顶 -> 在线优先）。
     public var savedDevices: [DeviceItem] {

@@ -432,20 +432,14 @@ public struct TerminalKeyInputView: UIViewRepresentable {
     public let onFocusStateChanged: (Bool) -> Void
 
     public init(
-        isFirstResponderDesired: Bool,
-        isDarkAppearance: Bool = true,
-        onCommitText: @escaping (String) -> Void,
-        onMarkedTextChanged: @escaping (String?) -> Void,
-        onBackspace: @escaping () -> Void,
-        onSendRawBytes: @escaping (Data) -> Void,
+        isFirstResponderDesired: Bool, isDarkAppearance: Bool = true,
+        onCommitText: @escaping (String) -> Void, onMarkedTextChanged: @escaping (String?) -> Void,
+        onBackspace: @escaping () -> Void, onSendRawBytes: @escaping (Data) -> Void,
         onFocusStateChanged: @escaping (Bool) -> Void = { _ in }
     ) {
-        self.isFirstResponderDesired = isFirstResponderDesired
-        self.isDarkAppearance = isDarkAppearance
-        self.onCommitText = onCommitText
-        self.onMarkedTextChanged = onMarkedTextChanged
-        self.onBackspace = onBackspace
-        self.onSendRawBytes = onSendRawBytes
+        self.isFirstResponderDesired = isFirstResponderDesired; self.isDarkAppearance = isDarkAppearance
+        self.onCommitText = onCommitText; self.onMarkedTextChanged = onMarkedTextChanged
+        self.onBackspace = onBackspace; self.onSendRawBytes = onSendRawBytes
         self.onFocusStateChanged = onFocusStateChanged
     }
 
@@ -462,15 +456,17 @@ public struct TerminalKeyInputView: UIViewRepresentable {
         uiView.isFirstResponderDesired = isFirstResponderDesired
         bindCallbacks(to: uiView)
 
-        if isFirstResponderDesired && !uiView.isFirstResponder {
+        if isFirstResponderDesired != uiView.isFirstResponder {
             DispatchQueue.main.async { [weak uiView] in
                 MainActor.assumeIsolated {
-                    guard let uiView, uiView.window != nil, uiView.isFirstResponderDesired, !uiView.isFirstResponder else { return }
-                    _ = uiView.becomeFirstResponder()
+                    guard let uiView else { return }
+                    if uiView.isFirstResponderDesired, uiView.window != nil, !uiView.isFirstResponder {
+                        _ = uiView.becomeFirstResponder()
+                    } else if !uiView.isFirstResponderDesired, uiView.isFirstResponder {
+                        _ = uiView.resignFirstResponder()
+                    }
                 }
             }
-        } else if !isFirstResponderDesired && uiView.isFirstResponder {
-            _ = uiView.resignFirstResponder()
         }
     }
 

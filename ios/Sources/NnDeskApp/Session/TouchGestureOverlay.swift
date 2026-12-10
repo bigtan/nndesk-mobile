@@ -24,6 +24,7 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
     static var activeGCKeyboardOwnerToken: UUID?
 
     public var store: RemoteSessionStore?
+    private weak var hookedStore: RemoteSessionStore?
     /// 当前视图实例唯一令牌（与 `hardwareKeyboardTracker.ownerToken` 一致）。
     public var instanceToken: UUID { hardwareKeyboardTracker.ownerToken }
     /// 当前已按下且未释放的非修饰普通物理键集合（只读暴露供调试与测试核验）。
@@ -35,7 +36,7 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
         didSet {
             if oldValue && !isFirstResponderDesired {
                 stopMomentumCoasting()
-                releaseAllTrackedHardwareKeys(notifyStoreModifiers: true)
+                releaseAllTrackedHardwareKeys(notifyStoreModifiers: true, deferStoreMutation: true)
             }
         }
     }
@@ -144,8 +145,28 @@ public final class TouchGestureHostUIView: UIView, UIPointerInteractionDelegate 
         }
     }
 
+    /// 仅在首次挂载或 `store` 实例切换时单次注册钩子（绝不在每次 `updateUIView` 重复写入字典或分配闭包）。
+    func attachStoreIfNeeded(_ nextStore: RemoteSessionStore) {
+        if let prev = hookedStore, prev !== nextStore {
+            prev.unbindHardwareKeyReleaseHook(token: instanceToken)
+            hookedStore = nil
+        }
+        store = nextStore
+        guard hookedStore !== nextStore else { return }
+        hookedStore = nextStore
+        nextStore.bindHardwareKeyReleaseHook(token: instanceToken) { [weak self] in
+            self?.stopMomentumCoasting()
+            self?.releaseAllTrackedHardwareKeys(notifyStoreModifiers: false)
+        }
+        nextStore.bindMomentumBrakeHook(token: instanceToken) { [weak self] in
+            self?.stopMomentumCoasting()
+        }
+    }
+
     /// 视图销毁清理：刹停惯性、释放左键锁与已按下物理键，并仅在 `GCKeyboard` 令牌匹配自身时解除全局回调。
     public func cleanupAndReleaseAll() {
+        hookedStore?.unbindHardwareKeyReleaseHook(token: instanceToken)
+        hookedStore = nil
         stopMomentumCoasting()
         invalidateHoldTimer()
         let cancelOutputs = gestureMachine.cancelOrInterrupt()
@@ -390,28 +411,24 @@ public struct TouchGestureOverlay: UIViewRepresentable {
                 }
             }
         } else if !isCanvasFirstResponderDesired && uiView.isFirstResponder {
-            _ = uiView.resignFirstResponder()
+            DispatchQueue.main.async { [weak uiView] in
+                MainActor.assumeIsolated {
+                    guard let uiView, !uiView.isFirstResponderDesired, uiView.isFirstResponder else { return }
+                    _ = uiView.resignFirstResponder()
+                }
+            }
         }
     }
 
     public static func dismantleUIView(_ uiView: TouchGestureHostUIView, coordinator: ()) {
-        uiView.store?.unbindHardwareKeyReleaseHook(token: uiView.instanceToken)
         uiView.cleanupAndReleaseAll()
     }
 
     private func bind(to view: TouchGestureHostUIView) {
-        if let oldStore = view.store, oldStore !== store {
-            oldStore.unbindHardwareKeyReleaseHook(token: view.instanceToken)
+        view.attachStoreIfNeeded(store)
+        if view.isFirstResponderDesired != isCanvasFirstResponderDesired {
+            view.isFirstResponderDesired = isCanvasFirstResponderDesired
         }
-        view.store = store
-        store.bindHardwareKeyReleaseHook(token: view.instanceToken) { [weak view] in
-            view?.stopMomentumCoasting()
-            view?.releaseAllTrackedHardwareKeys(notifyStoreModifiers: false)
-        }
-        store.bindMomentumBrakeHook(token: view.instanceToken) { [weak view] in
-            view?.stopMomentumCoasting()
-        }
-        view.isFirstResponderDesired = isCanvasFirstResponderDesired
         if isCanvasFirstResponderDesired {
             view.ensureCoalescedGCKeyboardOwnershipIfNeeded()
         }
