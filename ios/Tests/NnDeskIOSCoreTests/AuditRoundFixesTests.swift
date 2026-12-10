@@ -313,4 +313,72 @@ final class AuditRoundFixesTests: XCTestCase {
 
         XCTAssertEqual(flag.count, 0, "updateUIView 观察域内注册/解绑内部钩子或幂等写入不得触发 @Observable 自激重绘循环")
     }
+
+    // MARK: - 7. Wave 7 根因回归：IME 粘滞键释放顺序/防隐式 Shift、终端收起键盘归位、appCursorMode 编码与观看模式转屏门禁
+
+    @MainActor
+    func testWave7ImeOrderTerminalDismissAppCursorAndViewOnlyWindowFitGate() async throws {
+        // 1) [P1-4] 粘滞 Ctrl 激活时敲自动大写 'C' 不得污染为 Ctrl+Shift+C；提交中文词组必须先释放修饰键再发 UnicodeText
+        var arbiter = ImeInputArbiter()
+        var sticky = StickyModifierMachine()
+        _ = sticky.onModifierTap(.ctrl, nowMs: 100)
+        let ctrlUpperC = arbiter.commitInsertText("C", stickyMachine: &sticky, nowMs: 200)
+        guard case .wireCommands(let cCmds) = ctrlUpperC.first else {
+            return XCTFail("Ctrl + C 应编码为 HID 组合命令")
+        }
+        let injectedShift = cCmds.contains { cmd in
+            if case .hidKey(let usage, _, _) = cmd { return usage == SessionModifierKey.shift.hidUsage }
+            return false
+        }
+        XCTAssertFalse(injectedShift, "非 Shift 粘滞修饰下输入大写字母不得隐式注入 Shift")
+
+        _ = sticky.onModifierTap(.ctrl, nowMs: 300)
+        let cjkOut = arbiter.commitInsertText("你好", stickyMachine: &sticky, nowMs: 400)
+        XCTAssertEqual(cjkOut.count, 2)
+        if case .wireCommands = cjkOut[0], case .unicodeText(let str) = cjkOut[1] {
+            XCTAssertEqual(str, "你好")
+        } else {
+            XCTFail("多字符中文上屏必须先释放单次粘滞修饰键再下发 unicodeText")
+        }
+
+        // 2) [P0-3] 终端系统键盘收起归位 .hidden 并清空组词与单次粘滞修饰键
+        let termStore = TerminalStore(backend: MockMobileBackend())
+        termStore.keyboardMode = .systemIme
+        termStore.setImeMarkedText("nihao")
+        termStore.tapModifier(.ctrl)
+        termStore.dismissSystemImeAndResetTransientState()
+        XCTAssertEqual(termStore.keyboardMode, .hidden)
+        XCTAssertNil(termStore.imeMarkedText)
+        XCTAssertFalse(termStore.stickyModifiers.isCtrlActive)
+
+        // 3) [P1-6] 终端 Alternate Screen (appCursorMode) 与修饰方向键编码
+        XCTAssertEqual(
+            TerminalGeekKeyboardCatalog.encodeSpecialOrModifiedKey(specialKeyName: "arrow_up", appCursorMode: true),
+            Data([0x1B, 0x4F, 0x41])
+        )
+        XCTAssertEqual(
+            TerminalGeekKeyboardCatalog.encodeSpecialOrModifiedKey(specialKeyName: "arrow_left", ctrl: true, appCursorMode: true),
+            Data("\u{1B}[1;5D".utf8)
+        )
+
+        // 4) [#159 C.2] 观看模式下转屏绝不触发单窗自适应重同步
+        let backend = MockMobileBackend()
+        let sessionStore = RemoteSessionStore(backend: backend)
+        let ok = await sessionStore.connect(SessionConnectRequest(ticketOrEndpoint: "nndesk://peer"))
+        XCTAssertTrue(ok)
+        let client = try XCTUnwrap(backend.lastSessionClient)
+        await sessionStore.setMobileWindowFit(true, canvasWidthPt: 844, canvasHeightPt: 390, devicePixelRatioX100: 300, isTablet: false)
+        try await Task.sleep(for: .milliseconds(15))
+        XCTAssertEqual(client.windowFitCallHistory.count, 1)
+
+        sessionStore.setInteractionMode(.viewOnly)
+        sessionStore.scheduleMobileWindowFitViewportResyncIfNeeded(
+            unoccludedSize: ViewportSize(width: 390, height: 844),
+            displayScale: 3.0,
+            isTablet: false,
+            debounceDuration: .milliseconds(25)
+        )
+        try await Task.sleep(for: .milliseconds(55))
+        XCTAssertEqual(client.windowFitCallHistory.count, 1, "观看模式下转屏不得触发单窗自适应修改远端窗口")
+    }
 }

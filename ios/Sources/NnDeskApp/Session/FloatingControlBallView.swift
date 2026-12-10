@@ -22,6 +22,8 @@ public struct FloatingControlBallView: View {
     public let onTapOpenControlCenter: () -> Void
 
     @State private var isDragging: Bool = false
+    @State private var dragStartOrigin: CGPoint?
+    @State private var dragStartedIdle: Bool = false
     @State private var dragPosition: CGPoint = .zero
     @State private var measuredPillWidth: CGFloat = 94.0
     @State private var idleRevision: Int = 0
@@ -45,7 +47,7 @@ public struct FloatingControlBallView: View {
     }
 
     private var showLatencyTail: Bool {
-        !store.floatingBallIdle && store.snapshot.phase == .streaming
+        !store.floatingBallIdle && !dragStartedIdle && store.snapshot.phase == .streaming
     }
 
     private var linkDotColor: Color {
@@ -187,22 +189,29 @@ public struct FloatingControlBallView: View {
             DragGesture(minimumDistance: 4, coordinateSpace: .named("sessionUpperViewport"))
                 .onChanged { value in
                     if !isDragging {
+                        // 起拖瞬间锁定起始原点并保持胶囊宽度至松手，根治右侧闲置球展开（44pt -> 94pt）时 dockedX 突变 -50pt 跳帧。
+                        dragStartedIdle = store.floatingBallIdle
+                        let lockedOrigin = CGPoint(x: min(max(dockedX + tuckShift, minX), maxX), y: dockedY)
+                        dragStartOrigin = lockedOrigin
+                        dragPosition = lockedOrigin
                         isDragging = true
-                        store.touchFloatingBall()
-                        dragPosition = CGPoint(x: dockedX, y: dockedY)
                     }
-                    let nextX = min(max(dockedX + value.translation.width, minX), maxX)
-                    let nextY = min(max(dockedY + value.translation.height, minY), maxY)
+                    let origin = dragStartOrigin ?? CGPoint(x: dockedX, y: dockedY)
+                    let nextX = min(max(origin.x + value.translation.width, minX), maxX)
+                    let nextY = min(max(origin.y + value.translation.height, minY), maxY)
                     dragPosition = CGPoint(x: nextX, y: nextY)
                 }
                 .onEnded { value in
-                    let finalX = min(max(dockedX + value.translation.width, minX), maxX)
-                    let finalY = min(max(dockedY + value.translation.height, minY), maxY)
+                    let origin = dragStartOrigin ?? CGPoint(x: dockedX, y: dockedY)
+                    let finalX = min(max(origin.x + value.translation.width, minX), maxX)
+                    let finalY = min(max(origin.y + value.translation.height, minY), maxY)
                     let centerX = finalX + hitWidth * 0.5
                     store.floatingBallOnRightEdge = centerX >= containerSize.width * 0.5
                     let spanY = max(maxY - minY, 1.0)
                     store.floatingBallVerticalRatio = Double(min(max((finalY - minY) / spanY, 0.05), 0.92))
                     isDragging = false
+                    dragStartedIdle = false
+                    dragStartOrigin = nil
                     store.touchFloatingBall()
                     idleRevision &+= 1
                 }

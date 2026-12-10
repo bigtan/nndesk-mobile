@@ -275,6 +275,7 @@ public struct RemoteSessionView: View {
     }
 
     private func resyncWindowFitForContainerSize(_ fullSize: CGSize) {
+        guard store.snapshot.grantedFullControl, store.snapshot.interactionMode != .viewOnly else { return }
         let isTablet = UIDevice.current.userInterfaceIdiom == .pad || min(fullSize.width, fullSize.height) >= 600
         store.scheduleMobileWindowFitViewportResyncIfNeeded(
             unoccludedSize: ViewportSize(width: fullSize.width, height: fullSize.height),

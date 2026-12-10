@@ -30,6 +30,7 @@ public struct TerminalCanvasView: View {
     @State private var selectionAnchor: (row: Int32, col: Int32)?
     @State private var isSelectingDrag: Bool = false
     @State private var responderFocused: Bool = false
+    @State private var hasAcquiredImeResponderOnce: Bool = false
 
     private static let padX: CGFloat = 8
     private static let padY: CGFloat = 6
@@ -63,10 +64,11 @@ public struct TerminalCanvasView: View {
         ZStack(alignment: .topLeading) {
             colors.termBg
 
-            // 挂载零双发 UITextInput 终端键盘响应器（系统输入法模式下自动弹起软键盘）
+            // 挂载零双发 UITextInput 终端键盘响应器（系统输入法模式下自动弹起软键盘，透传 Alternate Screen 光标模式）
             TerminalKeyInputView(
                 isFirstResponderDesired: store.keyboardMode == .systemIme,
                 isDarkAppearance: colors.isDark,
+                appCursorMode: store.activeGrid?.isAlternateScreen ?? false,
                 onCommitText: { text in
                     store.commitImeText(text)
                 },
@@ -81,6 +83,13 @@ public struct TerminalCanvasView: View {
                 },
                 onFocusStateChanged: { focused in
                     responderFocused = focused
+                    if focused {
+                        hasAcquiredImeResponderOnce = true
+                    } else if hasAcquiredImeResponderOnce && store.keyboardMode == .systemIme {
+                        // 对齐远控会话 ExtendedShortcutBarView：用户点系统键盘收起键时同步归位隐藏模式，杜绝重弹死循环。
+                        hasAcquiredImeResponderOnce = false
+                        store.dismissSystemImeAndResetTransientState()
+                    }
                 }
             )
             .frame(width: 2, height: 2)
@@ -122,6 +131,14 @@ public struct TerminalCanvasView: View {
         )
         .onChange(of: store.fontSizePt) { _, _ in
             recomputeAndScheduleResize(size: canvasSize, cell: cellMetrics)
+        }
+        .onChange(of: store.keyboardMode) { _, mode in
+            if mode != .systemIme {
+                hasAcquiredImeResponderOnce = false
+            }
+        }
+        .onDisappear {
+            hasAcquiredImeResponderOnce = false
         }
         .task(id: "\(motion.reduceMotion)-\(isSessionAlive)-\(store.activeGrid?.cursorVisible ?? false)") {
             guard !motion.reduceMotion, isSessionAlive, store.activeGrid?.cursorVisible == true else {

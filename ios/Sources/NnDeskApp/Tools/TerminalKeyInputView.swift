@@ -33,6 +33,8 @@ public final class TerminalKeyInputControl: UIControl, UIKeyInput, UITextInput {
     public lazy var tokenizer: any UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
     public var markedTextStyle: [NSAttributedString.Key: Any]?
     public var isFirstResponderDesired: Bool = false
+    /// 是否处于终端 Alternate Screen 应用光标模式（`vim` / `tmux` / `htop` 下方向键发送 `ESC O A..D`）。
+    public var appCursorMode: Bool = false
 
     public var onCommitText: ((String) -> Void)?
     public var onMarkedTextChanged: ((String?) -> Void)?
@@ -316,7 +318,7 @@ public final class TerminalKeyInputControl: UIControl, UIKeyInput, UITextInput {
                 unhandled.insert(press)
                 continue
             }
-            if let vtBytes = Self.encodeHardwareTerminalPress(key: key) {
+            if let vtBytes = Self.encodeHardwareTerminalPress(key: key, appCursorMode: appCursorMode) {
                 if !key.characters.isEmpty {
                     lastHardwareEcho = key.characters
                     lastHardwareTimestamp = ProcessInfo.processInfo.systemUptime
@@ -331,52 +333,53 @@ public final class TerminalKeyInputControl: UIControl, UIKeyInput, UITextInput {
         }
     }
 
-    /// 将物理按键编码为精确终端控制序列；普通无修饰字符交由系统输入法管线（支持中文拼音输入），特殊键与 Ctrl/Alt 组合键直发 VT 序列。
-    private static func encodeHardwareTerminalPress(key: UIKey) -> Data? {
+    /// 将物理按键编码为精确终端控制序列；复用 `TerminalGeekKeyboardCatalog` 统一支持 Alternate Screen (`appCursorMode`) 与 `Ctrl/Alt/Shift + 方向键`。
+    private static func encodeHardwareTerminalPress(key: UIKey, appCursorMode: Bool) -> Data? {
         let flags = key.modifierFlags
         let hasCtrl = flags.contains(.control)
         let hasAlt = flags.contains(.alternate)
+        let hasShift = flags.contains(.shift)
 
+        let mappedSpecial: String? = switch key.keyCode {
+        case .keyboardEscape: "escape"
+        case .keyboardTab: "tab"
+        case .keyboardReturnOrEnter, .keypadEnter: "enter"
+        case .keyboardDeleteOrBackspace: "backspace"
+        case .keyboardUpArrow: "arrow_up"
+        case .keyboardDownArrow: "arrow_down"
+        case .keyboardRightArrow: "arrow_right"
+        case .keyboardLeftArrow: "arrow_left"
+        default: nil
+        }
+        if let specialName = mappedSpecial {
+            let encoded = TerminalGeekKeyboardCatalog.encodeSpecialOrModifiedKey(
+                specialKeyName: specialName,
+                ctrl: hasCtrl,
+                alt: hasAlt,
+                shift: hasShift,
+                appCursorMode: appCursorMode
+            )
+            return encoded.isEmpty ? nil : encoded
+        }
         switch key.keyCode {
-        case .keyboardEscape:
-            return Data([0x1B])
-        case .keyboardTab:
-            return flags.contains(.shift) ? Data([0x1B, 0x5B, 0x5A]) : Data([0x09])
-        case .keyboardReturnOrEnter, .keypadEnter:
-            return Data([0x0D])
-        case .keyboardDeleteOrBackspace:
-            return Data([0x7F])
-        case .keyboardDeleteForward:
-            return Data([0x1B, 0x5B, 0x33, 0x7E])
-        case .keyboardUpArrow:
-            return Data([0x1B, 0x5B, 0x41])
-        case .keyboardDownArrow:
-            return Data([0x1B, 0x5B, 0x42])
-        case .keyboardRightArrow:
-            return Data([0x1B, 0x5B, 0x43])
-        case .keyboardLeftArrow:
-            return Data([0x1B, 0x5B, 0x44])
-        case .keyboardHome:
-            return Data([0x1B, 0x5B, 0x48])
-        case .keyboardEnd:
-            return Data([0x1B, 0x5B, 0x46])
-        case .keyboardPageUp:
-            return Data([0x1B, 0x5B, 0x35, 0x7E])
-        case .keyboardPageDown:
-            return Data([0x1B, 0x5B, 0x36, 0x7E])
-        default:
-            break
+        case .keyboardDeleteForward: return Data([0x1B, 0x5B, 0x33, 0x7E])
+        case .keyboardHome: return Data([0x1B, 0x5B, 0x48])
+        case .keyboardEnd: return Data([0x1B, 0x5B, 0x46])
+        case .keyboardPageUp: return Data([0x1B, 0x5B, 0x35, 0x7E])
+        case .keyboardPageDown: return Data([0x1B, 0x5B, 0x36, 0x7E])
+        default: break
         }
 
         let baseChars = key.charactersIgnoringModifiers
         if hasCtrl, let scalar = baseChars.unicodeScalars.first, scalar.isASCII {
-            let upper = UInt8(scalar.value).asciiUppercased
-            if upper >= 0x40 && upper <= 0x5F {
-                var out = Data()
-                if hasAlt { out.append(0x1B) }
-                out.append(upper & 0x1F)
-                return out
-            }
+            let encoded = TerminalGeekKeyboardCatalog.encodeSpecialOrModifiedKey(
+                unicodeChar: Character(scalar),
+                ctrl: true,
+                alt: hasAlt,
+                shift: hasShift,
+                appCursorMode: appCursorMode
+            )
+            return encoded.isEmpty ? nil : encoded
         }
         if hasAlt, !baseChars.isEmpty {
             var out = Data([0x1B])
@@ -414,17 +417,12 @@ public final class TerminalKeyInputControl: UIControl, UIKeyInput, UITextInput {
     }
 }
 
-private extension UInt8 {
-    var asciiUppercased: UInt8 {
-        (self >= 0x61 && self <= 0x7A) ? (self - 32) : self
-    }
-}
-
 /// 包装 `TerminalKeyInputControl` 的 SwiftUI 桥接组件。
 @MainActor
 public struct TerminalKeyInputView: UIViewRepresentable {
     public let isFirstResponderDesired: Bool
     public let isDarkAppearance: Bool
+    public let appCursorMode: Bool
     public let onCommitText: (String) -> Void
     public let onMarkedTextChanged: (String?) -> Void
     public let onBackspace: () -> Void
@@ -432,12 +430,13 @@ public struct TerminalKeyInputView: UIViewRepresentable {
     public let onFocusStateChanged: (Bool) -> Void
 
     public init(
-        isFirstResponderDesired: Bool, isDarkAppearance: Bool = true,
+        isFirstResponderDesired: Bool, isDarkAppearance: Bool = true, appCursorMode: Bool = false,
         onCommitText: @escaping (String) -> Void, onMarkedTextChanged: @escaping (String?) -> Void,
         onBackspace: @escaping () -> Void, onSendRawBytes: @escaping (Data) -> Void,
         onFocusStateChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self.isFirstResponderDesired = isFirstResponderDesired; self.isDarkAppearance = isDarkAppearance
+        self.appCursorMode = appCursorMode
         self.onCommitText = onCommitText; self.onMarkedTextChanged = onMarkedTextChanged
         self.onBackspace = onBackspace; self.onSendRawBytes = onSendRawBytes
         self.onFocusStateChanged = onFocusStateChanged
@@ -447,6 +446,7 @@ public struct TerminalKeyInputView: UIViewRepresentable {
         let control = TerminalKeyInputControl(frame: .zero)
         control.keyboardAppearance = isDarkAppearance ? .dark : .light
         control.isFirstResponderDesired = isFirstResponderDesired
+        control.appCursorMode = appCursorMode
         bindCallbacks(to: control)
         return control
     }
@@ -454,6 +454,7 @@ public struct TerminalKeyInputView: UIViewRepresentable {
     public func updateUIView(_ uiView: TerminalKeyInputControl, context: Context) {
         uiView.keyboardAppearance = isDarkAppearance ? .dark : .light
         uiView.isFirstResponderDesired = isFirstResponderDesired
+        uiView.appCursorMode = appCursorMode
         bindCallbacks(to: uiView)
 
         if isFirstResponderDesired != uiView.isFirstResponder {

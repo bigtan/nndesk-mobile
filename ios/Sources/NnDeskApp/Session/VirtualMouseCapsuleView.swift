@@ -79,12 +79,12 @@ public struct VirtualMouseCapsuleView: View {
         let curX = min(max(minX + (maxX - minX) * posFractionX, minX), maxX)
         let curY = min(max(minY + (maxY - minY) * posFractionY, minY), maxY)
 
-        return HStack(spacing: 5) {
-            // 1. 自由拖拽握把
+        return HStack(spacing: 2) {
+            // 1. 自由拖拽握把（保持紧凑视觉，外扩 >= 44x44pt 透明热区防误触穿透）
             Image(systemName: "line.3.horizontal")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(colors.hudForeground.opacity(0.68))
-                .frame(width: 28, height: 32)
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 2, coordinateSpace: .named("sessionUpperViewport"))
@@ -146,7 +146,8 @@ public struct VirtualMouseCapsuleView: View {
                 Capsule(style: .continuous)
                     .strokeBorder(colors.hudBorder, lineWidth: CGFloat(metrics.hairline))
             )
-            .contentShape(Capsule(style: .continuous))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
             .onTapGesture {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 store.sendWheel(deltaX: 0, deltaY: -120, highResolution: true)
@@ -180,7 +181,7 @@ public struct VirtualMouseCapsuleView: View {
                 store.clickMouse(.right, at: nil)
             }
 
-            // 6. 关闭隐藏按钮
+            // 6. 关闭隐藏按钮（>= 44x44pt 透明热区）
             Button {
                 releaseDragLockIfHeld()
                 store.setVirtualMouseVisible(false)
@@ -188,23 +189,27 @@ public struct VirtualMouseCapsuleView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(colors.hudForeground.opacity(0.68))
-                    .frame(width: 28, height: 32)
-                    .contentShape(Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭虚拟鼠标胶囊")
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .frame(height: 40)
+        .padding(.horizontal, 4)
+        .frame(height: 44)
         .background(
             Capsule(style: .continuous)
                 .fill(colors.hudSurface)
+                .frame(height: 40)
         )
         .overlay(
             Capsule(style: .continuous)
                 .strokeBorder(colors.controlBallBorder, lineWidth: CGFloat(metrics.hairline))
+                .frame(height: 40)
         )
+        .contentShape(Capsule(style: .continuous))
+        // 底板拦截胶囊边缘间隙点击，杜绝误点穿透至底层远控画布
+        .onTapGesture {}
         .background(
             GeometryReader { proxy in
                 NnDeskPalette.clear
@@ -242,6 +247,8 @@ public struct VirtualMouseCapsuleView: View {
                     Capsule(style: .continuous)
                         .strokeBorder(highlighted ? colors.accent : colors.hudBorder, lineWidth: CGFloat(metrics.hairline))
                 )
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

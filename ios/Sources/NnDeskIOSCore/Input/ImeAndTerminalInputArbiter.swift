@@ -77,15 +77,22 @@ public struct ImeInputArbiter: Sendable {
            let combo = HidKeyCatalog.resolveAsciiChar(ch),
            stickyMachine.snapshot.activeBitmask != 0
         {
-            let cmds = stickyMachine.onOrdinaryKeyTap(hidUsage: combo.hidUsage, extraShift: combo.withShift)
+            // 存在非 Shift 粘滞修饰键（Ctrl/Alt/Win）且输入为字母时，屏蔽软键盘首字母自动大写带来的隐式 Shift，
+            // 防止「点 Ctrl 再敲自动大写的 C」被误发为 Ctrl+Shift+C。
+            let snap = stickyMachine.snapshot
+            let hasNonShiftMod = snap.isCtrlActive || snap.isAltActive || snap.isWinActive
+            let effectiveExtraShift = (hasNonShiftMod && ch.isLetter) ? false : combo.withShift
+            let cmds = stickyMachine.onOrdinaryKeyTap(hidUsage: combo.hidUsage, extraShift: effectiveExtraShift)
             return [.wireCommands(cmds)]
         }
 
-        var results: [SessionImeSubmission] = [.unicodeText(text)]
+        // 多字符或中文词组上屏前先释放单次粘滞修饰键，防止远端在按住 Ctrl/Alt/Win 状态下收到 Unicode 注入导致吞字或误触快捷键。
+        var results: [SessionImeSubmission] = []
         let releaseCmds = stickyMachine.onPointerClickCompleted()
         if !releaseCmds.isEmpty {
             results.append(.wireCommands(releaseCmds))
         }
+        results.append(.unicodeText(text))
         return results
     }
 

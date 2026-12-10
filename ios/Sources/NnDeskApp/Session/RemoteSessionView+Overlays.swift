@@ -29,17 +29,19 @@ extension RemoteSessionView {
                                 Text("解锁操控")
                                     .font(.system(size: CGFloat(metrics.fontMicro), weight: .semibold))
                                     .foregroundStyle(colors.accent)
-                                    .padding(.horizontal, 4)
-                                    .frame(minHeight: 36)
+                                    .padding(.horizontal, 6)
+                                    .frame(minWidth: 44, minHeight: 44)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 10)
-                    .frame(minHeight: 36)
-                    .background(Capsule(style: .continuous).fill(colors.hudSurface))
-                    .overlay(Capsule(style: .continuous).strokeBorder(colors.hudBorder, lineWidth: 1))
+                    .frame(minHeight: 44)
+                    .background(Capsule(style: .continuous).fill(colors.hudSurface).frame(height: 36))
+                    .overlay(Capsule(style: .continuous).strokeBorder(colors.hudBorder, lineWidth: 1).frame(height: 36))
+                    .contentShape(Capsule(style: .continuous))
+                    .onTapGesture {}
                 }
 
                 Spacer(minLength: 4)
@@ -80,24 +82,37 @@ extension RemoteSessionView {
                 .font(.system(size: CGFloat(metrics.fontXs), weight: .medium))
                 .foregroundStyle(colors.hudForeground)
                 .lineLimit(1)
-            Button("立即重试") {
+            Button {
                 Task { await store.reconnect() }
+            } label: {
+                Text("立即重试")
+                    .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
+                    .foregroundStyle(colors.accent)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
-            .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
-            .foregroundStyle(colors.accent)
             .buttonStyle(.plain)
 
-            Button("退出") {
+            Button {
                 onExitSession()
+            } label: {
+                Text("退出")
+                    .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
+                    .foregroundStyle(colors.danger)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
-            .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
-            .foregroundStyle(colors.danger)
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(Capsule(style: .continuous).fill(colors.hudSurface))
-        .overlay(Capsule(style: .continuous).strokeBorder(colors.warning.opacity(0.45), lineWidth: 1))
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .frame(minHeight: 44)
+        .background(Capsule(style: .continuous).fill(colors.hudSurface).frame(height: 36))
+        .overlay(Capsule(style: .continuous).strokeBorder(colors.warning.opacity(0.45), lineWidth: 1).frame(height: 36))
+        .contentShape(Capsule(style: .continuous))
+        .onTapGesture {}
     }
 
     private var inputElevationBanner: some View {
@@ -110,28 +125,38 @@ extension RemoteSessionView {
                 .foregroundStyle(colors.hudForeground)
                 .lineLimit(1)
             if store.snapshot.grantedFullControl {
-                Button(store.inputElevationInFlight ? "等待确认…" : "启用高权限控制") {
+                Button {
                     Task { await store.requestInputElevation() }
+                } label: {
+                    Text(store.inputElevationInFlight ? "等待确认…" : "启用高权限控制")
+                        .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
+                        .foregroundStyle(colors.accent)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .disabled(store.inputElevationInFlight)
-                .font(.system(size: CGFloat(metrics.fontXs), weight: .semibold))
-                .foregroundStyle(colors.accent)
                 .buttonStyle(.plain)
             }
             Button {
                 store.dismissInputElevationBanner()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(colors.muted)
-                    .padding(4)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("关闭高权限控制提示")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(Capsule(style: .continuous).fill(colors.hudSurface))
-        .overlay(Capsule(style: .continuous).strokeBorder(colors.warning.opacity(0.45), lineWidth: 1))
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .frame(minHeight: 44)
+        .background(Capsule(style: .continuous).fill(colors.hudSurface).frame(height: 36))
+        .overlay(Capsule(style: .continuous).strokeBorder(colors.warning.opacity(0.45), lineWidth: 1).frame(height: 36))
+        .contentShape(Capsule(style: .continuous))
+        .onTapGesture {}
     }
 
     @ViewBuilder

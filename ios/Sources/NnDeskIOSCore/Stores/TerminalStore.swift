@@ -261,7 +261,26 @@ public final class TerminalStore {
 
     public func setImeMarkedText(_ text: String?) {
         inputArbiter.setMarkedText(text)
-        imeMarkedText = inputArbiter.markedText
+        if imeMarkedText != inputArbiter.markedText {
+            imeMarkedText = inputArbiter.markedText
+        }
+    }
+
+    /// 系统软键盘被用户通过系统「收起」键关闭时同步归位：切回 `.hidden`、清空未上屏拼音组词并释放单次粘滞修饰键，
+    /// 彻底杜绝 `TerminalKeyInputView.updateUIView` 在下一帧因 `keyboardMode == .systemIme` 强行 `becomeFirstResponder()` 重弹键盘。
+    public func dismissSystemImeAndResetTransientState() {
+        inputArbiter.setMarkedText(nil)
+        if imeMarkedText != nil {
+            imeMarkedText = nil
+        }
+        _ = stickyMachine.onPointerClickCompleted()
+        let nextSticky = stickyMachine.snapshot
+        if stickyModifiers != nextSticky {
+            stickyModifiers = nextSticky
+        }
+        if keyboardMode == .systemIme {
+            keyboardMode = .hidden
+        }
     }
 
     public func commitImeText(_ text: String) {
