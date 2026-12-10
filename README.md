@@ -59,9 +59,9 @@ Designed as a **controller-only client**, nnDesk Mobile focuses on controlling d
 
 - **Shared Rust + Iroh 1.5 Core**: Reuses `nnDesk` wire protocol (v3), 4-plane QUIC multiplexing, and end-to-end TLS 1.3 encryption, exposed to Android and iOS through a UniFFI control plane and zero-copy C / JNI media bridges.
 - **Native Hardware Decoding &amp; Low-Latency Audio**: Android decodes directly to `SurfaceView` via NDK `AMediaCodec`; iOS renders zero-copy via `AVSampleBufferDisplayLayer.sampleBufferRenderer`. Both platforms ship lock-free pure Rust Opus audio playback and microphone intercom, single-flight reconnect on network transitions, and background IDR gating to eliminate wake-up storms.
-- **Mobile-First Touch &amp; Keyboard Input**: Automatically switches to a landscape immersive viewport on connect with a 3-state touch gesture engine, 0ms local cursor overlay, dockable floating Control Center ball, and compact built-in PC full keyboard. Hardware keyboards are also supported (with zero double-emit `UITextInput` handling on iOS), and all modifier keys auto-release on background/focus loss to prevent stuck keys.
-- **Built-In Remote Toolbox**: Native multi-tab remote terminal (with a 6×10 geek keyboard), `64 KiB` streaming file transfer with `.nndpart` resumable downloads and `BLAKE3` verification, local `127.0.0.1` TCP port forwarding, quick-launch remote apps, and `ViewOnly` read-only mode.
-- **Zero-Account Direct Connect &amp; Same-Account Trust**: Works out of the box via LAN mDNS discovery and `3+3` assist tickets, or signs in to a self-hosted `nnDesk Server` as `role = "controller"` to enable same-account passwordless handshakes (with automatic token &amp; trust revocation on sign-out).
+- **Mobile-First Touch, Snug Inertia &amp; Keyboard Input**: Automatically switches to a landscape immersive viewport on connect with persistent 4-state touch interaction (pointer, direct touch, single-finger scroll, read-only), Snug two-finger inertia physics, 0ms local cursor overlay, dockable floating Control Center ball, single-window adaptive viewport fit, plain-language 8-branch link diagnostics, and compact built-in PC full keyboard. Hardware keyboards are also supported (with zero double-emit `UITextInput` handling and application cursor keys on iOS), and all modifier keys auto-release on background/focus loss to prevent stuck keys.
+- **Built-In Remote Toolbox**: Native multi-tab remote terminal (with a 6×10 geek keyboard and Emoji/application cursor support), `64 KiB` streaming file transfer with `.nndpart` resumable downloads and `BLAKE3` verification, local `127.0.0.1` TCP port forwarding, pinyin-searchable quick-launch remote apps, and `ViewOnly` read-only mode.
+- **Zero-Account Direct Connect &amp; Same-Account Trust**: Works out of the box via LAN mDNS discovery and `3+3` assist tickets, or signs in to a self-hosted `nnDesk Server` as `role = "controller"` with instant cold-start vault hydration and graceful legacy-server compatibility (with automatic token &amp; trust revocation on sign-out).
 
 ## Project Structure
 
@@ -136,9 +136,10 @@ For full iOS architecture, `xtool` workflows, and live E2E test instructions, se
 | Repository | Description |
 | --- | --- |
 | [**kongweiguang/nndesk**](https://github.com/kongweiguang/nndesk) | Desktop client (controller + host) and headless service `nndesk-host` (Windows / macOS / Linux) |
+| [**kongweiguang/nndesk-web**](https://github.com/kongweiguang/nndesk-web) | Official zero-install browser controller (pure Rust/WASM + WebRTC P2P + WebCodecs hardware decode) |
 | [**kongweiguang/nndesk-mobile**](https://github.com/kongweiguang/nndesk-mobile) | Official native mobile controller client for Android (Jetpack Compose) &amp; iOS / iPadOS (SwiftUI) |
-| [**kongweiguang/nndesk-server**](https://github.com/kongweiguang/nndesk-server) | Single-binary self-hosted server with SQLite account/device sync, embedded Iroh 1.5 relay &amp; UDP QAD |
+| [**kongweiguang/nndesk-server**](https://github.com/kongweiguang/nndesk-server) | Single-binary self-hosted server with SQLite account/device sync, embedded Iroh 1.5 relay, UDP QAD &amp; `/web` hosting |
 
 ## License
 
-nnDesk Mobile is licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE), [docs/design-mobile.md](docs/design-mobile.md), [nnDesk](https://github.com/kongweiguang/nndesk), and [nnDesk Server](https://github.com/kongweiguang/nndesk-server).
+nnDesk Mobile is licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE), [docs/design-mobile.md](docs/design-mobile.md), [nnDesk](https://github.com/kongweiguang/nndesk), [nnDesk Web](https://github.com/kongweiguang/nndesk-web), and [nnDesk Server](https://github.com/kongweiguang/nndesk-server).

@@ -59,9 +59,9 @@
 
 - **共享 Rust + Iroh 1.5 内核**：直接复用 `nnDesk` 的线缆协议（v3）、四平面 QUIC 复用与 TLS 1.3 端到端加密通道，通过 UniFFI 控制面与零拷贝 C / JNI 媒体桥接入 Android 和 iOS。
 - **原生硬件解码与低延迟音频**：Android 端使用 NDK `AMediaCodec` 直绘 `SurfaceView`，iOS 端使用 `AVSampleBufferDisplayLayer.sampleBufferRenderer` 零拷贝渲染；双端内置纯 Rust Opus 无锁音频拉取与麦克风语音对讲，切网时自动单飞重连，退后台后停止请求无效关键帧并在返回前台时秒速恢复画面。
-- **移动端触控与键鼠输入**：进入远控自动切换横屏沉浸视窗，提供三态手势引擎、0ms 本地光标即时叠加、可吸附悬浮球控制中心与内置紧凑 PC 虚拟全键盘，同时支持外接物理键盘（iOS 自定义零双发 `UITextInput` 输入桥），并在失焦或切后台时自动释放所有修饰键，避免卡键。
-- **内置远控工具箱**：集成原生多标签远程终端（配 6×10 极客全键盘）、`64 KiB` 流式文件传输（`.nndpart` 断点续传与 `BLAKE3` 校验）、本地 `127.0.0.1` TCP 端口映射及快捷应用启动，支持 `ViewOnly` 只读观看模式。
-- **免登录直连与同账号免密**：既支持局域网 mDNS 发现和 `3+3` 协助口令直连，也支持登录自建 `nnDesk Server` 以 `controller` 角色注册持久节点身份，实现同账号桌面端免密握手，并在退出登录时先吊销免密白名单再注销会话令牌。
+- **移动端触控、Snug 惯性手势与键鼠输入**：进入远控自动切换横屏沉浸视窗，支持四态持久化操控模式（指针 / 触屏直点 / 单指滚屏 / 只读观看）、Snug 双指惯性滚屏、0ms 本地光标即时叠加、可吸附悬浮球控制中心、单窗自适应视口、8 分支白话链路诊断与内置紧凑 PC 虚拟全键盘，同时支持外接物理键盘（iOS 零双发 `UITextInput` 与应用光标键），失焦或切后台自动释放全部修饰键。
+- **内置远控工具箱**：集成原生多标签远程终端（配 6×10 极客全键盘、Emoji 与应用光标支持）、`64 KiB` 流式文件传输（`.nndpart` 断点续传与 `BLAKE3` 校验）、本地 `127.0.0.1` TCP 端口映射、拼音搜索快捷启动应用，支持 `ViewOnly` 只读观看模式。
+- **免登录直连与同账号免密**：支持局域网 mDNS 发现和 `3+3` 协助口令直连，亦支持登录自建 `nnDesk Server` 以 `controller` 角色注册持久节点身份，冷启动 Vault 即时预热并兼容旧版服务端，退出登录时先吊销免密白名单再注销会话令牌。
 
 ## 项目结构
 
@@ -136,9 +136,10 @@ cd nndesk-mobile
 | 仓库 | 定位 |
 | --- | --- |
 | [**kongweiguang/nndesk**](https://github.com/kongweiguang/nndesk) | 桌面客户端（主控 + 被控）与无头被控服务 `nndesk-host`（Windows / macOS / Linux） |
+| [**kongweiguang/nndesk-web**](https://github.com/kongweiguang/nndesk-web) | 官方零安装浏览器纯主控端（纯 Rust/WASM + WebRTC P2P + WebCodecs 硬解） |
 | [**kongweiguang/nndesk-mobile**](https://github.com/kongweiguang/nndesk-mobile) | 官方原生移动端纯主控客户端（Android Jetpack Compose / iOS &amp; iPadOS SwiftUI） |
-| [**kongweiguang/nndesk-server**](https://github.com/kongweiguang/nndesk-server) | 单二进制自建服务端（SQLite 账号/多端设备簿、内置 Iroh 1.5 加密中继与 UDP QAD） |
+| [**kongweiguang/nndesk-server**](https://github.com/kongweiguang/nndesk-server) | 单二进制自建服务端（SQLite 账号/多端设备簿、内置 Iroh 1.5 加密中继、UDP QAD 与 `/web` 静态托管） |
 
 ## 开源协议
 
-nnDesk Mobile 使用 **GPL-3.0-or-later** 协议开源。详见 [LICENSE](LICENSE)、[移动端设计规范](docs/design-mobile.md)、[nnDesk 桌面端](https://github.com/kongweiguang/nndesk) 与 [nnDesk Server](https://github.com/kongweiguang/nndesk-server)。
+nnDesk Mobile 使用 **GPL-3.0-or-later** 协议开源。详见 [LICENSE](LICENSE)、[移动端设计规范](docs/design-mobile.md)、[nnDesk 桌面端](https://github.com/kongweiguang/nndesk)、[nnDesk Web](https://github.com/kongweiguang/nndesk-web) 与 [nnDesk Server](https://github.com/kongweiguang/nndesk-server)。
