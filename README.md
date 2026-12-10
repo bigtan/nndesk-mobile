@@ -45,13 +45,17 @@ Designed as a **controller-only client**, nnDesk Mobile focuses on controlling d
 </table>
 
 <details>
-<summary>View more screenshots (Built-In PC Virtual Keyboard / Remote Terminal &amp; Geek Keyboard)</summary>
+<summary>View more screenshots (Built-In PC Virtual Keyboard / Remote Terminal &amp; Geek Keyboard / Network &amp; Link Diagnostics)</summary>
 
 <br />
 
 ![nnDesk Mobile built-in compact PC virtual full keyboard with viewport avoidance and 3ms LAN P2P stream](docs/assets/readme/session-keyboard.png)
 
 ![nnDesk Mobile native multi-tab Remote Terminal with shortcut bar and built-in 6x10 geek keyboard](docs/assets/readme/remote-terminal.png)
+
+<p align="center">
+  <img src="docs/assets/readme/link-diagnosis.png" width="320" alt="nnDesk Mobile Network & Link Diagnostics with plain-language NAT analysis and Clash/Surge/Sing-box rule export" />
+</p>
 
 </details>
 

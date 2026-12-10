@@ -45,13 +45,17 @@
 </table>
 
 <details>
-<summary>查看更多实机截图（内置紧凑 PC 虚拟全键盘 / 远程终端与 6×10 极客键盘）</summary>
+<summary>查看更多实机截图（内置紧凑 PC 虚拟全键盘 / 远程终端与 6×10 极客键盘 / 本机网络与链路诊断）</summary>
 
 <br />
 
 ![nnDesk Mobile 内置紧凑 PC 虚拟全键盘、视口推屏避让与 3ms LAN P2P 实时画面](docs/assets/readme/session-keyboard.png)
 
 ![nnDesk Mobile 原生多标签远程终端、快捷指令条与内置 6×10 极客全键盘](docs/assets/readme/remote-terminal.png)
+
+<p align="center">
+  <img src="docs/assets/readme/link-diagnosis.png" width="320" alt="nnDesk Mobile 本机网络环境体检与白话链路诊断：自动识别 NAT 类型并一键生成 Clash/Surge/Sing-box 规则" />
+</p>
 
 </details>
 
