@@ -69,6 +69,7 @@ pub fn build_telemetry_snapshot(
 }
 
 /// 构造携带完整地址、抖动与被控端硬编扩展状态的会话遥测快照。
+/// 升级阶段沿用传输层采样，因为当前路径本身无法区分探测和冷却。
 pub fn build_telemetry_snapshot_with_ext(
     stats: &PeerConnectionStats,
     sample: TelemetryMediaSample,
@@ -82,6 +83,7 @@ pub fn build_telemetry_snapshot_with_ext(
     let (w, h, codec, hw_accel) = sample.video_meta;
     TelemetrySnapshot {
         path_kind: stats.path_kind,
+        p2p_upgrade_phase: stats.p2p_upgrade_phase,
         rtt_ms: effective_rtt,
         encode_ms: sample.encode_us as f32 / 1_000.0,
         decode_ms: sample.decode_us as f32 / 1_000.0,

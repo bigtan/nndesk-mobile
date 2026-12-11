@@ -34,10 +34,12 @@ use nndesk_protocol::{
     FEAT_DIAG_PROBE, InstalledAppDescriptor, PeerCapabilitiesExtInfo, VideoFrameHeader,
 };
 
+/// 使用非默认升级阶段，防止遥测映射悄悄丢弃传输层状态。
 #[test]
 fn telemetry_snapshot_with_ext_populates_addresses_jitter_tx_bitrate_and_host_hw_encode() {
     let stats = PeerConnectionStats {
         path_kind: TransportPathKind::DirectLan,
+        p2p_upgrade_phase: nndesk_domain::P2pUpgradePhase::UpgradedDirect,
         rtt_ms: 4,
         packet_loss_pct: 0.1,
         tx_bitrate_kbps: 380,
@@ -63,6 +65,7 @@ fn telemetry_snapshot_with_ext_populates_addresses_jitter_tx_bitrate_and_host_hw
         },
     );
     assert_eq!(snap.remote_addr.as_deref(), Some("192.168.31.88"));
+    assert_eq!(snap.p2p_upgrade_phase, stats.p2p_upgrade_phase);
     assert_eq!(snap.local_addr.as_deref(), Some("192.168.31.12"));
     assert_eq!(snap.jitter_ms, 2);
     assert_eq!(snap.tx_bitrate_kbps, 380);
@@ -385,6 +388,7 @@ async fn list_remote_apps_v2_prefers_v2_and_smoothly_downgrades_for_legacy_hosts
     );
 }
 
+/// 使用未启动升级的中继样本，并按共享域名列表验证诊断生成的代理规则。
 #[tokio::test]
 async fn link_diagnosis_evaluates_8_branch_causes_and_generates_proxy_rules_and_ai_prompts() {
     let remote_id = EndpointIdentity::parse("c".repeat(64)).unwrap();
@@ -398,6 +402,7 @@ async fn link_diagnosis_evaluates_8_branch_causes_and_generates_proxy_rules_and_
         remote_id,
         stats: PeerConnectionStats {
             path_kind: TransportPathKind::Relay,
+            p2p_upgrade_phase: Default::default(),
             rtt_ms: 48,
             packet_loss_pct: 0.2,
             tx_bitrate_kbps: 200,
@@ -439,7 +444,9 @@ async fn link_diagnosis_evaluates_8_branch_causes_and_generates_proxy_rules_and_
     assert_eq!(diag.remote_env.tun_interface.as_deref(), Some("Mihomo"));
     assert!(diag.clash_mihomo_rules.contains("desk.example.com"));
     assert!(diag.clash_mihomo_rules.contains("DIRECT"));
-    assert!(diag.clash_fake_ip_filter.contains("stun.qq.com"));
+    for host in nndesk_domain::DOMESTIC_STUN_HOSTS {
+        assert!(diag.clash_fake_ip_filter.contains(host));
+    }
     assert!(diag.surge_rules.contains("DIRECT"));
     assert!(diag.sing_box_rules.contains("desk.example.com"));
     assert!(diag.ai_agent_prompt.contains("Mihomo"));

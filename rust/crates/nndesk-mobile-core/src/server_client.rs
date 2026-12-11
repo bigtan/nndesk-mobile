@@ -71,6 +71,8 @@ pub struct ServerHealthDto {
     #[serde(default)]
     pub relay_quic_port: Option<u16>,
     #[serde(default)]
+    pub relay_stun_ports: Option<[u16; 2]>,
+    #[serde(default)]
     pub relay_quic_cert_pem: Option<String>,
 }
 

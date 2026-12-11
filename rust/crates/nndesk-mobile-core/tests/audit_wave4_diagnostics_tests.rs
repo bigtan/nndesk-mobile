@@ -43,9 +43,11 @@ impl PeerTransport for AsymmetricAndDropDiagTransport {
         self.remote_id.clone()
     }
 
+    /// 固定未升级的广域网样本，使诊断结果仅反映模拟链路条件。
     fn stats(&self) -> PeerConnectionStats {
         PeerConnectionStats {
             path_kind: TransportPathKind::DirectWan,
+            p2p_upgrade_phase: Default::default(),
             rtt_ms: 10,
             packet_loss_pct: 0.0,
             tx_bitrate_kbps: 300,

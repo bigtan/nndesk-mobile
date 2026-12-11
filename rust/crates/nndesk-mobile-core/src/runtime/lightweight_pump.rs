@@ -52,6 +52,7 @@ pub(crate) struct LightweightPumpContext {
 }
 
 /// 启动免视频轻量连接的后台保活 Ping 任务与 Plane 0 控制消息接收分发泵。
+/// 轻量连接也通过同一控制流协商直连，因此升级信令必须回到该连接。
 pub(crate) fn spawn_lightweight_control_pump(
     runtime_handle: &tokio::runtime::Handle,
     ctx: LightweightPumpContext,
@@ -103,6 +104,9 @@ pub(crate) fn spawn_lightweight_control_pump(
                 _ = cancel.cancelled() => break,
                 inbound = transport.recv_control() => {
                     match inbound {
+                        Ok(Some(ControlMessage::P2pUpgradeSignal(msg))) => {
+                            transport.handle_p2p_upgrade_signal(msg);
+                        }
                         Ok(Some(ControlMessage::PeerCapabilitiesExt {
                             feature_bits,
                             hw_encode,

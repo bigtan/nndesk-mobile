@@ -255,12 +255,14 @@ fn pollster_block_on<F: std::future::Future>(fut: F) -> F::Output {
     rt.block_on(fut)
 }
 
+/// 即使携带 STUN 端口，也只能把提示交给匹配通告的中继。
 #[test]
 fn effective_relay_policy_only_attaches_hint_when_custom_urls_match_advertised_relay() {
     let adv_url = "https://relay.example.internal:3340/".to_owned();
     let adv_hint = CustomRelayHint {
         quic_port: Some(7842),
         extra_root_certs_der: vec![vec![0x30, 0x82, 0x01, 0x0A]],
+        ..CustomRelayHint::from_stun_ports(Some(&adv_url), Some([3478, 3479]))
     };
 
     assert!(urls_contain_relay(
@@ -337,6 +339,7 @@ fn resolve_peer_direct_addrs_prioritizes_live_mdns_and_lan_ahead_of_stale_wan() 
     );
 }
 
+/// 重启后仍须取得健康接口通告的 STUN 地址和轮换后的 QAD 端口。
 #[test]
 fn refreshed_health_qad_metadata_persists_to_vault_across_sync() {
     let dir = tempdir().expect("tempdir");
@@ -376,7 +379,7 @@ fn refreshed_health_qad_metadata_persists_to_vault_across_sync() {
                         .to_owned()
                 } else if first_line.starts_with("GET /api/v1/health") {
                     format!(
-                        r#"{{"status":"ok","version":"0.2.0","relay_url":"http://127.0.0.1:3340","relay_quic_port":{qad_port},"relay_quic_cert_pem":null,"embedded_relay_enabled":true,"registration_mode":"open"}}"#
+                        r#"{{"status":"ok","version":"0.2.0","relay_url":"http://127.0.0.1:3340","relay_quic_port":{qad_port},"relay_stun_ports":[3478,3479],"relay_quic_cert_pem":null,"embedded_relay_enabled":true,"registration_mode":"open"}}"#
                     )
                 } else if first_line.starts_with("GET /api/v1/auth/me") {
                     r#"{"id":"u_qad","username":"kong"}"#.to_owned()
@@ -424,4 +427,8 @@ fn refreshed_health_qad_metadata_persists_to_vault_across_sync() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(rt2.account_snapshot().relay_quic_port, Some(7999));
+    assert_eq!(
+        rt2.advertised_custom_relay().1.stun_addrs,
+        [3478, 3479].map(|port| std::net::SocketAddr::from(([127, 0, 0, 1], port)))
+    );
 }

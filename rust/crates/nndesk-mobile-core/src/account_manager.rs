@@ -36,6 +36,8 @@ pub(super) struct StoredMobileAccount {
     #[serde(default)]
     pub(super) relay_quic_port: Option<u16>,
     #[serde(default)]
+    pub(super) relay_stun_ports: Option<[u16; 2]>,
+    #[serde(default)]
     pub(super) relay_quic_cert_pem: Option<String>,
     #[serde(default)]
     pub(super) legacy_server_mode: bool,
@@ -52,6 +54,7 @@ pub(super) struct AccountMemoryState {
     pub(super) session: Option<StoredMobileAccount>,
     pub(super) discovered_relay_url: Option<String>,
     pub(super) discovered_quic_port: Option<u16>,
+    pub(super) discovered_stun_ports: Option<[u16; 2]>,
     pub(super) discovered_cert_pem: Option<String>,
     pub(super) last_synced_unix_secs: Option<i64>,
     pub(super) synced_host_count: usize,
@@ -93,6 +96,7 @@ impl MobileAccountManager {
 
     /// 冷启动阶段直接从加密保险库读取上次已登录账号缓存的自建中继 URL 与 QAD 证书固定提示，
     /// 供 `MobileTransportHub::bind_initial` 在首次绑定 UDP 端点前注入，避免冷启动首轮 QAD TLS 握手失败。
+    /// 冷启动按缓存的中继地址还原 STUN 提示，兼容缺少端口的旧账号记录。
     pub(crate) async fn load_cached_relay_from_vault(
         vault: &EncryptedSecretVault,
     ) -> (Option<String>, CustomRelayHint) {
@@ -105,11 +109,13 @@ impl MobileAccountManager {
         let hint = CustomRelayHint {
             quic_port: stored.relay_quic_port,
             extra_root_certs_der: parse_pem_certs_to_der(stored.relay_quic_cert_pem.as_deref()),
+            ..CustomRelayHint::from_stun_ports(stored.relay_url.as_deref(), stored.relay_stun_ports)
         };
         (stored.relay_url, hint)
     }
 
     /// 冷启动阶段从加密保险库同步预热已保存的账号登录态与上次校验通过的同账号免密主机集合（零网络 I/O）。
+    /// 在同一状态锁下恢复中继地址和端口，保持离线时的提示一致。
     pub async fn hydrate_cached_session_from_vault(&self) -> bool {
         let Ok(Some(raw)) = self.vault.load_secret(MOBILE_ACCOUNT_VAULT_KEY).await else {
             return false;
@@ -121,6 +127,7 @@ impl MobileAccountManager {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.discovered_relay_url = stored.relay_url.clone();
         guard.discovered_quic_port = stored.relay_quic_port;
+        guard.discovered_stun_ports = stored.relay_stun_ports;
         guard.discovered_cert_pem = stored.relay_quic_cert_pem.clone();
         guard.legacy_server_mode = stored.legacy_server_mode;
         guard.synced_host_count = stored.synced_host_count;
@@ -244,12 +251,16 @@ impl MobileAccountManager {
     }
 
     /// 提取自建服务器通告的自定义中继 URL 与 QAD 证书提示，供 Iroh 端点热切换使用。
+    /// STUN 域名留给端点绑定时解析，避免在账号状态锁内等待 DNS。
     pub fn advertised_custom_relay(&self) -> (Option<String>, CustomRelayHint) {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let relay_url = guard
-            .discovered_relay_url
-            .clone()
-            .or_else(|| guard.session.as_ref().and_then(|s| s.relay_url.clone()));
+        let (relay_url, stun_ports) = if let Some(url) = &guard.discovered_relay_url {
+            (Some(url.clone()), guard.discovered_stun_ports)
+        } else if let Some(session) = &guard.session {
+            (session.relay_url.clone(), session.relay_stun_ports)
+        } else {
+            (None, None)
+        };
         let quic_port = guard
             .discovered_quic_port
             .or_else(|| guard.session.as_ref().and_then(|s| s.relay_quic_port));
@@ -259,13 +270,12 @@ impl MobileAccountManager {
                 .as_ref()
                 .and_then(|s| s.relay_quic_cert_pem.as_deref())
         });
-        (
-            relay_url,
-            CustomRelayHint {
-                quic_port,
-                extra_root_certs_der: parse_pem_certs_to_der(cert_pem),
-            },
-        )
+        let hint = CustomRelayHint {
+            quic_port,
+            extra_root_certs_der: parse_pem_certs_to_der(cert_pem),
+            ..CustomRelayHint::from_stun_ports(relay_url.as_deref(), stun_ports)
+        };
+        (relay_url, hint)
     }
 
     /// 查询某远端节点是否属于当前已登录账号下的受信任主机，以及其云端缓存寻址提示。

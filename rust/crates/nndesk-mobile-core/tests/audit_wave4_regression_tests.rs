@@ -160,9 +160,11 @@ impl PeerTransport for SimHostConnection {
         self.remote_id.clone()
     }
 
+    /// 模拟普通局域网连接，避免升级阶段干扰会话回归测试。
     fn stats(&self) -> PeerConnectionStats {
         PeerConnectionStats {
             path_kind: TransportPathKind::DirectLan,
+            p2p_upgrade_phase: Default::default(),
             rtt_ms: 5,
             packet_loss_pct: 0.0,
             tx_bitrate_kbps: 500,

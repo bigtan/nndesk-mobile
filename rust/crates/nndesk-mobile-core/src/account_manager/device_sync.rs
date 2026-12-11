@@ -138,6 +138,7 @@ impl MobileAccountManager {
         Ok(())
     }
 
+    /// 将本次发现的中继端口随账号写入 Vault，供离线启动时使用。
     pub(super) async fn finish_authenticate_and_persist(
         &self,
         clean_url: &str,
@@ -155,6 +156,7 @@ impl MobileAccountManager {
                 token: auth.token,
                 relay_url: guard.discovered_relay_url.clone(),
                 relay_quic_port: guard.discovered_quic_port,
+                relay_stun_ports: guard.discovered_stun_ports,
                 relay_quic_cert_pem: guard.discovered_cert_pem.clone(),
                 legacy_server_mode: false,
                 synced_host_count: 0,
@@ -182,12 +184,14 @@ impl MobileAccountManager {
     }
 
     /// 清空本地内存账号状态与加密 Vault 凭据，并同步归零旧版服务端降级标记及发现的自建中继/QAD 证书元数据。
+    /// 同时清除 STUN 端口，避免下个账号沿用上个账号的探测地址。
     pub(super) async fn clear_local_session(&self) -> Result<(), MobileError> {
         {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             guard.session = None;
             guard.discovered_relay_url = None;
             guard.discovered_quic_port = None;
+            guard.discovered_stun_ports = None;
             guard.discovered_cert_pem = None;
             guard.synced_host_count = 0;
             guard.last_synced_unix_secs = None;
@@ -266,14 +270,16 @@ impl MobileAccountManager {
         Ok(())
     }
 
+    /// 直接覆盖可选端口，使旧服务器或撤销的 STUN 通告能清空旧值。
     fn record_health_metadata(&self, health: &ServerHealthDto) {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.discovered_relay_url = health.relay_url.clone();
         guard.discovered_quic_port = health.relay_quic_port;
+        guard.discovered_stun_ports = health.relay_stun_ports;
         guard.discovered_cert_pem = health.relay_quic_cert_pem.clone();
     }
 
-    /// 更新内存中的健康探测中继元数据，并在已登录同一自建服且 QAD 证书或端口变更时同步写回加密 Vault。
+    /// 更新健康探测结果，只将同一自建服的 QAD 证书和 QAD/STUN 端口变更写回加密 Vault。
     pub(super) async fn record_health_metadata_and_persist(
         &self,
         health: &ServerHealthDto,
@@ -283,16 +289,19 @@ impl MobileAccountManager {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             guard.discovered_relay_url = health.relay_url.clone();
             guard.discovered_quic_port = health.relay_quic_port;
+            guard.discovered_stun_ports = health.relay_stun_ports;
             guard.discovered_cert_pem = health.relay_quic_cert_pem.clone();
 
             if let Some(sess) = guard.session.as_mut()
                 && expected_server_url.is_none_or(|url| url.eq_ignore_ascii_case(&sess.server_url))
                 && (sess.relay_url != health.relay_url
                     || sess.relay_quic_port != health.relay_quic_port
+                    || sess.relay_stun_ports != health.relay_stun_ports
                     || sess.relay_quic_cert_pem != health.relay_quic_cert_pem)
             {
                 sess.relay_url = health.relay_url.clone();
                 sess.relay_quic_port = health.relay_quic_port;
+                sess.relay_stun_ports = health.relay_stun_ports;
                 sess.relay_quic_cert_pem = health.relay_quic_cert_pem.clone();
                 Some(sess.clone())
             } else {

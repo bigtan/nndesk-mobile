@@ -95,6 +95,7 @@ async fn run_control_pump(
     }
 }
 
+/// 将升级信令交给收到它的连接，避免重连后推进另一条连接的状态机。
 async fn handle_inbound_control(
     session: &Arc<MobileRemoteSession>,
     transport: &Arc<dyn nndesk_application::ports::transport::PeerTransport>,
@@ -102,6 +103,7 @@ async fn handle_inbound_control(
     msg: ControlMessage,
 ) {
     match msg {
+        ControlMessage::P2pUpgradeSignal(msg) => transport.handle_p2p_upgrade_signal(msg),
         ControlMessage::DisplayTopology(displays) => {
             let action = session.with_adaptive(|state| state.on_topology(&displays));
             let _ = session.orchestrator.update_displays(generation, displays);

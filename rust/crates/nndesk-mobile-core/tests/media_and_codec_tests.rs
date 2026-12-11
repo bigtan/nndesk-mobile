@@ -344,10 +344,12 @@ fn muted_audio_engine_short_circuits_opus_decode_and_recovers_after_seq_jump() {
     assert!(peak > 0.2, "unmuted waveform must be audible, peak={peak}");
 }
 
+/// 在未启动升级时改变 RTT，验证遥测不会据此猜测连接路径。
 #[test]
 fn telemetry_snapshot_preserves_honest_connecting_path_kind_even_with_nonzero_rtt() {
     let connecting_stats = PeerConnectionStats {
         path_kind: TransportPathKind::Connecting,
+        p2p_upgrade_phase: Default::default(),
         rtt_ms: 0,
         packet_loss_pct: 0.0,
         tx_bitrate_kbps: 0,
@@ -374,6 +376,7 @@ fn telemetry_snapshot_preserves_honest_connecting_path_kind_even_with_nonzero_rt
 
     let relay_stats = PeerConnectionStats {
         path_kind: TransportPathKind::Relay,
+        p2p_upgrade_phase: Default::default(),
         rtt_ms: 42,
         packet_loss_pct: 0.5,
         tx_bitrate_kbps: 0,
