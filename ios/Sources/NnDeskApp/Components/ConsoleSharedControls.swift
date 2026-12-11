@@ -2,7 +2,7 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SwiftUI
 
-/// 高对比设备在线/离线状态胶囊（`● 在线` / `○ 离线`）。
+/// 柔和语义设备在线/离线状态胶囊（`● 在线` / `○ 离线`）。
 @MainActor
 public struct StatusPillView: View {
     @Environment(\.nnDeskColors) private var colors
@@ -16,8 +16,7 @@ public struct StatusPillView: View {
     }
 
     public var body: some View {
-        let pillBg = isOnline ? colors.successPillBg : colors.hover
-        let pillFg = isOnline ? colors.primaryForeground : colors.subtle
+        let (pillBg, pillFg) = colors.statusPillColors(online: isOnline)
         let pillBorder = isOnline ? colors.successPillBorder : colors.border
         let textLabel: String = {
             if isOnline { return "在线" }
@@ -191,48 +190,6 @@ public struct OutlineActionButton: View {
     }
 }
 
-/// 设备详情页一体式动作条单元格（上线性图标 + 下标签，`>= 48pt` 热区）。
-@MainActor
-public struct ActionStripCell: View {
-    @Environment(\.nnDeskColors) private var colors
-
-    public let systemImage: String
-    public let label: String
-    public let dimmed: Bool
-    public let action: () -> Void
-
-    public init(
-        systemImage: String,
-        label: String,
-        dimmed: Bool = false,
-        action: @escaping () -> Void
-    ) {
-        self.systemImage = systemImage
-        self.label = label
-        self.dimmed = dimmed
-        self.action = action
-    }
-
-    public var body: some View {
-        let opacityValue: Double = dimmed ? 0.45 : 1.0
-
-        Button(action: action) {
-            VStack(spacing: 5) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 18, weight: .regular))
-                    .foregroundStyle(colors.foreground.opacity(opacityValue))
-
-                Text(label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(colors.foreground.opacity(opacityValue))
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, minHeight: 58)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
 
 /// 自适应流式多行胶囊布局（iOS 16+ `Layout` 协议实现，供「最近连接」胶囊自动折行）。
 public struct FlowWrapLayout: Layout {

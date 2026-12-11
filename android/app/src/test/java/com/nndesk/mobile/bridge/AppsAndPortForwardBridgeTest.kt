@@ -8,6 +8,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppsAndPortForwardBridgeTest {
+    /** 旧请求在断线时结束，也要保留下一次上线刷新的机会。 */
+    @Test
+    fun `catalog refresh waits for pending work and does not spin after failure`() {
+        val initial = DeviceAppsSectionUi()
+        assertTrue(initial.needsAutomaticRefresh(false))
+        assertFalse(initial.copy(loading = true).needsAutomaticRefresh(true))
+        val failed = initial.copy(errorMessage = "offline")
+        assertFalse(failed.needsAutomaticRefresh(false))
+        assertTrue(failed.needsAutomaticRefresh(true))
+        assertFalse(initial.copy(hasLoadedOnce = true).needsAutomaticRefresh(false))
+        assertTrue(initial.copy(hasLoadedOnce = true).needsAutomaticRefresh(true))
+    }
+
 
     @Test
     fun `port forward presets cover all 7 quick templates and map SSH 22 to 10022`() {

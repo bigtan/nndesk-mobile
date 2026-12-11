@@ -133,7 +133,7 @@ public struct DeviceCredentialPromptSheet: View {
                         Image(systemName: "doc.on.clipboard")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(colors.accent)
-                            .frame(width: 40, height: 44)
+                            .frame(width: 48, height: 48)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -145,7 +145,7 @@ public struct DeviceCredentialPromptSheet: View {
                         Image(systemName: showPlainText ? "eye.slash" : "eye")
                             .font(.system(size: 15))
                             .foregroundStyle(colors.muted)
-                            .frame(width: 40, height: 44)
+                            .frame(width: 48, height: 48)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -186,80 +186,6 @@ public struct DeviceCredentialPromptSheet: View {
         guard !value.isEmpty else { return }
         fieldFocused = false
         onConfirm(value)
-    }
-}
-
-/// 设备详情页上半部一体化预览大卡片与 4/5 格自适应快捷动作条（提取为独立子组件确保单文件 `<= 500` 行）。
-@MainActor
-struct DeviceDetailHeroActionCard: View {
-    @Environment(\.nnDeskColors) private var colors
-
-    let isOnline: Bool
-    let canWol: Bool
-    let activeSessionOpen: Bool
-    let heroHeight: CGFloat
-    let showFiveStrip: Bool
-    let onEnterDesktop: () -> Void
-    let onReturnActiveSession: () -> Void
-    let onWakeDevice: () -> Void
-    let onConfigureWol: () -> Void
-    let onOpenFileTransfer: () -> Void
-    let onOpenViewOnly: () -> Void
-    let onOpenTerminal: () -> Void
-    let onOpenPortForward: () -> Void
-    let onOpenMore: () -> Void
-
-    var body: some View {
-        let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-
-        VStack(spacing: 0) {
-            HeroBloomCanvas(
-                isOnline: isOnline,
-                activeSessionOpen: activeSessionOpen,
-                canWakeOnLan: canWol,
-                previewHeight: heroHeight,
-                topCornerRadius: 12,
-                onEnterDesktop: onEnterDesktop,
-                onReturnActiveSession: onReturnActiveSession,
-                onWakeDevice: onWakeDevice,
-                onConfigureWol: onConfigureWol
-            )
-
-            Rectangle()
-                .fill(colors.border)
-                .frame(height: 1)
-
-            HStack(spacing: 0) {
-                ActionStripCell(systemImage: "folder", label: "文件传输", dimmed: !isOnline, action: onOpenFileTransfer)
-                verticalDivider
-                ActionStripCell(systemImage: "play.tv", label: "观看模式", dimmed: !isOnline, action: onOpenViewOnly)
-                verticalDivider
-                ActionStripCell(systemImage: "terminal", label: "终端", dimmed: !isOnline, action: onOpenTerminal)
-
-                if showFiveStrip {
-                    verticalDivider
-                    ActionStripCell(
-                        systemImage: "arrow.left.arrow.right",
-                        label: "端口映射",
-                        dimmed: !isOnline,
-                        action: onOpenPortForward
-                    )
-                }
-
-                verticalDivider
-                ActionStripCell(systemImage: "square.grid.2x2", label: "更多", dimmed: false, action: onOpenMore)
-            }
-            .frame(height: 60)
-            .background(colors.surface)
-        }
-        .clipShape(cardShape)
-        .overlay(cardShape.strokeBorder(colors.border, lineWidth: 1))
-    }
-
-    private var verticalDivider: some View {
-        Rectangle()
-            .fill(colors.border)
-            .frame(width: 1, height: 26)
     }
 }
 #endif

@@ -163,9 +163,10 @@ class RustMobileCoreBackend(
         }
     }
 
+    /** 与详情页共用端点归属判定，避免删除正在连接的局域网设备。 */
     override fun deleteDevice(deviceId: String) {
-        val current = _state.value.devices.find { it.deviceId == deviceId }
-        if (current?.activeSessionOpen == true) {
+        val current = knownDevices().find { it.deviceId == deviceId }
+        if (current?.ownsSession(activeSession?.state?.value?.endpointId) == true) {
             emitBanner("正在远控该电脑，请先断开连接后再删除", isError = true)
             return
         }
@@ -356,23 +357,27 @@ class RustMobileCoreBackend(
             clipboardBridge = clipboardBridge,
         )
 
+    /** 原子认领端点的加载状态，手动与自动刷新共享一次请求。 */
     override fun refreshRemoteApps(device: DeviceCardUi, pinOrPassword: String) {
         val epKey = device.endpointId.trim().lowercase()
         if (epKey.isEmpty()) return
         if (device.reachability != DeviceReachability.ONLINE) {
             _state.update { cur ->
                 val prev = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
-                cur.copy(deviceApps = cur.deviceApps + (epKey to prev.copy(loading = false, errorMessage = "电脑当前离线，上线后可刷新加载应用列表")))
+                cur.copy(deviceApps = cur.deviceApps + (epKey to prev.copy(errorMessage = "电脑当前离线，上线后可刷新加载应用列表")))
             }
             return
         }
-        _state.update { cur ->
-            val prev = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
-            cur.copy(deviceApps = cur.deviceApps + (epKey to prev.copy(loading = true, errorMessage = null)))
+        while (true) {
+            val current = _state.value
+            val previous = current.deviceApps[epKey] ?: DeviceAppsSectionUi()
+            if (previous.loading) return
+            val loading = current.copy(deviceApps = current.deviceApps + (epKey to previous.copy(loading = true, errorMessage = null)))
+            if (_state.compareAndSet(current, loading)) break
         }
         scope.launch {
-            val target = createMobileToolTarget(device.endpointId, pinOrPassword, activeSession, knownDevices())
             runCatching {
+                val target = createMobileToolTarget(device.endpointId, pinOrPassword, activeSession, knownDevices())
                 runtime.listRemoteAppsV2(target).map { it.toUiApp() }
             }.onSuccess { fetchedApps ->
                 _state.update { cur ->
@@ -392,7 +397,6 @@ class RustMobileCoreBackend(
                     cur.copy(
                         deviceApps = cur.deviceApps + (epKey to prev.copy(
                             loading = false,
-                            hasLoadedOnce = true,
                             errorMessage = readableError(err),
                         )),
                     )
@@ -431,6 +435,7 @@ class RustMobileCoreBackend(
 
     private fun knownDevices(): List<DeviceCardUi> = _state.value.devices + _state.value.lanPeers
 
+    /** 列表读取可能跨过连接或断开事件，发布时再次读取本机连接归属。 */
     private fun reloadSnapshotFromCore(autoSelectFirstOnline: Boolean) {
         scope.launch {
             runCatching {
@@ -445,6 +450,7 @@ class RustMobileCoreBackend(
                 val acct = runtime.accountSnapshot()
 
                 _state.update { cur ->
+                    val liveSession = activeSession?.state?.value
                     val nextExpanded = if (
                         autoSelectFirstOnline ||
                         cur.expandedDeviceId == null ||
@@ -461,8 +467,8 @@ class RustMobileCoreBackend(
                         lanPeers = lanOnly,
                         recentPeers = recents,
                         expandedDeviceId = nextExpanded,
-                        activeSessionPeerName = activeSession?.state?.value?.peerName,
-                        activeSessionEndpointId = activeEp,
+                        activeSessionPeerName = liveSession?.peerName,
+                        activeSessionEndpointId = liveSession?.endpointId,
                         refreshingDevices = false,
                         account = acct.toUiAccount(cur.account),
                     )

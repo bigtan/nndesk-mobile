@@ -119,22 +119,6 @@ public struct NnDeskColorTokens: Equatable, Sendable {
     public let popupSurface: NnDeskRgba
     public let popupBorder: NnDeskRgba
     public let scrim: NnDeskRgba
-    public let heroCanvasBg: NnDeskRgba
-    public let heroCanvasOfflineBg: NnDeskRgba
-    public let heroOrbOuter: NnDeskRgba
-    public let heroOrbFill: NnDeskRgba
-    public let heroOrbInner: NnDeskRgba
-    public let heroOrbBorder: NnDeskRgba
-    public let heroOrbGlow: NnDeskRgba
-    public let heroSkyTop: NnDeskRgba
-    public let heroSkyBottom: NnDeskRgba
-    public let heroRibbonDeep: NnDeskRgba
-    public let heroRibbonPrimary: NnDeskRgba
-    public let heroRibbonSecondary: NnDeskRgba
-    public let heroRibbonHighlight: NnDeskRgba
-    public let heroBottomScrim: NnDeskRgba
-    public let heroCtaBg: NnDeskRgba
-    public let heroCtaBorder: NnDeskRgba
     public let videoCanvasBackdrop: NnDeskRgba
     public let hudSurface: NnDeskRgba
     public let hudBorder: NnDeskRgba
@@ -169,7 +153,7 @@ public struct NnDeskColorTokens: Equatable, Sendable {
 
     /// 按设备在线状态返回状态胶囊背景色与前景色对，避免业务视图散落分支。
     public func statusPillColors(online: Bool) -> (background: NnDeskRgba, foreground: NnDeskRgba) {
-        online ? (successPillBg, primaryForeground) : (hover, subtle)
+        online ? (successPillBg, success) : (hover, subtle)
     }
 
     /// 按远端应用分类返回「快速启动」圆角磁贴底色与前景图标色。
@@ -233,9 +217,6 @@ public struct NnDeskColorTokens: Equatable, Sendable {
         let danger = NnDeskRgba(argb: 0xFFDC2626)
         let white = NnDeskRgba(argb: 0xFFFFFFFF)
         let slate900 = NnDeskRgba(argb: 0xFF0F172A)
-        let heroBlue = NnDeskRgba(argb: 0xFF2563EB)
-        let heroOrb = NnDeskRgba(argb: 0xFF38BDF8)
-        let heroIndigo = NnDeskRgba(argb: 0xFF818CF8)
 
         return NnDeskColorTokens(
             isDark: false,
@@ -255,10 +236,10 @@ public struct NnDeskColorTokens: Equatable, Sendable {
             accentSoft: accent.withOpacity(0.10),
             primaryForeground: white,
             darkForeground: NnDeskRgba(argb: 0xFF0B0E14),
-            success: NnDeskRgba(argb: 0xFF16A34A),
+            success: NnDeskRgba(argb: 0xFF167348),
             successDot: NnDeskRgba(argb: 0xFF22C55E),
-            successPillBg: NnDeskRgba(argb: 0xFF111827),
-            successPillBorder: slate900.withOpacity(0.18),
+            successPillBg: NnDeskRgba(argb: 0x1F167348),
+            successPillBorder: NnDeskRgba(argb: 0x39167348),
             warning: warning,
             warningSoft: warning.withOpacity(0.12),
             danger: danger,
@@ -266,22 +247,6 @@ public struct NnDeskColorTokens: Equatable, Sendable {
             popupSurface: white.withOpacity(0.96),
             popupBorder: NnDeskRgba(argb: 0xFFD5DBE5),
             scrim: slate900.withOpacity(0.28),
-            heroCanvasBg: NnDeskRgba(argb: 0xFF070D1D),
-            heroCanvasOfflineBg: NnDeskRgba(argb: 0xFF1B212D),
-            heroOrbOuter: heroBlue.withOpacity(0.14),
-            heroOrbFill: heroOrb.withOpacity(0.16),
-            heroOrbInner: heroIndigo.withOpacity(0.18),
-            heroOrbBorder: white.withOpacity(0.10),
-            heroOrbGlow: heroBlue.withOpacity(0.32),
-            heroSkyTop: NnDeskRgba(argb: 0xFFBBD7F6),
-            heroSkyBottom: NnDeskRgba(argb: 0xFF7CAEE8),
-            heroRibbonDeep: NnDeskRgba(argb: 0xFF002D9C),
-            heroRibbonPrimary: NnDeskRgba(argb: 0xFF0B57D0),
-            heroRibbonSecondary: NnDeskRgba(argb: 0xFF2581F8),
-            heroRibbonHighlight: NnDeskRgba(argb: 0xFF7CC4FF),
-            heroBottomScrim: NnDeskRgba(argb: 0xBD09152E),
-            heroCtaBg: slate900.withOpacity(0.58),
-            heroCtaBorder: white.withOpacity(0.28),
             videoCanvasBackdrop: NnDeskRgba(argb: 0xFF000000),
             hudSurface: NnDeskRgba(argb: 0xC70A0C10),
             hudBorder: white.withOpacity(0.14),
@@ -330,9 +295,6 @@ public struct NnDeskColorTokens: Equatable, Sendable {
         let white = NnDeskRgba(argb: 0xFFFFFFFF)
         let black = NnDeskRgba(argb: 0xFF000000)
         let slate900 = NnDeskRgba(argb: 0xFF0F172A)
-        let heroBlue = NnDeskRgba(argb: 0xFF2563EB)
-        let heroOrb = NnDeskRgba(argb: 0xFF38BDF8)
-        let heroIndigo = NnDeskRgba(argb: 0xFF818CF8)
 
         return NnDeskColorTokens(
             isDark: true,
@@ -354,8 +316,8 @@ public struct NnDeskColorTokens: Equatable, Sendable {
             darkForeground: NnDeskRgba(argb: 0xFF0B0E14),
             success: NnDeskRgba(argb: 0xFF22C55E),
             successDot: NnDeskRgba(argb: 0xFF22C55E),
-            successPillBg: NnDeskRgba(argb: 0xFF1E2636),
-            successPillBorder: white.withOpacity(0.14),
+            successPillBg: NnDeskRgba(argb: 0x2922C55E),
+            successPillBorder: NnDeskRgba(argb: 0x4722C55E),
             warning: warning,
             warningSoft: warning.withOpacity(0.16),
             danger: danger,
@@ -363,22 +325,6 @@ public struct NnDeskColorTokens: Equatable, Sendable {
             popupSurface: NnDeskRgba(argb: 0xFF1A1E27).withOpacity(0.96),
             popupBorder: NnDeskRgba(argb: 0xFF343B4A),
             scrim: black.withOpacity(0.48),
-            heroCanvasBg: NnDeskRgba(argb: 0xFF070C1A),
-            heroCanvasOfflineBg: NnDeskRgba(argb: 0xFF191E28),
-            heroOrbOuter: heroBlue.withOpacity(0.13),
-            heroOrbFill: heroOrb.withOpacity(0.15),
-            heroOrbInner: heroIndigo.withOpacity(0.16),
-            heroOrbBorder: white.withOpacity(0.10),
-            heroOrbGlow: heroBlue.withOpacity(0.30),
-            heroSkyTop: NnDeskRgba(argb: 0xFF10244A),
-            heroSkyBottom: NnDeskRgba(argb: 0xFF09152E),
-            heroRibbonDeep: NnDeskRgba(argb: 0xFF062C80),
-            heroRibbonPrimary: NnDeskRgba(argb: 0xFF145CE0),
-            heroRibbonSecondary: NnDeskRgba(argb: 0xFF3388FF),
-            heroRibbonHighlight: NnDeskRgba(argb: 0xFF7EC8FF),
-            heroBottomScrim: NnDeskRgba(argb: 0xCC060D1D),
-            heroCtaBg: slate900.withOpacity(0.64),
-            heroCtaBorder: white.withOpacity(0.28),
             videoCanvasBackdrop: black,
             hudSurface: NnDeskRgba(argb: 0xC70A0C10),
             hudBorder: white.withOpacity(0.14),

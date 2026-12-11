@@ -51,22 +51,6 @@ public struct NnDeskPalette: Equatable, Sendable {
     public let scrim: Color
 
     // MARK: - 设备详情 Hero 流光画布
-    public let heroCanvasBg: Color
-    public let heroCanvasOfflineBg: Color
-    public let heroOrbOuter: Color
-    public let heroOrbFill: Color
-    public let heroOrbInner: Color
-    public let heroOrbBorder: Color
-    public let heroOrbGlow: Color
-    public let heroSkyTop: Color
-    public let heroSkyBottom: Color
-    public let heroRibbonDeep: Color
-    public let heroRibbonPrimary: Color
-    public let heroRibbonSecondary: Color
-    public let heroRibbonHighlight: Color
-    public let heroBottomScrim: Color
-    public let heroCtaBg: Color
-    public let heroCtaBorder: Color
 
     // MARK: - 远控会话视口、HUD 与本地光标
     public let videoCanvasBackdrop: Color
@@ -158,22 +142,6 @@ public struct NnDeskPalette: Equatable, Sendable {
         self.popupBorder = Self.color(tokens.popupBorder)
         self.scrim = Self.color(tokens.scrim)
 
-        self.heroCanvasBg = Self.color(tokens.heroCanvasBg)
-        self.heroCanvasOfflineBg = Self.color(tokens.heroCanvasOfflineBg)
-        self.heroOrbOuter = Self.color(tokens.heroOrbOuter)
-        self.heroOrbFill = Self.color(tokens.heroOrbFill)
-        self.heroOrbInner = Self.color(tokens.heroOrbInner)
-        self.heroOrbBorder = Self.color(tokens.heroOrbBorder)
-        self.heroOrbGlow = Self.color(tokens.heroOrbGlow)
-        self.heroSkyTop = Self.color(tokens.heroSkyTop)
-        self.heroSkyBottom = Self.color(tokens.heroSkyBottom)
-        self.heroRibbonDeep = Self.color(tokens.heroRibbonDeep)
-        self.heroRibbonPrimary = Self.color(tokens.heroRibbonPrimary)
-        self.heroRibbonSecondary = Self.color(tokens.heroRibbonSecondary)
-        self.heroRibbonHighlight = Self.color(tokens.heroRibbonHighlight)
-        self.heroBottomScrim = Self.color(tokens.heroBottomScrim)
-        self.heroCtaBg = Self.color(tokens.heroCtaBg)
-        self.heroCtaBorder = Self.color(tokens.heroCtaBorder)
 
         self.videoCanvasBackdrop = Self.color(tokens.videoCanvasBackdrop)
         self.hudSurface = Self.color(tokens.hudSurface)

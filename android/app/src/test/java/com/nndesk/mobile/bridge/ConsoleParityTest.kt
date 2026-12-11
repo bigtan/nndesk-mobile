@@ -192,6 +192,10 @@ class ConsoleParityTest {
         val trustedByFlag = untrustedLan.copy(sameAccountTrusted = true)
         val trustedBySource = untrustedSaved.copy(discoverySource = DiscoverySourceUi.ACCOUNT_SYNC)
 
+        assertTrue(untrustedSaved.ownsSession(untrustedSaved.endpointId.uppercase()))
+        assertFalse(untrustedSaved.copy(activeSessionOpen = true).ownsSession(null))
+        assertFalse(untrustedSaved.copy(activeSessionOpen = true).ownsSession(untrustedLan.endpointId))
+
         // 非同账号、无缓存凭据、无活跃会话 -> 必须弹密码/验证码抽屉
         assertTrue(requiresCredentialForQuickLaunch(untrustedSaved, cachedCredential = null, hasActiveSession = false))
         assertTrue(requiresCredentialForQuickLaunch(untrustedSaved, cachedCredential = "   ", hasActiveSession = false))

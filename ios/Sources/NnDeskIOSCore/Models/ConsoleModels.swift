@@ -312,6 +312,11 @@ public struct DeviceAppsState: Equatable, Sendable {
     public var launchingAppKey: String?
     public var errorMessage: String?
 
+    /// 旧请求完成后再消费上线事件，首次失败留给手动重试。
+    public func needsAutomaticRefresh(reconnected: Bool) -> Bool {
+        !loading && (reconnected || (!hasLoadedOnce && errorMessage == nil))
+    }
+
     public init(
         loading: Bool = false,
         hasLoadedOnce: Bool = false,

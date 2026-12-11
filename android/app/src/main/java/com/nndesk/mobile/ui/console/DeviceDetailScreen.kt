@@ -2,30 +2,18 @@
 package com.nndesk.mobile.ui.console
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.OndemandVideo
-import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.nndesk.mobile.bridge.ConsoleBridge
 import com.nndesk.mobile.bridge.DeviceAppsSectionUi
@@ -44,17 +31,11 @@ import com.nndesk.mobile.bridge.RemotePowerCommand
 import com.nndesk.mobile.bridge.SessionInteractionMode
 import com.nndesk.mobile.bridge.requiresCredentialForQuickLaunch
 import com.nndesk.mobile.theme.NnDeskTheme
-import com.nndesk.mobile.ui.components.ActionStripCell
 import com.nndesk.mobile.ui.components.ConfirmActionDialog
 import com.nndesk.mobile.ui.components.SingleInputDialog
 
 /**
- * 移动端独立设备详情页：
- * 1. 顶栏：`<` 返回 + `[● 在线]` / `[○ 离线]` 状态胶囊 + 粗体电脑名称 + `⋮` 三点菜单；
- * 2. 一体化大圆角桌面预览卡：Windows 11 流光丝带画布 + `进入桌面 ›` + 4 格/宽屏 5 格平衡白底动作条；
- * 3. `更多(⊞)` 干净底部抽屉：端口映射、锁定远端桌面、配置 WoL MAC、重启/关机二次确认；
- * 4. 下方「快速启动」4 列/宽屏 5 列远端已安装应用网格与自定义启动路径添加：非同账号且无缓存凭据/活跃会话时
- *    先弹出 [QuickLaunchCredentialSheet] 收集验证码或密码后再建连启动，同账号或已缓存凭据设备保持直启。
+ * 指挥卡和管理菜单共享本机会话归属，所有远端动作经过同一授权入口。
  */
 @Composable
 internal fun DeviceDetailScreen(
@@ -75,10 +56,8 @@ internal fun DeviceDetailScreen(
     onCacheCredential: (String) -> Unit = {},
 ) {
     val colors = NnDeskTheme.colors
-    val shapes = NnDeskTheme.shapes
     val isOnline = device.reachability == DeviceReachability.ONLINE
-    val activeSessionForThisPeer = device.activeSessionOpen ||
-        (activeSessionEndpointId != null && activeSessionEndpointId.equals(device.endpointId, ignoreCase = true))
+    val activeSessionForThisPeer = device.ownsSession(activeSessionEndpointId)
     val needsQuickLaunchCredential = requiresCredentialForQuickLaunch(
         device = device,
         cachedCredential = cachedCredential,
@@ -90,16 +69,17 @@ internal fun DeviceDetailScreen(
         cachedCredential.orEmpty().trim()
     }
 
-    var showMoreDrawer by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showWolDialog by remember { mutableStateOf(false) }
-    var pendingPowerConfirm by remember { mutableStateOf<RemotePowerCommand?>(null) }
-    var pendingCredentialAction by remember(device.endpointId) {
+    var showMoreDrawer by remember(device.deviceId) { mutableStateOf(false) }
+    var showRenameDialog by remember(device.deviceId) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(device.deviceId, activeSessionForThisPeer) { mutableStateOf(false) }
+    var showWolDialog by remember(device.deviceId) { mutableStateOf(false) }
+    var pendingPowerConfirm by remember(device.deviceId, isOnline) { mutableStateOf<RemotePowerCommand?>(null) }
+    var pendingCredentialAction by remember(device.deviceId, device.endpointId, isOnline) {
         mutableStateOf<PendingDeviceCredentialAction?>(null)
     }
-    var offlineHint by remember { mutableStateOf<String?>(null) }
+    var offlineHint by remember(device.deviceId, isOnline) { mutableStateOf<String?>(null) }
 
+    /** 离线点击仍解释恢复条件，自定义路径管理不经过远端门禁。 */
     fun requireOnlineOrHint(featureName: String, action: () -> Unit) {
         if (isOnline) {
             offlineHint = null
@@ -134,6 +114,8 @@ internal fun DeviceDetailScreen(
     ) {
         DeviceDetailTopBar(
             device = device,
+            activeSession = activeSessionForThisPeer,
+            onForgetCredential = if (!cachedCredential.isNullOrBlank()) ({ onCacheCredential("") }) else null,
             onBack = onBack,
             onRefreshAll = {
                 bridge.refreshDevices()
@@ -144,11 +126,10 @@ internal fun DeviceDetailScreen(
             onRename = { showRenameDialog = true },
             onToggleFavorite = { bridge.setDeviceFavorite(device.deviceId, !device.favorite) },
             onConfigureWol = { showWolDialog = true },
-            onWakeDevice = { bridge.wakeDevice(device.deviceId) },
             onDelete = { showDeleteConfirm = true },
         )
 
-        if (!activeSessionPeerName.isNullOrBlank()) {
+        if (!activeSessionForThisPeer && !activeSessionPeerName.isNullOrBlank()) {
             ActiveSessionReturnStrip(
                 peerName = activeSessionPeerName,
                 onReturnSession = onReturnActiveSession,
@@ -164,8 +145,7 @@ internal fun DeviceDetailScreen(
         ) {
             val isWideTablet = maxWidth >= 560.dp
             val contentMaxWidth = if (isWideTablet) 760.dp else NnDeskTheme.spacing.consoleMaxWidth
-            val heroHeight = if (isWideTablet) 216.dp else 184.dp
-            val appGridCols = if (isWideTablet) 5 else 4
+            val appGridCols = if (isWideTablet) 3 else 2
 
             Column(
                 modifier = Modifier
@@ -183,84 +163,29 @@ internal fun DeviceDetailScreen(
                     )
                 }
 
-                // 一体化大圆角桌面预览 + 底部四格/五格平衡白底动作条
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(shapes.card)
-                        .background(colors.surface)
-                        .border(1.dp, colors.border, shapes.card),
-                ) {
-                    HeroBloomWallpaperBox(
-                        device = device,
-                        isOnline = isOnline,
-                        previewHeight = heroHeight,
-                        topCornerRadius = 12.dp,
-                        onEnterDesktop = {
-                            runWithCredential(PendingDeviceCredentialAction.EnterDesktop(mode = null, app = null))
-                        },
-                        onReturnActiveSession = onReturnActiveSession,
-                        onWakeDevice = { bridge.wakeDevice(device.deviceId) },
-                        onConfigureWol = { showWolDialog = true },
-                    )
-
-                    HorizontalDivider(thickness = 1.dp, color = colors.border)
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(60.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ActionStripCell(
-                            icon = Icons.Outlined.FolderOpen,
-                            label = "文件传输",
-                            dimmed = !isOnline,
-                            onClick = { requireOnlineOrHint("文件传输") { runWithCredential(PendingDeviceCredentialAction.OpenFileTransfer) } },
-                            modifier = Modifier.weight(1f),
-                        )
-                        CenteredActionDivider()
-                        ActionStripCell(
-                            icon = Icons.Outlined.OndemandVideo,
-                            label = "观看模式",
-                            dimmed = !isOnline,
-                            onClick = {
-                                requireOnlineOrHint("观看模式") {
-                                    runWithCredential(PendingDeviceCredentialAction.EnterDesktop(SessionInteractionMode.VIEW_ONLY, null))
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        CenteredActionDivider()
-                        ActionStripCell(
-                            icon = Icons.Outlined.Terminal,
-                            label = "终端",
-                            dimmed = !isOnline,
-                            onClick = { requireOnlineOrHint("终端") { runWithCredential(PendingDeviceCredentialAction.OpenTerminal) } },
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (isWideTablet) {
-                            CenteredActionDivider()
-                            ActionStripCell(
-                                icon = Icons.Outlined.SwapHoriz,
-                                label = "端口映射",
-                                dimmed = !isOnline,
-                                onClick = { requireOnlineOrHint("端口映射") { runWithCredential(PendingDeviceCredentialAction.OpenPortForward) } },
-                                modifier = Modifier.weight(1f),
-                            )
+                DeviceCommandCard(device, isOnline, activeSessionForThisPeer,
+                    session = if (activeSessionForThisPeer) bridge.activeSessionController() else null,
+                    onPrimary = {
+                        when {
+                            activeSessionForThisPeer -> onReturnActiveSession()
+                            isOnline -> runWithCredential(PendingDeviceCredentialAction.EnterDesktop(null, null))
+                            device.canWakeOnLan -> bridge.wakeDevice(device.deviceId)
                         }
-                        CenteredActionDivider()
-                        ActionStripCell(
-                            icon = Icons.Outlined.GridView,
-                            label = "更多",
-                            dimmed = false,
-                            onClick = { showMoreDrawer = true },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-
-                // 下方 1:1 UU「快速启动」远端应用网格
+                    },
+                    onSecondary = {
+                        when {
+                            activeSessionForThisPeer -> bridge.disconnectAllSessions("detail_disconnect")
+                            isOnline -> runWithCredential(PendingDeviceCredentialAction.EnterDesktop(SessionInteractionMode.VIEW_ONLY, null))
+                            else -> showWolDialog = true
+                        }
+                    },
+                )
+                DeviceToolCards(isOnline,
+                    onFiles = { requireOnlineOrHint("文件传输") { runWithCredential(PendingDeviceCredentialAction.OpenFileTransfer) } },
+                    onTerminal = { requireOnlineOrHint("远程终端") { runWithCredential(PendingDeviceCredentialAction.OpenTerminal) } },
+                    onPorts = { requireOnlineOrHint("端口映射") { runWithCredential(PendingDeviceCredentialAction.OpenPortForward) } },
+                    onPower = { showMoreDrawer = true },
+                )
                 QuickLaunchAppsSection(
                     endpointId = device.endpointId,
                     isOnline = isOnline,
@@ -295,10 +220,6 @@ internal fun DeviceDetailScreen(
             device = device,
             isOnline = isOnline,
             onDismiss = { showMoreDrawer = false },
-            onOpenPortForward = {
-                showMoreDrawer = false
-                requireOnlineOrHint("端口映射") { runWithCredential(PendingDeviceCredentialAction.OpenPortForward) }
-            },
             onLockRemoteScreen = {
                 showMoreDrawer = false
                 requireOnlineOrHint("远程锁屏") {
@@ -341,7 +262,7 @@ internal fun DeviceDetailScreen(
         )
     }
 
-    if (showDeleteConfirm) {
+    if (showDeleteConfirm && !activeSessionForThisPeer) {
         ConfirmActionDialog(
             title = "删除设备",
             message = "确定将「${device.name}」从设备列表中移除吗？移除后仍可通过账号同步或协助口令重新添加。",
@@ -366,7 +287,7 @@ internal fun DeviceDetailScreen(
         )
     }
 
-    pendingCredentialAction?.let { action ->
+    pendingCredentialAction?.takeIf { isOnline }?.let { action ->
         QuickLaunchCredentialSheet(
             deviceName = device.name,
             appName = (action as? PendingDeviceCredentialAction.EnterDesktop)?.app?.name.orEmpty(),
@@ -399,7 +320,7 @@ internal fun DeviceDetailScreen(
             confirmLabel = "确认$actionText",
             onConfirm = {
                 pendingPowerConfirm = null
-                runWithCredential(PendingDeviceCredentialAction.PowerAction(cmd))
+                requireOnlineOrHint(actionText) { runWithCredential(PendingDeviceCredentialAction.PowerAction(cmd)) }
             },
             onDismiss = { pendingPowerConfirm = null },
         )
@@ -445,14 +366,4 @@ private fun dispatchCredentialAction(
     PendingDeviceCredentialAction.OpenPortForward -> onOpenPortForward(credential)
     PendingDeviceCredentialAction.RefreshApps -> bridge.refreshRemoteApps(device, credential)
     is PendingDeviceCredentialAction.PowerAction -> bridge.triggerRemotePower(device, action.command, credential)
-}
-
-@Composable
-private fun CenteredActionDivider() {
-    Box(
-        modifier = Modifier
-            .width(1.dp)
-            .height(26.dp)
-            .background(NnDeskTheme.colors.border),
-    )
 }

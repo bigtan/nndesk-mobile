@@ -3,7 +3,7 @@
 import NnDeskIOSCore
 import SwiftUI
 
-/// 设备详情「快速启动」添加自定义启动路径表单弹窗（拆分独立文件以保持单文件 `<= 500` 行）。
+/// 常用应用路径保存在本地，设备离线时也可填写。
 @MainActor
 struct QuickLaunchAddAppSheet: View {
     @Environment(\.nnDeskColors) private var colors
@@ -74,7 +74,7 @@ struct QuickLaunchAddAppSheet: View {
                             .overlay(fieldShape.strokeBorder(colors.borderStrong, lineWidth: 1))
                     }
 
-                    PrimaryActionButton(title: "保存到快速启动", isDisabled: !canSubmit) {
+                    PrimaryActionButton(title: "保存到常用应用", isDisabled: !canSubmit) {
                         let parsedArgs = draftArgsText
                             .split(whereSeparator: \.isWhitespace)
                             .map(String.init)
@@ -92,7 +92,7 @@ struct QuickLaunchAddAppSheet: View {
                 .padding(18)
             }
             .background(colors.surface.ignoresSafeArea())
-            .navigationTitle("添加快速启动应用")
+            .navigationTitle("添加常用应用")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

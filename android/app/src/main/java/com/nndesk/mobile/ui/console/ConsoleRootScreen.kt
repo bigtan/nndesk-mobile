@@ -107,8 +107,8 @@ fun ConsoleRootScreen(
     var assistTargetDraft by rememberSaveable { mutableStateOf("") }
     var assistPinDraft by rememberSaveable { mutableStateOf("") }
     var assistHintNameDraft by rememberSaveable { mutableStateOf<String?>(null) }
-    // 进程级内存凭据缓存（按 endpointId 小写索引），避免同会话反复弹窗且不落盘明文密码。
-    var cachedDeviceCredentials by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // 当前账号内存凭据缓存（设备和规范化端点共同索引），避免同会话反复弹窗且不落盘明文密码。
+    var cachedDeviceCredentials by remember(state.account.loggedIn, state.account.username, state.account.serverUrl) { mutableStateOf<Map<Pair<String, String>, String>>(emptyMap()) }
 
     val detailDevice = selectedDetailDeviceId?.let { targetId ->
         state.devices.find { it.deviceId == targetId }
@@ -154,25 +154,26 @@ fun ConsoleRootScreen(
             transitionSpec = {
                 fadeIn(tween(durationMs)) togetherWith fadeOut(tween(durationMs))
             },
-            contentKey = { it?.deviceId ?: "console-tabs" },
+            contentKey = { it?.let { peer -> peer.deviceId to peer.endpointId } ?: "console-tabs" },
             label = "console-detail-switch",
             modifier = Modifier.fillMaxSize(),
         ) { activeDetail ->
             if (activeDetail != null) {
                 val appsKey = activeDetail.endpointId.trim().lowercase()
+                val credentialKey = activeDetail.deviceId to appsKey
                 val appsSection = state.deviceApps[appsKey] ?: DeviceAppsSectionUi()
                 DeviceDetailScreen(
                     device = activeDetail,
                     appsSection = appsSection,
                     activeSessionPeerName = state.activeSessionPeerName,
                     activeSessionEndpointId = state.activeSessionEndpointId,
-                    cachedCredential = cachedDeviceCredentials[appsKey],
+                    cachedCredential = cachedDeviceCredentials[credentialKey],
                     legacyServerMode = state.account.isLegacyServerMode && activeDetail.discoverySource == DiscoverySourceUi.SAVED,
                     onCacheCredential = { cred ->
                         val cleaned = cred.trim()
                         if (cleaned.isNotEmpty()) {
-                            cachedDeviceCredentials = cachedDeviceCredentials + (appsKey to cleaned)
-                        }
+                            cachedDeviceCredentials = cachedDeviceCredentials + (credentialKey to cleaned)
+                        } else cachedDeviceCredentials = cachedDeviceCredentials - credentialKey
                     },
                     bridge = bridge,
                     onBack = { selectedDetailDeviceId = null },
@@ -258,8 +259,11 @@ fun ConsoleRootScreen(
                                         if (cleanedPin.isNotEmpty()) {
                                             val parsed = bridge.parseAssistInput(target)
                                             val epKey = (parsed.endpointId ?: target).trim().lowercase()
-                                            if (epKey.isNotEmpty()) {
-                                                cachedDeviceCredentials = cachedDeviceCredentials + (epKey to cleanedPin)
+                                            val peer = (state.devices + state.lanPeers).firstOrNull {
+                                                epKey.isNotEmpty() && it.endpointId.equals(epKey, ignoreCase = true)
+                                            }
+                                            if (peer != null) {
+                                                cachedDeviceCredentials = cachedDeviceCredentials + ((peer.deviceId to epKey) to cleanedPin)
                                             }
                                         }
                                         onNavigateToSession(

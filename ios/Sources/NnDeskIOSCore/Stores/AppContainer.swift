@@ -238,15 +238,9 @@ public final class AppContainer {
 
     public func navigateBackToConsole() { activeRoute = .console }
 
+    /// 路由只选择设备，目录的授权、重连与首次加载由详情页统一驱动。
     public func openDeviceDetail(deviceId: String) {
         activeRoute = .deviceDetail(deviceId: deviceId)
-        if let dev = consoleStore.device(byId: deviceId),
-           dev.status.isOnline,
-           (dev.sameAccountTrusted || hasReusableActiveSession(for: dev))
-        {
-            let handle = reusableSessionHandle(for: dev)
-            Task { await consoleStore.refreshRemoteApps(for: dev, activeSessionHandle: handle) }
-        }
     }
 
     /// 判断指定设备是否已持有大小写无关匹配的活跃远控会话。

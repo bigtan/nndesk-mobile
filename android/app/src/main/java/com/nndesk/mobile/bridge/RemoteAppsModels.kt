@@ -64,6 +64,10 @@ data class DeviceAppsSectionUi(
     val launchingAppKey: String? = null,
     val errorMessage: String? = null,
 ) {
+    /** 重连等待在途请求结束；首次失败保留错误，避免自动重试循环。 */
+    fun needsAutomaticRefresh(reconnected: Boolean): Boolean =
+        !loading && (reconnected || (!hasLoadedOnce && errorMessage == null))
+
     /**
      * 合并用户自定义启动项与远端自动发现的已安装应用：
      * 1. 自定义项与远端同名路径重合时，自动合并远端实时 `isRunning / englishName / windowTitles` 元数据；

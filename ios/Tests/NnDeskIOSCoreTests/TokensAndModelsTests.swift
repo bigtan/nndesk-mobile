@@ -23,7 +23,7 @@ final class TokensAndModelsTests: XCTestCase {
         // 在线/离线状态胶囊映射
         let onlinePill = light.statusPillColors(online: true)
         XCTAssertEqual(onlinePill.background, light.successPillBg)
-        XCTAssertEqual(onlinePill.foreground, light.primaryForeground)
+        XCTAssertEqual(onlinePill.foreground, light.success)
         let offlinePill = dark.statusPillColors(online: false)
         XCTAssertEqual(offlinePill.background, dark.hover)
         XCTAssertEqual(offlinePill.foreground, dark.subtle)
@@ -68,14 +68,11 @@ final class TokensAndModelsTests: XCTestCase {
         XCTAssertEqual(metrics.transitionSeconds(systemReduceMotion: true, appReduceMotion: false), 0.0)
         XCTAssertEqual(metrics.transitionSeconds(systemReduceMotion: false, appReduceMotion: true), 0.0)
 
-        // iPhone 竖屏紧凑宽度：4 格动作栏 + 4 列快速启动网格
-        XCTAssertFalse(NnDeskMetricsTokens.shouldShowFiveColumnActionStrip(isRegularHorizontalClass: false, viewportWidthPt: 393))
-        XCTAssertEqual(NnDeskMetricsTokens.quickLaunchGridColumns(isRegularHorizontalClass: false, viewportWidthPt: 393), 4)
+        // iPhone 竖屏紧凑宽度：两列应用
+        XCTAssertEqual(NnDeskMetricsTokens.quickLaunchGridColumns(isRegularHorizontalClass: false, viewportWidthPt: 393), 2)
 
-        // iPad Regular 或横屏 >= 560pt：5 格动作栏 + 6 列快速启动网格
-        XCTAssertTrue(NnDeskMetricsTokens.shouldShowFiveColumnActionStrip(isRegularHorizontalClass: true, viewportWidthPt: 820))
-        XCTAssertTrue(NnDeskMetricsTokens.shouldShowFiveColumnActionStrip(isRegularHorizontalClass: false, viewportWidthPt: 600))
-        XCTAssertEqual(NnDeskMetricsTokens.quickLaunchGridColumns(isRegularHorizontalClass: true, viewportWidthPt: 820), 6)
+        // iPad Regular 或横屏 >= 560pt：三列应用
+        XCTAssertEqual(NnDeskMetricsTokens.quickLaunchGridColumns(isRegularHorizontalClass: true, viewportWidthPt: 820), 3)
     }
 
     /// 验证远端应用智能分类与自定义启动项置前去重。

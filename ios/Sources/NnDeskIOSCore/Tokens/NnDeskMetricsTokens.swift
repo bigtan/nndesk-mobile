@@ -9,8 +9,8 @@ public struct NnDeskMetricsTokens: Equatable, Sendable {
     public static let uiTransitionDurationMs: Int = 140
     /// 悬浮球闲置降透贴边等待毫秒数（3000ms）。
     public static let controlBallIdleDelayMs: Int = 3_000
-    /// iPad / 横屏宽视口在设备详情页从 4 格动作栏自动升格为 5 格动作栏的阈值宽度（`560pt`）。
-    public static let wideActionStripBreakpointPt: Double = 560.0
+    /// iPad / 横屏宽视口在设备详情页从两列应用切换至三列应用的阈值宽度（`560pt`）。
+    public static let wideAppGridBreakpointPt: Double = 560.0
 
     // MARK: - 圆角令牌（同心圆角原则）
     public let radiusSm: Double = 6.0
@@ -34,8 +34,6 @@ public struct NnDeskMetricsTokens: Equatable, Sendable {
     public let minTouchTarget: Double = 48.0
     public let topBarHeight: Double = 56.0
     public let bottomBarHeight: Double = 64.0
-    public let heroPreviewHeight: Double = 148.0
-    public let actionStripHeight: Double = 56.0
     public let shortcutBarHeight: Double = 42.0
     public let shortcutKeyVisualHeight: Double = 34.0
     public let shortcutKeyMinWidth: Double = 44.0
@@ -70,19 +68,11 @@ public struct NnDeskMetricsTokens: Equatable, Sendable {
         return Double(Self.uiTransitionDurationMs) / 1000.0
     }
 
-    /// 根据视口宽度与紧凑/常规水平尺寸类判断设备详情页动作条应展示 4 格（iPhone 竖屏）还是 5 格（iPad/宽屏含端口映射）。
-    public static func shouldShowFiveColumnActionStrip(
-        isRegularHorizontalClass: Bool,
-        viewportWidthPt: Double
-    ) -> Bool {
-        isRegularHorizontalClass || viewportWidthPt >= wideActionStripBreakpointPt
-    }
-
-    /// 根据视口宽度与尺寸类返回设备详情页「快速启动」应用网格列数（iPhone 4 列 / iPad 宽屏 6 列）。
+    /// 窄屏保留两列水平卡，宽屏增加一列以约束阅读跨度。
     public static func quickLaunchGridColumns(
         isRegularHorizontalClass: Bool,
         viewportWidthPt: Double
     ) -> Int {
-        (isRegularHorizontalClass || viewportWidthPt >= wideActionStripBreakpointPt) ? 6 : 4
+        (isRegularHorizontalClass || viewportWidthPt >= wideAppGridBreakpointPt) ? 3 : 2
     }
 }

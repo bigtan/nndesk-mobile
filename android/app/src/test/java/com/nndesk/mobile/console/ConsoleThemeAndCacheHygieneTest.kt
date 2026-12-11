@@ -37,10 +37,10 @@ class ConsoleThemeAndCacheHygieneTest {
     }
 
     @Test
-    fun `palette provides high-contrast hero ribbon and app category tokens in both themes`() {
+    fun `palette provides semantic online status and app category tokens in both themes`() {
         for (scheme in listOf(NnDeskPalette.light(), NnDeskPalette.dark())) {
-            assertTrue(scheme.heroRibbonPrimary.alpha == 1f)
-            assertTrue(scheme.heroBottomScrim.alpha > 0.6f)
+            assertTrue(scheme.statusPillColors(true).second == scheme.success)
+            assertTrue(scheme.successPillBg.alpha in 0.11f..0.17f)
             for (category in RemoteAppCategoryUi.entries) {
                 val (bg, fg) = scheme.remoteAppIconColors(category)
                 assertEquals(1f, bg.alpha, 0.001f)

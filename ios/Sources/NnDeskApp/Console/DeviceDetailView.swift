@@ -3,10 +3,7 @@
 import NnDeskIOSCore
 import SwiftUI
 
-/// iOS / iPadOS 自适应独立设备详情页：
-/// - 顶栏：`<` 返回 + `● 在线` 胶囊 + 粗体主机名 + 收藏星标 + `⋯` 菜单；
-/// - 一体化大卡片：上半 Win11 蓝色丝带流光画布悬浮 `进入桌面 ›`，下半一体动作条（iPhone 4 格 / iPad 宽视口 5 格含端口映射）；
-/// - 下方紧接 `QuickLaunchGridSection`（iPhone 4 列 / iPad 6 列）。
+/// 指挥卡展示当前设备状态，其他设备的会话单独提供返回入口。
 @MainActor
 public struct DeviceDetailView: View {
     @Environment(\.nnDeskColors) private var colors
@@ -29,7 +26,6 @@ public struct DeviceDetailView: View {
     @State private var showDeleteConfirm: Bool = false
     @State private var pendingAuthAction: PendingAuthenticatedDeviceAction?
     @State private var credentialDraft: String = ""
-    @State private var sessionCachedCredential: String = ""
     @State private var renameDraft: String = ""
     @State private var wolMacDraft: String = ""
     @State private var wolBroadcastDraft: String = ""
@@ -49,25 +45,44 @@ public struct DeviceDetailView: View {
     }
 
     public var body: some View {
-        if let device = currentDevice {
-            detailContent(for: device)
-        } else {
-            missingDeviceFallback
+        Group {
+            if let device = currentDevice {
+                detailContent(for: device)
+            } else {
+                missingDeviceFallback
+            }
         }
+        .onChange(of: deviceId) { resetDeviceState() }
+        .onChange(of: currentDevice?.endpointId) { resetDeviceState() }
     }
 
+    /// 先撤销延迟弹层动作，防止旧抽屉的 onDismiss 在新设备上再次弹出授权或 WoL 表单。
+    private func resetDeviceState() {
+        pendingSheetAfterMoreDismiss = nil
+        showMoreSheet = false
+        showRenameAlert = false
+        showWolSheet = false
+        showDeleteConfirm = false
+        pendingAuthAction = nil
+        credentialDraft = ""
+        renameDraft = ""
+        wolMacDraft = ""
+        wolBroadcastDraft = ""
+        wolPortDraft = "9"
+    }
+
+    /// 全部远端操作复用同设备授权，离线仍能管理本地路径。
     private func detailContent(for device: DeviceItem) -> some View {
         let isOnline = device.status.isOnline
         let canWol = device.hasWol || !(device.wolMac?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let activeSessionForThisPeer = container.hasActiveSession &&
-            container.sessionStore.snapshot.targetEndpoint.caseInsensitiveCompare(device.endpointId) == .orderedSame
+        let activeSessionForThisPeer = container.hasReusableActiveSession(for: device)
 
         return VStack(spacing: 0) {
-            detailTopBar(device: device, isOnline: isOnline, canWol: canWol, isSessionOpen: activeSessionForThisPeer)
+            detailTopBar(device: device, isSessionOpen: activeSessionForThisPeer)
 
-            if container.hasActiveSession {
+            if container.hasActiveSession && !activeSessionForThisPeer {
                 let hostName = container.sessionStore.snapshot.remoteHostName.isEmpty
-                    ? device.name
+                    ? container.sessionStore.snapshot.targetEndpoint
                     : container.sessionStore.snapshot.remoteHostName
                 ActiveSessionReturnStrip(
                     peerName: hostName,
@@ -85,61 +100,35 @@ public struct DeviceDetailView: View {
             GeometryReader { geo in
                 let viewportWidth = Double(geo.size.width)
                 let isRegular = horizontalSizeClass == .regular
-                let showFiveStrip = NnDeskMetricsTokens.shouldShowFiveColumnActionStrip(
-                    isRegularHorizontalClass: isRegular,
-                    viewportWidthPt: viewportWidth
-                )
                 let gridColumns = NnDeskMetricsTokens.quickLaunchGridColumns(
                     isRegularHorizontalClass: isRegular,
                     viewportWidthPt: viewportWidth
                 )
-                let maxContentWidth: CGFloat = showFiveStrip ? 780 : CGFloat(metrics.consoleMaxWidth)
-                let heroHeight: CGFloat = showFiveStrip ? 224 : 184
+                let maxContentWidth: CGFloat = gridColumns == 3 ? 780 : CGFloat(metrics.consoleMaxWidth)
 
                 ScrollView {
                     VStack(spacing: 22) {
-                        DeviceDetailHeroActionCard(
-                            isOnline: isOnline,
-                            canWol: canWol,
-                            activeSessionOpen: activeSessionForThisPeer,
-                            heroHeight: heroHeight,
-                            showFiveStrip: showFiveStrip,
-                            onEnterDesktop: {
-                                requireOnline(device: device, feature: "远程桌面") {
-                                    requestAuthorizedAction(.enterDesktop(viewOnly: false), for: device, activeSessionOpen: activeSessionForThisPeer)
-                                }
-                            },
-                            onReturnActiveSession: { container.returnToActiveSession() },
-                            onWakeDevice: { triggerWakeOnLan(for: device) },
-                            onConfigureWol: { prepareWolSheet(for: device) },
-                            onOpenFileTransfer: {
-                                requireOnline(device: device, feature: "文件传输") {
-                                    requestAuthorizedAction(.openTool(.fileTransfer), for: device, activeSessionOpen: activeSessionForThisPeer)
-                                }
-                            },
-                            onOpenViewOnly: {
-                                requireOnline(device: device, feature: "观看模式") {
-                                    requestAuthorizedAction(.enterDesktop(viewOnly: true), for: device, activeSessionOpen: activeSessionForThisPeer)
-                                }
-                            },
-                            onOpenTerminal: {
-                                requireOnline(device: device, feature: "终端") {
-                                    requestAuthorizedAction(.openTool(.terminal), for: device, activeSessionOpen: activeSessionForThisPeer)
-                                }
-                            },
-                            onOpenPortForward: {
-                                requireOnline(device: device, feature: "端口映射") {
-                                    requestAuthorizedAction(.openTool(.portForward), for: device, activeSessionOpen: activeSessionForThisPeer)
-                                }
-                            },
-                            onOpenMore: { showMoreSheet = true }
+                        DeviceCommandCard(device: device, active: activeSessionForThisPeer, sessionPhase: container.sessionStore.snapshot.phase, canWake: canWol, primary: {
+                            if activeSessionForThisPeer { container.returnToActiveSession() }
+                            else if isOnline { requestAuthorizedAction(.enterDesktop(viewOnly: false), for: device) }
+                            else if canWol { triggerWakeOnLan(for: device) }
+                        }, secondary: {
+                            if activeSessionForThisPeer { Task { await container.exitActiveSession() } }
+                            else if isOnline { requestAuthorizedAction(.enterDesktop(viewOnly: true), for: device) }
+                            else { prepareWolSheet(for: device) }
+                        })
+                        DeviceToolCards(online: isOnline,
+                            files: { requestAuthorizedAction(.openTool(.fileTransfer), for: device) },
+                            terminal: { requestAuthorizedAction(.openTool(.terminal), for: device) },
+                            ports: { requestAuthorizedAction(.openTool(.portForward), for: device) },
+                            power: { showMoreSheet = true }
                         )
 
                         QuickLaunchGridSection(
                             device: device,
                             appsState: consoleStore.appsState(for: device.deviceId),
                             columns: gridColumns,
-                            autoRefreshOnAppear: device.sameAccountTrusted || activeSessionForThisPeer || !sessionCachedCredential.isEmpty,
+                            autoRefreshOnAppear: consoleStore.deviceAuthorization.credential(for: device, activeSession: activeSessionForThisPeer) != nil,
                             onRefreshApps: {
                                 guard isOnline else {
                                     container.showToast("「\(device.name)」当前离线，上线后即可同步应用列表", style: .warning)
@@ -147,8 +136,7 @@ public struct DeviceDetailView: View {
                                 }
                                 requestAuthorizedAction(
                                     .refreshApps,
-                                    for: device,
-                                    activeSessionOpen: activeSessionForThisPeer
+                                    for: device
                                 )
                             },
                             onLaunchApp: { app in
@@ -158,13 +146,12 @@ public struct DeviceDetailView: View {
                                 }
                                 requestAuthorizedAction(
                                     .launchApp(app),
-                                    for: device,
-                                    activeSessionOpen: activeSessionForThisPeer
+                                    for: device
                                 )
                             },
                             onAddCustomApp: { customApp in
                                 consoleStore.addCustomQuickApp(deviceId: device.deviceId, app: customApp)
-                                container.showToast("已添加快速启动应用「\(customApp.name)」", style: .success)
+                                container.showToast("已添加常用应用「\(customApp.name)」", style: .success)
                             },
                             onRemoveCustomApp: { customApp in
                                 consoleStore.removeCustomQuickApp(
@@ -191,23 +178,17 @@ public struct DeviceDetailView: View {
             case .wol(let target):
                 prepareWolSheet(for: target)
             case .auth(let action):
-                credentialDraft = sessionCachedCredential
+                credentialDraft = ""
                 pendingAuthAction = action
             }
         }) {
             DeviceMoreActionsSheet(
                 device: device,
                 onDismiss: { showMoreSheet = false },
-                onOpenPortForward: {
-                    showMoreSheet = false
-                    requireOnline(device: device, feature: "端口映射") {
-                        requestAuthorizedAction(.openTool(.portForward), for: device, activeSessionOpen: activeSessionForThisPeer, afterSheetDismiss: true)
-                    }
-                },
                 onLockRemoteDesktop: {
                     showMoreSheet = false
                     requireOnline(device: device, feature: "远程锁屏") {
-                        requestAuthorizedAction(.powerAction(.lockScreen), for: device, activeSessionOpen: activeSessionForThisPeer, afterSheetDismiss: true)
+                        requestAuthorizedAction(.powerAction(.lockScreen), for: device, afterSheetDismiss: true)
                     }
                 },
                 onSendWakeOnLan: {
@@ -221,13 +202,13 @@ public struct DeviceDetailView: View {
                 onConfirmRestart: {
                     showMoreSheet = false
                     requireOnline(device: device, feature: "远程重启") {
-                        requestAuthorizedAction(.powerAction(.restart), for: device, activeSessionOpen: activeSessionForThisPeer, afterSheetDismiss: true)
+                        requestAuthorizedAction(.powerAction(.restart), for: device, afterSheetDismiss: true)
                     }
                 },
                 onConfirmShutdown: {
                     showMoreSheet = false
                     requireOnline(device: device, feature: "远程关机") {
-                        requestAuthorizedAction(.powerAction(.shutdown), for: device, activeSessionOpen: activeSessionForThisPeer, afterSheetDismiss: true)
+                        requestAuthorizedAction(.powerAction(.shutdown), for: device, afterSheetDismiss: true)
                     }
                 }
             )
@@ -241,9 +222,10 @@ public struct DeviceDetailView: View {
                 credentialDraft: $credentialDraft,
                 onCancel: { pendingAuthAction = nil },
                 onConfirm: { enteredCredential in
-                    sessionCachedCredential = enteredCredential
+                    guard currentDevice.map(DeviceCredentialKey.init) == DeviceCredentialKey(device) else { return }
+                    consoleStore.deviceAuthorization.remember(enteredCredential, for: device)
                     pendingAuthAction = nil
-                    executeAuthorizedAction(authAction, on: device, credential: enteredCredential)
+                    requestAuthorizedAction(authAction, for: device)
                 }
             )
             .presentationDetents([.height(296), .medium])
@@ -289,6 +271,7 @@ public struct DeviceDetailView: View {
         .alert("删除设备", isPresented: $showDeleteConfirm) {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) {
+                guard !container.hasReusableActiveSession(for: device) else { return }
                 Task {
                     let deleted = await consoleStore.deleteDevice(deviceId: device.deviceId)
                     if deleted {
@@ -301,12 +284,11 @@ public struct DeviceDetailView: View {
         }
     }
 
-    // MARK: - 详情顶栏（< 返回 + ● 在线 + 主机名 + 星标 + ⋯ 菜单）
+    // MARK: - 设备管理
 
+    /// 顶栏展示页面语境，设备身份留给指挥卡。
     private func detailTopBar(
         device: DeviceItem,
-        isOnline: Bool,
-        canWol: Bool,
         isSessionOpen: Bool
     ) -> some View {
         HStack(spacing: 6) {
@@ -316,18 +298,13 @@ public struct DeviceDetailView: View {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(colors.foreground)
-                    .frame(width: 44, height: 48)
+                    .frame(width: 48, height: 48)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("返回设备列表")
 
-            StatusPillView(
-                isOnline: isOnline,
-                offlineDetail: formatRelativeOfflineTime(lastSeenEpochSecs: device.lastSeenUnixSecs)
-            )
-
-            Text(device.name)
+            Text("设备详情")
                 .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(colors.foreground)
                 .lineLimit(1)
@@ -343,20 +320,21 @@ public struct DeviceDetailView: View {
                 Image(systemName: device.favorite ? "star.fill" : "star")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(device.favorite ? colors.warning : colors.muted)
-                    .frame(width: 40, height: 48)
+                    .frame(width: 48, height: 48)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(device.favorite ? "取消收藏" : "设为收藏")
 
             Menu {
+                if consoleStore.deviceAuthorization.credential(for: device, activeSession: false)?.isEmpty == false {
+                    Button("清除本机缓存凭据") { consoleStore.deviceAuthorization.remember("", for: device) }
+                }
                 Button {
                     Task {
                         await consoleStore.refreshDevices()
-                        if isOnline && (device.sameAccountTrusted || isSessionOpen || !sessionCachedCredential.isEmpty) {
-                            let handle = isSessionOpen ? container.sessionStore.activeSessionHandle : nil
-                            await consoleStore.refreshRemoteApps(for: device, credential: sessionCachedCredential, activeSessionHandle: handle)
-                        }
+                        guard let target = currentDevice, DeviceCredentialKey(target) == DeviceCredentialKey(device) else { return }
+                        requestAuthorizedAction(.refreshApps, for: target)
                     }
                 } label: {
                     Label("刷新状态与应用", systemImage: "arrow.clockwise")
@@ -383,13 +361,6 @@ public struct DeviceDetailView: View {
                     Label("配置 WoL 物理地址", systemImage: "antenna.radiowaves.left.and.right")
                 }
 
-                if !isOnline && canWol {
-                    Button {
-                        triggerWakeOnLan(for: device)
-                    } label: {
-                        Label("发送 WoL 远程开机", systemImage: "power")
-                    }
-                }
 
                 Divider()
 
@@ -404,7 +375,7 @@ public struct DeviceDetailView: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(colors.foreground)
                     .rotationEffect(.degrees(90))
-                    .frame(width: 44, height: 48)
+                    .frame(width: 48, height: 48)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("更多设备管理操作")
@@ -452,25 +423,30 @@ public struct DeviceDetailView: View {
         }
     }
 
-    /// 统一校验设备连接授权条件：同账号受信任设备或已有该机活跃会话直通执行，否则弹出轻量凭据输入框。
+    /// 执行前重新核对端点与在线状态，避免弹层等待期间向已被替换的主机发送凭据。
     private func requestAuthorizedAction(
         _ action: PendingAuthenticatedDeviceAction,
         for device: DeviceItem,
-        activeSessionOpen: Bool,
         afterSheetDismiss: Bool = false
     ) {
-        if device.sameAccountTrusted || activeSessionOpen {
-            executeAuthorizedAction(action, on: device, credential: "")
+        guard let target = currentDevice, DeviceCredentialKey(target) == DeviceCredentialKey(device) else { return }
+        guard target.status.isOnline else {
+            container.showToast("「\(target.name)」当前离线，需要设备在线", style: .warning)
+            return
+        }
+        if let credential = consoleStore.deviceAuthorization.credential(for: target, activeSession: container.hasReusableActiveSession(for: target)) {
+            executeAuthorizedAction(action, on: target, credential: credential)
             return
         }
         if afterSheetDismiss {
             pendingSheetAfterMoreDismiss = .auth(action)
         } else {
-            credentialDraft = sessionCachedCredential
+            credentialDraft = ""
             pendingAuthAction = action
         }
     }
 
+    /// 授权后的统一分发点，创建工具目标时重新取得匹配会话的句柄。
     private func executeAuthorizedAction(
         _ action: PendingAuthenticatedDeviceAction,
         on device: DeviceItem,

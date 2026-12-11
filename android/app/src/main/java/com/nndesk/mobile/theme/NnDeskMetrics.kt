@@ -144,8 +144,6 @@ data class NnDeskSpacing(
     val hairline: Dp = 1.dp,
     val topBarHeight: Dp = 56.dp,
     val bottomBarHeight: Dp = 64.dp,
-    val heroPreviewHeight: Dp = 148.dp,
-    val actionStripHeight: Dp = 56.dp,
     val minTouchTarget: Dp = 48.dp,
     val shortcutBarHeight: Dp = 42.dp,
     val controlBallVisualSize: Dp = 44.dp,

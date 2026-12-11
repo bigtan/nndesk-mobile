@@ -8,10 +8,22 @@ import Observation
 @MainActor
 public final class ConsoleStore {
     public var selectedTab: ConsoleTab = .devices
-    public internal(set) var devices: [DeviceItem] = []
+    public internal(set) var devices: [DeviceItem] = [] {
+        didSet {
+            let identities = Set(devices.map(DeviceCredentialKey.init))
+            for previous in oldValue where !identities.contains(DeviceCredentialKey(previous)) {
+                deviceAuthorization.remember("", for: previous)
+                catalogRequests[previous.deviceId] = nil
+                if let state = deviceAppsMap[previous.deviceId] {
+                    deviceAppsMap[previous.deviceId] = DeviceAppsState(customApps: state.customApps)
+                }
+            }
+        }
+    }
     public internal(set) var isRefreshing: Bool = false
     public internal(set) var lanDiscoveryEnabled: Bool = false
     public internal(set) var deviceAppsMap: [String: DeviceAppsState] = [:]
+    @ObservationIgnored private var catalogRequests: [String: UUID] = [:]
 
     // 远程协助表单与最近连接
     public var assistTicketDraft: String = ""
@@ -22,7 +34,14 @@ public final class ConsoleStore {
     public internal(set) var recentPeers: [RecentPeerItem] = []
 
     // 自建服务器账号与偏好设置
-    public internal(set) var account: AccountSnapshot = AccountSnapshot()
+    public var deviceAuthorization = DeviceAuthorization()
+    public internal(set) var account: AccountSnapshot = AccountSnapshot() {
+        didSet {
+            if oldValue.signedIn != account.signedIn || oldValue.username != account.username || oldValue.serverUrl != account.serverUrl {
+                deviceAuthorization = DeviceAuthorization()
+            }
+        }
+    }
     public var serverUrlDraft: String = ""
     public var usernameDraft: String = ""
     public var passwordDraft: String = ""
@@ -279,14 +298,20 @@ public final class ConsoleStore {
 
     // MARK: - 快速启动已装桌面应用管理
 
+    /// 合并同设备在途请求，替换端点后丢弃旧请求的成功和错误回调。
     public func refreshRemoteApps(
         for device: DeviceItem,
         credential: String = "",
         activeSessionHandle: Int64? = nil
     ) async {
-        guard let backend else { return }
+        guard let backend, device.status.isOnline else { return }
         var state = appsState(for: device.deviceId)
         guard !state.loading else { return }
+        let request = UUID()
+        catalogRequests[device.deviceId] = request
+        defer {
+            if catalogRequests[device.deviceId] == request { catalogRequests[device.deviceId] = nil }
+        }
         state.loading = true
         state.errorMessage = nil
         deviceAppsMap[device.deviceId] = state
@@ -298,6 +323,7 @@ public final class ConsoleStore {
         )
         do {
             let apps = try await backend.listRemoteAppsV2(target: target)
+            guard catalogRequests[device.deviceId] == request else { return }
             var next = appsState(for: device.deviceId)
             next.loading = false
             next.hasLoadedOnce = true
@@ -305,6 +331,7 @@ public final class ConsoleStore {
             next.errorMessage = nil
             deviceAppsMap[device.deviceId] = next
         } catch {
+            guard catalogRequests[device.deviceId] == request else { return }
             var next = appsState(for: device.deviceId)
             next.loading = false
             next.errorMessage = LiveRustTypeMappers.describeError(error)

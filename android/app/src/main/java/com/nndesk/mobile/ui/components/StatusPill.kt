@@ -20,7 +20,7 @@ import com.nndesk.mobile.bridge.DeviceReachability
 import com.nndesk.mobile.theme.NnDeskTheme
 
 /**
- * 设备在线/离线状态胶囊，1:1 对齐 `design-mobile.md` §2.2 `successPillBg` 高对比样式。
+ * 设备在线/离线状态胶囊，1:1 对齐 `design-mobile.md` §2.2 `successPillBg` 语义绿样式。
  */
 @Composable
 fun StatusPill(
@@ -48,7 +48,7 @@ fun StatusPill(
                 if (isOnline) {
                     Modifier.border(1.dp, colors.successPillBorder, shapes.pill)
                 } else {
-                    Modifier
+                    Modifier.border(1.dp, colors.border, shapes.pill)
                 },
             )
             .padding(horizontal = 8.dp, vertical = 3.dp),

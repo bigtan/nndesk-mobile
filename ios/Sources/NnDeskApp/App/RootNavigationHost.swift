@@ -88,6 +88,7 @@ public struct RootNavigationHost: View {
 
         case .deviceDetail(let deviceId):
             DeviceDetailView(container: container, deviceId: deviceId)
+                .id(container.consoleStore.device(byId: deviceId).map(DeviceCredentialKey.init))
 
         case .remoteSession:
             remoteSessionWithDrawers

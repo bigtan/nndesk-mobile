@@ -4,14 +4,13 @@ import NnDeskIOSCore
 import SwiftUI
 
 /// 设备详情页点击 `更多(⊞)` 弹出的底部动作面板：
-/// 支持端口映射、锁定远端桌面、发送/配置远程开机 MAC，以及带二次确认的远程重启与关机。
+/// 收拢锁定远端桌面、发送/配置远程开机 MAC，以及带二次确认的远程重启与关机。
 @MainActor
 public struct DeviceMoreActionsSheet: View {
     @Environment(\.nnDeskColors) private var colors
 
     public let device: DeviceItem
     public let onDismiss: () -> Void
-    public let onOpenPortForward: () -> Void
     public let onLockRemoteDesktop: () -> Void
     public let onSendWakeOnLan: () -> Void
     public let onConfigureWol: () -> Void
@@ -20,10 +19,10 @@ public struct DeviceMoreActionsSheet: View {
 
     @State private var pendingPowerConfirm: RemotePowerActionKind?
 
+    /// 仅传入运维动作，重启和关机须经面板内的二次确认。
     public init(
         device: DeviceItem,
         onDismiss: @escaping () -> Void,
-        onOpenPortForward: @escaping () -> Void,
         onLockRemoteDesktop: @escaping () -> Void,
         onSendWakeOnLan: @escaping () -> Void,
         onConfigureWol: @escaping () -> Void,
@@ -32,7 +31,6 @@ public struct DeviceMoreActionsSheet: View {
     ) {
         self.device = device
         self.onDismiss = onDismiss
-        self.onOpenPortForward = onOpenPortForward
         self.onLockRemoteDesktop = onLockRemoteDesktop
         self.onSendWakeOnLan = onSendWakeOnLan
         self.onConfigureWol = onConfigureWol
@@ -51,7 +49,7 @@ public struct DeviceMoreActionsSheet: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("更多功能 · \(device.name)")
+                Text("电源与运维 · \(device.name)")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(colors.foreground)
                     .lineLimit(1)
@@ -70,14 +68,6 @@ public struct DeviceMoreActionsSheet: View {
             }
             .padding(.leading, 8)
 
-            sheetRow(
-                systemImage: "arrow.left.arrow.right",
-                title: "端口映射",
-                subtitle: "将远端本地 Web / SSH / 数据库端口映射至本机 127.0.0.1 访问",
-                tint: isOnline ? colors.accent : colors.subtle,
-                titleColor: isOnline ? colors.foreground : colors.subtle,
-                action: onOpenPortForward
-            )
 
             sheetRow(
                 systemImage: "lock",
@@ -232,6 +222,7 @@ public struct DeviceWolConfigSheet: View {
     public let onCancel: () -> Void
     public let onSave: () -> Void
 
+    /// 绑定当前设备的 MAC、广播地址和端口草稿，用户保存后才提交配置。
     public init(
         macDraft: Binding<String>,
         broadcastDraft: Binding<String>,

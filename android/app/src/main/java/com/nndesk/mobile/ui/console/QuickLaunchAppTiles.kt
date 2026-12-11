@@ -10,14 +10,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
@@ -43,10 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nndesk.mobile.bridge.RemoteAppCategoryUi
@@ -71,118 +65,41 @@ internal fun QuickLaunchAppTile(
     val colors = NnDeskTheme.colors
     val (tileBg, iconFg) = colors.remoteAppIconColors(app.category)
     val effectiveAlpha = if (dimmed) 0.55f else 1f
-    val squircle = RoundedCornerShape(14.dp)
-
-    Column(
-        modifier = modifier
-            .defaultMinSize(minWidth = NnDeskTheme.spacing.minTouchTarget, minHeight = 76.dp)
-            .clip(NnDeskTheme.shapes.ctrl)
-            .combinedClickable(
-                role = Role.Button,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
-            .padding(vertical = 4.dp, horizontal = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(contentAlignment = Alignment.TopCenter) {
-            Box(
-                modifier = Modifier
-                    .size(50.dp)
-                    .clip(squircle)
-                    .background(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                tileBg.copy(alpha = 0.88f * effectiveAlpha),
-                                tileBg.copy(alpha = effectiveAlpha),
-                            ),
-                        ),
-                    )
-                    .border(
-                        width = if (app.isRunning) 1.5.dp else 1.dp,
-                        color = if (app.isRunning) colors.successDot else colors.primaryForeground.copy(alpha = 0.16f),
-                        shape = squircle,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = resolveCategoryVector(app.category),
-                    contentDescription = app.name,
-                    tint = iconFg.copy(alpha = effectiveAlpha),
-                    modifier = Modifier.size(25.dp),
-                )
-            }
-
-            if (app.isRunning) {
-                // 对齐 iOS 极简右上角描边绿点角标，不遮挡 50dp 图标主体
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 2.dp, y = (-2).dp)
-                        .size(11.dp)
-                        .clip(NnDeskTheme.shapes.pill)
-                        .background(colors.successDot)
-                        .border(2.dp, colors.surface, NnDeskTheme.shapes.pill),
-                )
-            }
+    val shape = NnDeskTheme.shapes.ctrl
+    Row(modifier.defaultMinSize(minHeight = 52.dp).clip(shape).background(colors.surface)
+        .border(1.dp, colors.border, shape).combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
+        .padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box {
+            Icon(resolveCategoryVector(app.category), null,
+                Modifier.size(32.dp).background(tileBg.copy(alpha = effectiveAlpha), shape).padding(7.dp), tint = iconFg)
+            if (app.isRunning && !dimmed) Box(Modifier.align(Alignment.TopEnd).size(8.dp)
+                .background(colors.successDot, NnDeskTheme.shapes.pill).border(1.dp, colors.surface, NnDeskTheme.shapes.pill))
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = app.name,
-            style = NnDeskTheme.typography.xs,
-            color = colors.foreground.copy(alpha = effectiveAlpha),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Text(app.name, style = NnDeskTheme.typography.sm, color = colors.foreground.copy(alpha = effectiveAlpha),
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
+/** 与已添加应用共用行高，离线时仍可编辑本地启动路径。 */
 @Composable
-internal fun AddCustomAppTile(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+internal fun AddCustomAppTile(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = NnDeskTheme.colors
-    val squircle = RoundedCornerShape(25.dp)
-
-    Column(
-        modifier = modifier
-            .defaultMinSize(minWidth = NnDeskTheme.spacing.minTouchTarget, minHeight = 76.dp)
-            .clip(NnDeskTheme.shapes.ctrl)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 4.dp, horizontal = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(50.dp)
-                .clip(squircle)
-                .background(colors.hover)
-                .border(1.dp, colors.borderStrong, squircle),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "添加应用",
-                tint = colors.muted,
-                modifier = Modifier.size(24.dp),
-            )
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = "添加应用",
-            style = NnDeskTheme.typography.xs,
-            color = colors.muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
+    val shape = NnDeskTheme.shapes.ctrl
+    Row(modifier.defaultMinSize(minHeight = 52.dp).clip(shape).border(1.dp, colors.border, shape)
+        .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(
+            imageVector = Icons.Rounded.Add,
+            contentDescription = null,
+            modifier = Modifier.size(32.dp).background(colors.surfaceSubtle, shape).padding(7.dp),
+            tint = colors.muted,
         )
+        Text("添加应用", style = NnDeskTheme.typography.sm, color = colors.muted)
     }
 }
 
+/** 仅在名称与路径完整时保存，允许离线预先配置常用应用。 */
 @Composable
 internal fun AddCustomRemoteAppDialog(
     onConfirm: (name: String, path: String, args: List<String>) -> Unit,
@@ -200,7 +117,7 @@ internal fun AddCustomRemoteAppDialog(
         containerColor = colors.surface,
         shape = NnDeskTheme.shapes.card,
         title = {
-            Text("添加自定义快速启动", style = NnDeskTheme.typography.heading, color = colors.foreground)
+            Text("添加常用应用", style = NnDeskTheme.typography.heading, color = colors.foreground)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

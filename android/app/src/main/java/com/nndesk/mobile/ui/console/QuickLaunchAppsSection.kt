@@ -24,7 +24,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
@@ -60,12 +59,7 @@ private sealed interface QuickLaunchGridSlot {
     data object AddCustom : QuickLaunchGridSlot
 }
 
-/**
- * 设备详情页下方的「快速启动」应用网格模块：
- * - 顶栏：左侧 `快速启动` 粗体标题 + 右侧 `[⊞ 刷新应用]` 胶囊按钮；
- * - 顶部搜索框：直连 Rust 20,924 字拼音引擎（支持全拼 `weixin` / 首字母 `wx` / 英文名 / 窗口标题）并保持「运行中」应用置顶；
- * - 手机默认 4 列、平板宽屏自动扩为 5 列，点击应用即调用 `launchRemoteApp` 并进入远程桌面；长按自定义应用支持移除。
- */
+/** 设备维度隔离搜索和弹层，自动刷新只随可用性变化触发。 */
 @Composable
 internal fun QuickLaunchAppsSection(
     endpointId: String,
@@ -85,19 +79,21 @@ internal fun QuickLaunchAppsSection(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    var showAddDialog by rememberSaveable(endpointId) { mutableStateOf(false) }
     var searchQuery by rememberSaveable(endpointId) { mutableStateOf("") }
-    var pendingDeleteCustom by remember { mutableStateOf<RemoteAppItemUi?>(null) }
+    var pendingDeleteCustom by remember(endpointId) { mutableStateOf<RemoteAppItemUi?>(null) }
 
     val normalizedEndpoint = endpointId.trim().lowercase()
-    LaunchedEffect(normalizedEndpoint, isOnline, autoRefreshOnAppear) {
+    var sawOffline by remember(endpointId) { mutableStateOf(false) }
+    LaunchedEffect(normalizedEndpoint, isOnline, autoRefreshOnAppear, section.loading) {
+        if (!isOnline) sawOffline = true
         if (
             autoRefreshOnAppear &&
             isOnline &&
             normalizedEndpoint.isNotEmpty() &&
-            !section.hasLoadedOnce &&
-            !section.loading
+            section.needsAutomaticRefresh(sawOffline)
         ) {
+            sawOffline = false
             onRefreshApps()
         }
     }
@@ -122,7 +118,7 @@ internal fun QuickLaunchAppsSection(
     val filteredApps = remember(mergedApps, searchQuery) {
         filterQuickLaunchApps(mergedApps, searchQuery)
     }
-    val safeCols = columns.coerceIn(3, 6)
+    val safeCols = columns.coerceIn(2, 3)
     val slots = remember(filteredApps, searchQuery) {
         val base = filteredApps.map { QuickLaunchGridSlot.App(it) }
         if (searchQuery.isBlank()) base + QuickLaunchGridSlot.AddCustom else base
@@ -132,53 +128,13 @@ internal fun QuickLaunchAppsSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 标题行：快速启动（含运行中计数）+ [⊞ 刷新应用] 胶囊
-        val runningCount = mergedApps.count { it.isRunning }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "快速启动",
-                    style = NnDeskTheme.typography.heading,
-                    color = colors.foreground,
-                )
-                if (runningCount > 0) {
-                    Row(
-                        modifier = Modifier
-                            .clip(NnDeskTheme.shapes.pill)
-                            .background(colors.surface)
-                            .border(1.dp, colors.border, NnDeskTheme.shapes.pill)
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(NnDeskTheme.shapes.pill)
-                                .background(colors.successDot),
-                        )
-                        Text(
-                            text = "${runningCount} 项运行中",
-                            style = NnDeskTheme.typography.micro,
-                            color = colors.muted,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("常用应用", style = NnDeskTheme.typography.heading, color = colors.foreground)
             Box(
                 modifier = Modifier
                     .defaultMinSize(minHeight = spacing.minTouchTarget)
                     .clip(NnDeskTheme.shapes.pill)
-                    .clickable(role = Role.Button, onClick = onRefreshApps),
+                    .clickable(enabled = !section.loading, role = Role.Button, onClick = onRefreshApps),
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 Row(
@@ -192,7 +148,7 @@ internal fun QuickLaunchAppsSection(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Icon(
-                        imageVector = if (section.loading) Icons.Rounded.Refresh else Icons.Rounded.GridView,
+                        imageVector = Icons.Rounded.Refresh,
                         contentDescription = null,
                         tint = colors.muted,
                         modifier = Modifier
@@ -200,7 +156,7 @@ internal fun QuickLaunchAppsSection(
                             .rotate(spinAngle),
                     )
                     Text(
-                        text = if (section.loading) "同步中…" else "刷新应用",
+                        text = "刷新应用",
                         style = NnDeskTheme.typography.xs,
                         color = colors.foreground,
                     )
@@ -209,14 +165,16 @@ internal fun QuickLaunchAppsSection(
         }
 
         // 顶部拼音/首字母搜索框（存在任意应用时展示）
-        if (mergedApps.isNotEmpty()) {
+        androidx.compose.animation.AnimatedVisibility(visible = mergedApps.size >= 8 || searchQuery.isNotEmpty(),
+            enter = androidx.compose.animation.fadeIn(tween(if (motionAllowed) 140 else 0)),
+            exit = androidx.compose.animation.fadeOut(tween(if (motionAllowed) 140 else 0))) {
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 singleLine = true,
                 placeholder = {
                     Text(
-                        text = "搜索应用（支持全拼/首字母，如 wx 搜微信）",
+                        text = "搜索应用",
                         style = NnDeskTheme.typography.xs,
                         color = colors.subtle,
                     )
@@ -262,26 +220,14 @@ internal fun QuickLaunchAppsSection(
             )
         }
 
-        // 空态或搜索无结果提示
-        if (mergedApps.isEmpty()) {
-            val guideText = when {
-                section.loading -> "正在同步电脑已安装应用列表…"
-                !isOnline -> "电脑当前离线，连接或上线后点击「刷新应用」加载电脑程序；也可提前添加自定义启动路径。"
-                !section.errorMessage.isNullOrBlank() -> "${section.errorMessage}，可点击「刷新应用」重试或手动添加启动路径。"
-                else -> "连接或点击右上角「刷新应用」加载电脑应用，点击下方加号可添加自定义启动路径。"
-            }
-            Text(
-                text = guideText,
-                style = NnDeskTheme.typography.xs,
-                color = colors.muted,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(NnDeskTheme.shapes.ctrl)
-                    .background(colors.surface)
-                    .border(1.dp, colors.border, NnDeskTheme.shapes.ctrl)
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-            )
-        } else if (filteredApps.isEmpty()) {
+        val hint = when {
+            !isOnline -> "设备离线，可管理自定义路径"
+            !section.errorMessage.isNullOrBlank() -> "${section.errorMessage} · 点击刷新应用重试"
+            mergedApps.isEmpty() && section.hasLoadedOnce -> "未发现应用"
+            else -> null
+        }
+        if (hint != null) Text(hint, style = NnDeskTheme.typography.xs, color = colors.muted)
+        if (searchQuery.isNotBlank() && filteredApps.isEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -319,7 +265,7 @@ internal fun QuickLaunchAppsSection(
             }
         }
 
-        // 4列/5列等宽对齐应用网格（非嵌套滚动，直接顺滑融入外层页面滚动）
+        // 跟随外层页面滚动。
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -371,7 +317,7 @@ internal fun QuickLaunchAppsSection(
     pendingDeleteCustom?.let { target ->
         ConfirmActionDialog(
             title = "移除自定义应用",
-            message = "确定从快速启动网格中移除「${target.name}」吗？远端电脑上的原程序不受影响。",
+            message = "确定从常用应用中移除「${target.name}」吗？远端电脑上的原程序不受影响。",
             confirmLabel = "移除",
             onConfirm = {
                 onRemoveCustomApp(target)

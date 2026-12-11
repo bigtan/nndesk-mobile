@@ -21,7 +21,7 @@ enum class NnDeskThemeMode {
  * NNDesk 移动端唯一语义颜色集合。
  *
  * 工程铁律：全仓 Android 视图、组件与画布严禁散落硬编码 `Color(0x...)`，
- * 所有色彩（含 OS 几何图标、Hero 预览、性能 HUD、0ms 本地光标、终端 ANSI 16/256/RGB 色）
+ * 所有色彩（含 OS 几何图标、性能 HUD、0ms 本地光标、终端 ANSI 16/256/RGB 色）
  * 均集中在本文件定义并通过 [NnDeskTheme.colors] 读取。
  */
 @Immutable
@@ -54,22 +54,6 @@ data class NnDeskColorScheme(
     val popupSurface: Color,
     val popupBorder: Color,
     val scrim: Color,
-    val heroCanvasBg: Color,
-    val heroCanvasOfflineBg: Color,
-    val heroOrbOuter: Color,
-    val heroOrbFill: Color,
-    val heroOrbInner: Color,
-    val heroOrbBorder: Color,
-    val heroOrbGlow: Color,
-    val heroSkyTop: Color,
-    val heroSkyBottom: Color,
-    val heroRibbonDeep: Color,
-    val heroRibbonPrimary: Color,
-    val heroRibbonSecondary: Color,
-    val heroRibbonHighlight: Color,
-    val heroBottomScrim: Color,
-    val heroCtaBg: Color,
-    val heroCtaBorder: Color,
     val videoCanvasBackdrop: Color,
     val hudSurface: Color,
     val hudBorder: Color,
@@ -108,7 +92,7 @@ data class NnDeskColorScheme(
      */
     fun statusPillColors(online: Boolean): Pair<Color, Color> =
         if (online) {
-            successPillBg to primaryForeground
+            successPillBg to success
         } else {
             hover to subtle
         }
@@ -146,9 +130,6 @@ object NnDeskPalette {
         val white = Color(0xFFFFFFFF)
         val slate900 = Color(0xFF0F172A)
         val hudBase = Color(0xFF0A0C10)
-        val heroBlue = Color(0xFF2563EB)
-        val heroOrb = Color(0xFF38BDF8)
-        val heroIndigo = Color(0xFF818CF8)
 
         return NnDeskColorScheme(
             isDark = false,
@@ -168,10 +149,10 @@ object NnDeskPalette {
             accentSoft = accent.copy(alpha = 0.10f),
             primaryForeground = white,
             darkForeground = Color(0xFF0B0E14),
-            success = Color(0xFF16A34A),
+            success = Color(0xFF167348),
             successDot = Color(0xFF22C55E),
-            successPillBg = Color(0xFF111827),
-            successPillBorder = slate900.copy(alpha = 0.18f),
+            successPillBg = Color(0x1F167348),
+            successPillBorder = Color(0x39167348),
             warning = warning,
             warningSoft = warning.copy(alpha = 0.12f),
             danger = danger,
@@ -179,22 +160,6 @@ object NnDeskPalette {
             popupSurface = white.copy(alpha = 0.96f),
             popupBorder = Color(0xFFD5DBE5),
             scrim = slate900.copy(alpha = 0.28f),
-            heroCanvasBg = Color(0xFF070D1D),
-            heroCanvasOfflineBg = Color(0xFF1B212D),
-            heroOrbOuter = heroBlue.copy(alpha = 0.14f),
-            heroOrbFill = heroOrb.copy(alpha = 0.16f),
-            heroOrbInner = heroIndigo.copy(alpha = 0.18f),
-            heroOrbBorder = white.copy(alpha = 0.10f),
-            heroOrbGlow = heroBlue.copy(alpha = 0.32f),
-            heroSkyTop = Color(0xFFBBD7F6),
-            heroSkyBottom = Color(0xFF7CAEE8),
-            heroRibbonDeep = Color(0xFF002D9C),
-            heroRibbonPrimary = Color(0xFF0B57D0),
-            heroRibbonSecondary = Color(0xFF2581F8),
-            heroRibbonHighlight = Color(0xFF7CC4FF),
-            heroBottomScrim = Color(0xBD09152E),
-            heroCtaBg = slate900.copy(alpha = 0.58f),
-            heroCtaBorder = white.copy(alpha = 0.28f),
             videoCanvasBackdrop = Color(0xFF000000),
             hudSurface = Color(0xC70A0C10),
             hudBorder = white.copy(alpha = 0.14f),
@@ -254,9 +219,6 @@ object NnDeskPalette {
         val black = Color(0xFF000000)
         val slate900 = Color(0xFF0F172A)
         val hudBase = Color(0xFF0A0C10)
-        val heroBlue = Color(0xFF2563EB)
-        val heroOrb = Color(0xFF38BDF8)
-        val heroIndigo = Color(0xFF818CF8)
 
         return NnDeskColorScheme(
             isDark = true,
@@ -278,8 +240,8 @@ object NnDeskPalette {
             darkForeground = Color(0xFF0B0E14),
             success = Color(0xFF22C55E),
             successDot = Color(0xFF22C55E),
-            successPillBg = Color(0xFF1E2636),
-            successPillBorder = white.copy(alpha = 0.14f),
+            successPillBg = Color(0x2922C55E),
+            successPillBorder = Color(0x4722C55E),
             warning = warning,
             warningSoft = warning.copy(alpha = 0.16f),
             danger = danger,
@@ -287,22 +249,6 @@ object NnDeskPalette {
             popupSurface = Color(0xFF1A1E27).copy(alpha = 0.96f),
             popupBorder = Color(0xFF343B4A),
             scrim = black.copy(alpha = 0.48f),
-            heroCanvasBg = Color(0xFF070C1A),
-            heroCanvasOfflineBg = Color(0xFF191E28),
-            heroOrbOuter = heroBlue.copy(alpha = 0.13f),
-            heroOrbFill = heroOrb.copy(alpha = 0.15f),
-            heroOrbInner = heroIndigo.copy(alpha = 0.16f),
-            heroOrbBorder = white.copy(alpha = 0.10f),
-            heroOrbGlow = heroBlue.copy(alpha = 0.30f),
-            heroSkyTop = Color(0xFF10244A),
-            heroSkyBottom = Color(0xFF09152E),
-            heroRibbonDeep = Color(0xFF062C80),
-            heroRibbonPrimary = Color(0xFF145CE0),
-            heroRibbonSecondary = Color(0xFF3388FF),
-            heroRibbonHighlight = Color(0xFF7EC8FF),
-            heroBottomScrim = Color(0xCC060D1D),
-            heroCtaBg = slate900.copy(alpha = 0.64f),
-            heroCtaBorder = white.copy(alpha = 0.28f),
             videoCanvasBackdrop = black,
             hudSurface = Color(0xC70A0C10),
             hudBorder = white.copy(alpha = 0.14f),

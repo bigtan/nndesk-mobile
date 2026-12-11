@@ -31,7 +31,7 @@ ios/
 │   └── NnDeskApp/                      # Native iOS / iPadOS SwiftUI app layer
 │       ├── App/                        # @main entry, router host, orientation coordinator & active-session banner
 │       ├── Theme/                      # NnDeskPalette (single color truth) & NnDeskThemeScope
-│       ├── Components/                 # Vector logo, DeviceOsBadge, HeroBloomCanvas, StableToastBanner
+│       ├── Components/                 # Vector logo, DeviceOsBadge, StableToastBanner
 │       ├── Console/                    # 3-tab console (Devices / Quick Assist / Profile) & adaptive iPhone/iPad detail view
 │       ├── Session/                    # Immersive viewport, 0ms local cursor, floating ball, PC keyboard & UITextInput bridge
 │       └── Tools/                      # Multi-tab Canvas terminal + 6×10 geek keyboard, .nndpart file manager, port forwarding

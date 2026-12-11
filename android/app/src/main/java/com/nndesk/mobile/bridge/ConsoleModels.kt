@@ -60,6 +60,10 @@ data class DeviceCardUi(
      */
     val canWakeOnLan: Boolean
         get() = !macAddress.isNullOrBlank()
+
+    /** 设备快照可能晚于断开通知，操作门禁只采用本机当前的会话端点。 */
+    fun ownsSession(activeEndpoint: String?): Boolean =
+        !activeEndpoint.isNullOrBlank() && activeEndpoint.equals(endpointId, ignoreCase = true)
 }
 
 /**
