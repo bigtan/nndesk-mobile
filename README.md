@@ -30,7 +30,7 @@ Designed as a **controller-only client**, nnDesk Mobile focuses on controlling d
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="docs/assets/readme/device-detail.png" alt="Device Detail with quick actions and quick launch" /><br />
+      <img src="docs/assets/readme/device-detail.png" alt="Device Detail with Apple HIG command card, 2x2 quick tools, and frequent apps" /><br />
       <sub><b>Device Detail</b></sub>
     </td>
     <td align="center" width="33%">
@@ -64,7 +64,7 @@ Designed as a **controller-only client**, nnDesk Mobile focuses on controlling d
 - **Shared Rust + Iroh 1.5 Core**: Reuses `nnDesk` wire protocol (v3), 4-plane QUIC multiplexing, and end-to-end TLS 1.3 encryption, exposed to Android and iOS through a UniFFI control plane and zero-copy C / JNI media bridges.
 - **Native Hardware Decoding &amp; Low-Latency Audio**: Android decodes directly to `SurfaceView` via NDK `AMediaCodec`; iOS renders zero-copy via `AVSampleBufferDisplayLayer.sampleBufferRenderer`. Both platforms ship lock-free pure Rust Opus audio playback and microphone intercom, single-flight reconnect on network transitions, and background IDR gating to eliminate wake-up storms.
 - **Mobile-First Touch, Snug Inertia &amp; Keyboard Input**: Automatically switches to a landscape immersive viewport on connect with persistent 4-state touch interaction (pointer, direct touch, single-finger scroll, read-only), Snug two-finger inertia physics, 0ms local cursor overlay, dockable floating Control Center ball, single-window adaptive viewport fit, plain-language 8-branch link diagnostics, and compact built-in PC full keyboard. Hardware keyboards are also supported (with zero double-emit `UITextInput` handling and application cursor keys on iOS), and all modifier keys auto-release on background/focus loss to prevent stuck keys.
-- **Built-In Remote Toolbox**: Native multi-tab remote terminal (with a 6×10 geek keyboard and Emoji/application cursor support), `64 KiB` streaming file transfer with `.nndpart` resumable downloads and `BLAKE3` verification, local `127.0.0.1` TCP port forwarding, pinyin-searchable quick-launch remote apps, and `ViewOnly` read-only mode.
+- **Built-In Remote Toolbox &amp; Unified Console**: Shares the same Apple HIG Device Command Card and 2×2 Quick Tools layout as nnDesk Desktop and Web, integrating a native multi-tab remote terminal (with a 6×10 geek keyboard and Emoji/application cursor support), `64 KiB` streaming file transfer with `.nndpart` resumable downloads and `BLAKE3` verification, local `127.0.0.1` TCP port forwarding, power &amp; maintenance actions, pinyin-searchable frequent apps, and `ViewOnly` read-only mode.
 - **Zero-Account Direct Connect &amp; Same-Account Trust**: Works out of the box via LAN mDNS discovery and `3+3` assist tickets, or signs in to a self-hosted `nnDesk Server` as `role = "controller"` with instant cold-start vault hydration and graceful legacy-server compatibility (with automatic token &amp; trust revocation on sign-out).
 
 ## Project Structure
