@@ -337,6 +337,7 @@ data class ConnectSessionParams(
  * 三栏主控台与全局应用编排桥接契约。
  */
 interface ConsoleBridge {
+    val deviceCredentials: DeviceCredentialCache
     val state: StateFlow<ConsoleUiState>
 
     /** 静默刷新已保存设备、云同步设备与局域网在线状态，不产生占位骨架抖动。 */
@@ -435,6 +436,7 @@ interface ConsoleBridge {
         endpointOrTicket: String,
         peerName: String,
         pinOrPassword: String = "",
+        deviceId: String? = null,
     ): TerminalController
 
     /** 打开针对指定目标的文件浏览与传输控制器。 */
@@ -442,6 +444,7 @@ interface ConsoleBridge {
         endpointOrTicket: String,
         peerName: String,
         pinOrPassword: String = "",
+        deviceId: String? = null,
     ): FileTransferController
 
     /** 打开针对指定目标的本地 TCP 端口映射控制器（会话内复用连接，独立进入自动建免视频轻量连接）。 */
@@ -449,6 +452,7 @@ interface ConsoleBridge {
         endpointOrTicket: String,
         peerName: String,
         pinOrPassword: String = "",
+        deviceId: String? = null,
     ): PortForwardController
 
     /** 异步拉取或刷新指定受控电脑的已安装桌面应用列表（非同账号设备可透传凭据）。 */

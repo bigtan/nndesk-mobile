@@ -39,6 +39,7 @@ internal class RustFileTransferControllerAdapter(
     private val runtime: MobileCoreRuntime,
     private val target: MobileToolTarget,
     peerName: String,
+    private val onConnectionFailure: (Throwable) -> Unit = {},
     private val safUriBridge: SafUriFileBridge,
 ) : FileTransferController, MobileTransferListener {
 
@@ -80,6 +81,7 @@ internal class RustFileTransferControllerAdapter(
                 client = transferClient
                 loadListing { transferClient.listRemoteRoots() }
             }.onFailure { err ->
+                onConnectionFailure(err)
                 _state.update {
                     it.copy(loadingDirectory = false, directoryError = readableError(err))
                 }

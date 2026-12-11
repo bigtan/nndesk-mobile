@@ -37,6 +37,7 @@ internal class RustPortForwardControllerAdapter(
     private val runtime: MobileCoreRuntime,
     private val target: MobileToolTarget,
     peerName: String,
+    private val onConnectionFailure: (Throwable) -> Unit = {},
     private val clipboardBridge: ClipboardBridge,
 ) : PortForwardController, MobilePortForwardListener {
 
@@ -79,6 +80,7 @@ internal class RustPortForwardControllerAdapter(
                     )
                 }
             }.onFailure { err ->
+                onConnectionFailure(err)
                 clientReady.complete(null)
                 _state.update {
                     it.copy(
@@ -282,9 +284,10 @@ internal fun createMobileToolTarget(
     pinOrPassword: String,
     activeSession: RustSessionControllerAdapter?,
     devices: List<DeviceCardUi>,
+    deviceId: String? = null,
 ): MobileToolTarget {
     val reuseHandle = if (
-        activeSession != null &&
+        activeSession != null && activeSession.state.value.hasLiveOwnership &&
         activeSession.state.value.endpointId.equals(endpointOrTicket, ignoreCase = true)
     ) {
         activeSession.activeNativeHandleOrNull()
@@ -292,7 +295,7 @@ internal fun createMobileToolTarget(
         null
     }
     val savedCard = devices.find {
-        it.endpointId.equals(endpointOrTicket, ignoreCase = true)
+        (deviceId == null || it.deviceId == deviceId) && it.endpointId.equals(endpointOrTicket, ignoreCase = true)
     }
     return MobileToolTarget(
         activeSessionHandle = reuseHandle,

@@ -288,6 +288,7 @@ public final class ConsoleStore {
             onToast?("远端电源指令已送达", .success)
             return true
         } catch {
+            deviceAuthorization.reject(error, submitted: credential, for: device)
             if let opened = tempSession {
                 try? await opened.disconnect(reason: "power_action_failed")
             }
@@ -302,9 +303,10 @@ public final class ConsoleStore {
     public func refreshRemoteApps(
         for device: DeviceItem,
         credential: String = "",
-        activeSessionHandle: Int64? = nil
+        activeSessionHandle: Int64? = nil,
+        activeSessionForThisPeer: Bool = false
     ) async {
-        guard let backend, device.status.isOnline else { return }
+        guard let backend, device.reachable(activeSession: activeSessionForThisPeer || activeSessionHandle != nil) else { return }
         var state = appsState(for: device.deviceId)
         guard !state.loading else { return }
         let request = UUID()
@@ -332,6 +334,7 @@ public final class ConsoleStore {
             deviceAppsMap[device.deviceId] = next
         } catch {
             guard catalogRequests[device.deviceId] == request else { return }
+            deviceAuthorization.reject(error, submitted: credential, for: device)
             var next = appsState(for: device.deviceId)
             next.loading = false
             next.errorMessage = LiveRustTypeMappers.describeError(error)
@@ -376,6 +379,7 @@ public final class ConsoleStore {
             try await backend.launchRemoteApp(target: target, app: app)
             return true
         } catch {
+            deviceAuthorization.reject(error, submitted: credential, for: device)
             onToast?("启动「\(app.name)」失败：\(LiveRustTypeMappers.describeError(error))", .error)
             return false
         }

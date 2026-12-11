@@ -9,6 +9,7 @@ import SwiftUI
 public struct DeviceMoreActionsSheet: View {
     @Environment(\.nnDeskColors) private var colors
 
+    public let reachable: Bool
     public let device: DeviceItem
     public let onDismiss: () -> Void
     public let onLockRemoteDesktop: () -> Void
@@ -22,6 +23,7 @@ public struct DeviceMoreActionsSheet: View {
     /// 仅传入运维动作，重启和关机须经面板内的二次确认。
     public init(
         device: DeviceItem,
+        reachable: Bool,
         onDismiss: @escaping () -> Void,
         onLockRemoteDesktop: @escaping () -> Void,
         onSendWakeOnLan: @escaping () -> Void,
@@ -29,6 +31,7 @@ public struct DeviceMoreActionsSheet: View {
         onConfirmRestart: @escaping () -> Void,
         onConfirmShutdown: @escaping () -> Void
     ) {
+        self.reachable = reachable
         self.device = device
         self.onDismiss = onDismiss
         self.onLockRemoteDesktop = onLockRemoteDesktop
@@ -38,9 +41,7 @@ public struct DeviceMoreActionsSheet: View {
         self.onConfirmShutdown = onConfirmShutdown
     }
 
-    private var isOnline: Bool {
-        device.status.isOnline
-    }
+
 
     private var canWakeOnLan: Bool {
         device.hasWol || !(device.wolMac?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
@@ -73,12 +74,12 @@ public struct DeviceMoreActionsSheet: View {
                 systemImage: "lock",
                 title: "锁定远端桌面",
                 subtitle: "立即锁定被控电脑系统屏幕防止旁人窥视",
-                tint: isOnline ? colors.muted : colors.subtle,
-                titleColor: isOnline ? colors.foreground : colors.subtle,
+                tint: reachable ? colors.muted : colors.subtle,
+                titleColor: reachable ? colors.foreground : colors.subtle,
                 action: onLockRemoteDesktop
             )
 
-            if !isOnline && canWakeOnLan {
+            if !reachable && canWakeOnLan {
                 sheetRow(
                     systemImage: "power.circle.fill",
                     title: "发送远程开机 (WoL)",
@@ -112,10 +113,10 @@ public struct DeviceMoreActionsSheet: View {
                 systemImage: "arrow.clockwise.circle",
                 title: "重启远端电脑…",
                 subtitle: "需二次确认，重启后等待主机重新上线",
-                tint: isOnline ? colors.warning : colors.subtle,
-                titleColor: isOnline ? colors.warning : colors.subtle
+                tint: reachable ? colors.warning : colors.subtle,
+                titleColor: reachable ? colors.warning : colors.subtle
             ) {
-                guard isOnline else {
+                guard reachable else {
                     onConfirmRestart()
                     return
                 }
@@ -126,10 +127,10 @@ public struct DeviceMoreActionsSheet: View {
                 systemImage: "power",
                 title: "关闭远端电脑…",
                 subtitle: "需二次确认，关机后需物理开机或 WoL 远程唤醒",
-                tint: isOnline ? colors.danger : colors.subtle,
-                titleColor: isOnline ? colors.danger : colors.subtle
+                tint: reachable ? colors.danger : colors.subtle,
+                titleColor: reachable ? colors.danger : colors.subtle
             ) {
-                guard isOnline else {
+                guard reachable else {
                     onConfirmShutdown()
                     return
                 }

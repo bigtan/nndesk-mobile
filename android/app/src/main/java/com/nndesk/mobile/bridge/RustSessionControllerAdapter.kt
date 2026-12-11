@@ -57,6 +57,7 @@ internal class RustSessionControllerAdapter(
     initialLaunchApp: RemoteAppItemUi? = null,
     private val clipboardBridge: ClipboardBridge?,
     private val onForegroundStateChanged: (active: Boolean, peerName: String?, micActive: Boolean) -> Unit,
+    private val onConnectionFailure: (Throwable) -> Unit = {},
     private val onSessionClosed: (RustSessionControllerAdapter) -> Unit,
     private val connectSessionFn: suspend (MobileConnectRequest, MobileSessionListener) -> MobileRemoteSessionInterface =
         { req, listener -> requireNotNull(runtime).connectSession(req, listener) },
@@ -169,6 +170,7 @@ internal class RustSessionControllerAdapter(
                 startElapsedTimer()
             }.onFailure { err ->
                 if (!closed.get() && gen == connectGeneration.get()) {
+                    onConnectionFailure(err)
                     _state.update {
                         it.copy(phase = SessionLifecyclePhase.FAILED, errorMessage = readableError(err))
                     }
@@ -206,16 +208,15 @@ internal class RustSessionControllerAdapter(
      */
     private fun onTerminalFailure(gen: Long) {
         if (gen != connectGeneration.get()) return
+        _state.value.errorMessage?.let { onConnectionFailure(IllegalStateException(it)) }
         timerJob?.cancel()
         elevation.reset()
         detachCurrentSession()?.let { retireSession(it, "terminal_failed") }
         onForegroundStateChanged(false, null, false)
     }
-
     override fun attachSurface(surface: Surface, width: Int, height: Int) {
         if (!closed.get() && surfaceSlot.attach(surface, width, height)) requestIdr()
     }
-
     override fun detachSurface() = surfaceSlot.detach()
 
     override fun sendMouseMove(displayId: Int, xNorm: Int, yNorm: Int) {
@@ -461,6 +462,7 @@ internal class RustSessionControllerAdapter(
 
         override fun onSessionError(message: String) {
             if (!live() || message.isBlank()) return
+            onConnectionFailure(IllegalStateException(message))
             val uipi = SessionElevationPolicy.looksLikeUipiBlock(message)
             _state.update { it.copy(bannerMessage = message, inputElevationRequired = it.inputElevationRequired || uipi) }
         }

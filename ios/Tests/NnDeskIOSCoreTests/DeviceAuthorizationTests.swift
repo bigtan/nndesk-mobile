@@ -1,8 +1,41 @@
 // @author kongweiguang
 import XCTest
+import NnDeskMobileCore
 @testable import NnDeskIOSCore
 
 final class DeviceAuthorizationTests: XCTestCase {
+    /// 发现心跳过期时，当前设备的会话仍允许远端目录与工具使用同一可达门禁。
+    @MainActor
+    func testActiveSessionOverridesOfflineDiscovery() async {
+        let peer = device("desk", "abc")
+        XCTAssertFalse(peer.reachable(activeSession: false))
+        XCTAssertTrue(peer.reachable(activeSession: true))
+        let backend = MockMobileBackend(devices: [peer])
+        backend.mockRemoteApps = [RemoteAppItem(name: "Editor", executablePath: "editor")]
+        let store = ConsoleStore(backend: backend)
+        await store.refreshRemoteApps(for: peer)
+        XCTAssertFalse(store.appsState(for: peer.deviceId).hasLoadedOnce)
+        await store.refreshRemoteApps(for: peer, activeSessionHandle: 1)
+        XCTAssertEqual(store.appsState(for: peer.deviceId).remoteApps.map(\.name), ["Editor"])
+    }
+
+    /// 延迟失败和网络错误保留新密码，明确拒绝后下次请求回到输入框。
+    func testOnlyMatchingAuthFailuresInvalidateCredentials() {
+        var cache = DeviceAuthorization()
+        let peer = device("desk", "abc")
+        let other = device("other", "abc")
+        cache.remember("new", for: peer)
+        cache.remember("new", for: other)
+        cache.reject(MobileError.Network(reason: "timeout"), submitted: "new", for: peer)
+        cache.reject(MobileError.AuthFailed(reason: "denied"), submitted: "old", for: peer)
+        XCTAssertEqual(cache.credential(for: peer, activeSession: false), "new")
+        cache.reject(DeviceHandshakeFailure(reason: "验证码已过期"), submitted: "new", for: peer)
+        XCTAssertNil(cache.credential(for: peer, activeSession: false))
+        XCTAssertEqual(cache.credential(for: other, activeSession: false), "new")
+        XCTAssertTrue(DeviceAuthorization.isAuthenticationFailure(MobileError.AuthFailed(reason: "denied")))
+        XCTAssertFalse(DeviceAppsState(errorMessage: "验证码已过期").needsAutomaticRefresh(reconnected: false))
+    }
+
     /// 别名、替换端点及另一设备不应继承凭据，同一端点的大小写差异除外。
     func testCredentialScopeAndRevocation() {
         var cache = DeviceAuthorization()

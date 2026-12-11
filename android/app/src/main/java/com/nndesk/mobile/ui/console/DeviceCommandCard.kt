@@ -10,10 +10,6 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,7 +28,7 @@ internal fun DeviceCommandCard(
     device: DeviceCardUi,
     online: Boolean,
     active: Boolean,
-    session: RemoteSessionController?,
+    phase: SessionLifecyclePhase?,
     onPrimary: () -> Unit,
     onSecondary: () -> Unit,
 ) {
@@ -51,55 +47,85 @@ internal fun DeviceCommandCard(
             device.discoverySource == DiscoverySourceUi.LAN_MDNS -> add("局域网发现")
             device.discoverySource == DiscoverySourceUi.ACCOUNT_SYNC -> add("账号同步")
         }
+        val identity = device.lanAddress?.takeIf { online } ?: device.shortEndpointLabel()
+        if (identity.isNotBlank()) add(identity)
         if (device.canWakeOnLan) add("已配 WoL")
     }
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.surface, shape)
-            .border(1.dp, colors.border, shape)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth().clip(shape).background(colors.surface)
+            .border(1.dp, if (active) colors.accent.copy(alpha = 0.42f) else colors.border, shape),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            DeviceOsBadge(os = device.os, online = online, size = 44.dp)
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                DeviceOsBadge(os = device.os, online = online, size = 44.dp)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = device.name,
-                        modifier = Modifier.weight(1f, fill = false),
-                        style = NnDeskTheme.typography.heading,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    StatusPill(reachability = device.reachability, offlineDetail = offlineTime)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = device.name,
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = NnDeskTheme.typography.heading,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        StatusPill(reachability = if (online) DeviceReachability.ONLINE else device.reachability, offlineDetail = offlineTime)
+                    }
+                    if (metadata.isNotEmpty()) {
+                        Text(
+                            text = metadata.joinToString(" · "),
+                            style = NnDeskTheme.typography.xs,
+                            color = colors.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                if (metadata.isNotEmpty()) {
-                    Text(
-                        text = metadata.joinToString(" · "),
-                        style = NnDeskTheme.typography.xs,
-                        color = colors.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CommandAction(
+                    text = when {
+                        active -> "返回远控画面"
+                        online -> "连接桌面"
+                        device.canWakeOnLan -> "局域网唤醒"
+                        else -> "设备离线"
+                    },
+                    icon = if (online || active) Icons.Outlined.DesktopWindows else Icons.Outlined.PowerSettingsNew,
+                    modifier = Modifier.weight(1f),
+                    action = onPrimary,
+                    primary = true,
+                    enabled = active || online || device.canWakeOnLan,
+                )
+                CommandAction(
+                    text = when {
+                        active -> "断开连接"
+                        online -> "观看模式"
+                        device.canWakeOnLan -> "配置 WoL"
+                        else -> "配置远程开机"
+                    },
+                    icon = when {
+                        active -> Icons.Outlined.Close
+                        online -> Icons.Outlined.Visibility
+                        else -> Icons.Outlined.Settings
+                    },
+                    modifier = Modifier.weight(1f),
+                    action = onSecondary,
+                    danger = active,
+                )
             }
         }
         if (active) {
-            val phase = session?.let { controller ->
-                remember(controller) { controller.state.map { it.phase }.distinctUntilChanged() }
-                    .collectAsStateWithLifecycle(initialValue = controller.state.value.phase).value
-            }
             val status = when (phase) {
                 SessionLifecyclePhase.RECONNECTING -> "正在重新连接"
                 SessionLifecyclePhase.STREAMING -> "本机远控会话进行中"
@@ -107,38 +133,16 @@ internal fun DeviceCommandCard(
                 SessionLifecyclePhase.FAILED, SessionLifecyclePhase.CLOSED -> "连接已结束"
                 else -> "正在连接远端桌面"
             }
-            Text(status, style = NnDeskTheme.typography.xs, color = colors.success)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CommandAction(
-                text = when {
-                    active -> "返回远控画面"
-                    online -> "连接桌面"
-                    device.canWakeOnLan -> "局域网唤醒"
-                    else -> "设备离线"
-                },
-                icon = if (online || active) Icons.Outlined.DesktopWindows else Icons.Outlined.PowerSettingsNew,
-                modifier = Modifier.weight(1f),
-                action = onPrimary,
-                primary = true,
-                enabled = active || online || device.canWakeOnLan,
-            )
-            CommandAction(
-                text = when {
-                    active -> "断开连接"
-                    online -> "观看模式"
-                    device.canWakeOnLan -> "配置 WoL"
-                    else -> "配置远程开机"
-                },
-                icon = when {
-                    active -> Icons.Outlined.Close
-                    online -> Icons.Outlined.Visibility
-                    else -> Icons.Outlined.Settings
-                },
-                modifier = Modifier.weight(1f),
-                action = onSecondary,
-                danger = active,
-            )
+            androidx.compose.material3.HorizontalDivider(thickness = 1.dp, color = colors.border)
+            Row(
+                modifier = Modifier.fillMaxWidth().background(colors.accentSoft).padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Outlined.DesktopWindows, null, Modifier.size(16.dp), tint = colors.accent)
+                Text(status, Modifier.weight(1f), style = NnDeskTheme.typography.xs, color = colors.foreground)
+                Text("端到端加密", style = NnDeskTheme.typography.xs, color = colors.muted)
+            }
         }
     }
 }
@@ -185,7 +189,7 @@ private fun CommandAction(
         horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
     ) {
         Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(17.dp), tint = tint)
-        Text(text = text, style = NnDeskTheme.typography.sm, color = tint)
+        Text(text = text, style = NnDeskTheme.typography.sm, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -200,7 +204,7 @@ internal fun DeviceToolCards(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("快捷工具", style = NnDeskTheme.typography.heading, color = NnDeskTheme.colors.foreground)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ToolCard(
                 title = "文件传输", subtitle = "文件管理", icon = Icons.Outlined.FolderOpen,
                 modifier = Modifier.weight(1f), dimmed = !online, action = onFiles,
@@ -210,7 +214,7 @@ internal fun DeviceToolCards(
                 modifier = Modifier.weight(1f), dimmed = !online, action = onTerminal,
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ToolCard(
                 title = "端口映射", subtitle = if (online) "转发内网服务" else "需设备在线", icon = Icons.Outlined.SwapHoriz,
                 modifier = Modifier.weight(1f), dimmed = !online, action = onPorts,
@@ -241,6 +245,7 @@ private fun ToolCard(
             .background(colors.surface)
             .border(1.dp, colors.border, shape)
             .clickable(role = Role.Button, onClick = action)
+            .fillMaxHeight()
             .heightIn(min = 68.dp)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,

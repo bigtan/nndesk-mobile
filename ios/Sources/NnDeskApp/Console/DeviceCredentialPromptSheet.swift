@@ -31,7 +31,7 @@ public enum PendingAuthenticatedDeviceAction: Identifiable, Equatable, Sendable 
     public var actionTitle: String {
         switch self {
         case .enterDesktop(let viewOnly):
-            viewOnly ? "进入观看模式" : "进入远程桌面"
+            viewOnly ? "进入观看模式" : "连接远程桌面"
         case .launchApp(let app):
             "启动「\(app.name)」"
         case .openTool(let kind):

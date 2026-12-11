@@ -69,8 +69,8 @@ public struct DevicesTabView: View {
     // MARK: - 受控电脑摘要卡片
 
     private func deviceSummaryCard(device: DeviceItem) -> some View {
-        let isOnline = device.status.isOnline
         let isCurrentSessionTarget = activeSessionEndpointLower == device.endpointId.lowercased()
+        let isOnline = device.reachable(activeSession: isCurrentSessionTarget)
         let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let borderColor = isCurrentSessionTarget ? colors.accent : colors.border
 
@@ -184,7 +184,7 @@ public struct DevicesTabView: View {
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(colors.foreground)
 
-                    Text("同账号免密直连 · 快速启动应用 · 文件互传与终端")
+                    Text("同账号免密直连 · 常用应用 · 文件互传与终端")
                         .font(.system(size: 12))
                         .foregroundStyle(colors.muted)
                 }

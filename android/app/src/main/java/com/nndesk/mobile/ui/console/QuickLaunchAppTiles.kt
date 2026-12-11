@@ -48,7 +48,7 @@ import com.nndesk.mobile.bridge.RemoteAppItemUi
 import com.nndesk.mobile.theme.NnDeskTheme
 
 /**
- * 快速启动网格单元（带「运行中」置顶绿点徽标）与自定义启动路径添加弹窗（`QuickLaunchAppTiles.kt`）。
+ * 常用应用网格单元（带「运行中」置顶绿点徽标）与自定义启动路径添加弹窗（`QuickLaunchAppTiles.kt`）。
  *
  * 设计原因：从 [QuickLaunchAppsSection] 拆分图标网格单元与弹窗，使两个文件均保持在 260 行左右，
  * 并为 `app.isRunning == true` 的应用叠加高对比「运行中」主题徽标（100% 读取 `NnDeskTheme.colors`）。
@@ -122,7 +122,7 @@ internal fun AddCustomRemoteAppDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "输入远端电脑上的程序名称与可执行路径，点击图标即可一键拉起并进入桌面。",
+                    text = "输入远端电脑上的程序名称与可执行路径，保存到常用应用后即可启动程序并连接桌面。",
                     style = NnDeskTheme.typography.xs,
                     color = colors.muted,
                 )

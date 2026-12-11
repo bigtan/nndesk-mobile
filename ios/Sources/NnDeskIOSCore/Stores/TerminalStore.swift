@@ -47,7 +47,8 @@ public final class TerminalStore {
 
     // MARK: - 连接与多会话生命周期
 
-    public func open(target: ToolLaunchTarget) async {
+    /// 在连接边界回传原始错误，使发起方能按目标撤销过期凭据。
+    public func open(target: ToolLaunchTarget, onConnectionFailure: ((any Error) -> Void)? = nil) async {
         guard let backend else {
             errorMessage = "核心引擎尚未就绪"
             return
@@ -98,6 +99,7 @@ public final class TerminalStore {
                 )
             }
         } catch {
+            onConnectionFailure?(error)
             errorMessage = LiveRustTypeMappers.describeError(error)
             activeTargetKey = nil
             isConnected = false

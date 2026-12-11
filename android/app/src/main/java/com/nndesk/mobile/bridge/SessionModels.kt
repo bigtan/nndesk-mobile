@@ -376,3 +376,11 @@ object HidKeyCodes {
             else -> null
         }
 }
+
+/** 已结束的握手仍可显示错误和重试，但不能为工具提供活跃会话归属。 */
+internal val RemoteSessionUiState.hasLiveOwnership: Boolean
+    get() = when (phase) {
+        SessionLifecyclePhase.IDLE, SessionLifecyclePhase.FAILED, SessionLifecyclePhase.CLOSED,
+        SessionLifecyclePhase.DISCONNECTING -> false
+        else -> true
+    }

@@ -66,6 +66,7 @@ public final class RemoteSessionStore {
     @ObservationIgnored public var onRemoteClipboardReceived: ((String) -> Void)?
     @ObservationIgnored var backend: (any MobileBackendProtocol)?
     @ObservationIgnored var client: (any RemoteSessionClientProtocol)?
+    @ObservationIgnored private var credentialFailure: (@MainActor @Sendable (any Error) -> Void)?
     @ObservationIgnored var lastConnectRequest: SessionConnectRequest?
     /// 单调递增的连接代次守卫：防止建连握手或断线重连期间用户点击「取消」或切换设备后迟到结果劫持会话状态与音频。
     @ObservationIgnored var connectGeneration: UInt64 = 0
@@ -126,7 +127,7 @@ public final class RemoteSessionStore {
 
     // MARK: - 会话建连、重连、前后台三态分级自愈与优雅退出
 
-    public func connect(_ req: SessionConnectRequest) async -> Bool {
+    public func connect(_ req: SessionConnectRequest, onConnectionFailure: (@MainActor @Sendable (any Error) -> Void)? = nil) async -> Bool {
         guard let backend else {
             snapshot.phase = .failed
             snapshot.lastError = "核心引擎尚未就绪"
@@ -153,6 +154,7 @@ public final class RemoteSessionStore {
         windowFitResizeDebounceTask?.cancel()
         windowFitResizeDebounceTask = nil
         lastSyncedWindowFitSizePt = nil
+        credentialFailure = onConnectionFailure
         lastConnectRequest = req
         videoRenderer.reset()
         snapshot = SessionSnapshot(
@@ -170,6 +172,9 @@ public final class RemoteSessionStore {
             onSnapshotChanged: { [weak self] nextSnap in
                 Task { @MainActor [weak self] in
                     guard let self, self.connectGeneration == activeGeneration else { return }
+                    if nextSnap.phase == .failed, let reason = nextSnap.lastError {
+                        onConnectionFailure?(DeviceHandshakeFailure(reason: reason))
+                    }
                     self.applyIncomingSnapshot(nextSnap)
                 }
             },
@@ -200,6 +205,7 @@ public final class RemoteSessionStore {
             onSessionError: { [weak self] message in
                 Task { @MainActor [weak self] in
                     guard let self, self.connectGeneration == activeGeneration else { return }
+                    onConnectionFailure?(DeviceHandshakeFailure(reason: message))
                     self.snapshot.lastError = message
                     self.onToast?(message, .warning)
                 }
@@ -219,7 +225,12 @@ public final class RemoteSessionStore {
                 return false
             }
             self.client = connectedClient
-            applyIncomingSnapshot(connectedClient.snapshot())
+            let initial = connectedClient.snapshot()
+            applyIncomingSnapshot(initial)
+            if initial.phase == .failed || initial.phase == .closed {
+                if let reason = initial.lastError { onConnectionFailure?(DeviceHandshakeFailure(reason: reason)) }
+                return false
+            }
             videoRenderer.setKeyframeRequestHandler { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self,
@@ -254,6 +265,7 @@ public final class RemoteSessionStore {
             guard connectGeneration == activeGeneration else {
                 return false
             }
+            onConnectionFailure?(error)
             let reason = LiveRustTypeMappers.describeError(error)
             snapshot.phase = .failed
             snapshot.lastError = reason
@@ -275,6 +287,7 @@ public final class RemoteSessionStore {
             let next = try await activeClient.reconnect()
             guard connectGeneration == expectedGeneration else { return }
             if next.phase == .failed || next.phase == .closed {
+                if let reason = next.lastError { credentialFailure?(DeviceHandshakeFailure(reason: reason)) }
                 teardownTerminalClient()
                 await reconnectFreshFromLastRequest()
                 return
@@ -285,6 +298,7 @@ public final class RemoteSessionStore {
             }
         } catch {
             guard connectGeneration == expectedGeneration else { return }
+            credentialFailure?(error)
             if snapshot.phase == .failed || snapshot.phase == .closed {
                 teardownTerminalClient()
             }
@@ -293,6 +307,7 @@ public final class RemoteSessionStore {
     }
 
     public func disconnect(reason: String = "user_exit") async {
+        credentialFailure = nil
         connectGeneration &+= 1
         cancelInputElevationTimeout()
         isMinimized = false
@@ -408,7 +423,7 @@ public final class RemoteSessionStore {
 
     private func reconnectFreshFromLastRequest() async {
         guard let req = lastConnectRequest else { return }
-        let ok = await connect(req)
+        let ok = await connect(req, onConnectionFailure: credentialFailure)
         if !ok {
             onToast?("重连失败：\(snapshot.lastError ?? "建立远程连接失败")", .error)
         }

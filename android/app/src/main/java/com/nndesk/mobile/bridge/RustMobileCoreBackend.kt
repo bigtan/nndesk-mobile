@@ -28,6 +28,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -38,8 +41,10 @@ class RustMobileCoreBackend(
     private val keystoreProvider: KeystoreMasterKeyProvider,
     private val clipboardBridge: ClipboardBridge,
     private val safUriBridge: SafUriFileBridge,
+    private val deviceCredentials: DeviceCredentialCache = DeviceCredentialCache(),
 ) : MobileRuntimeBackend {
 
+    private var ownershipJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val runtime: MobileCoreRuntime
 
@@ -166,7 +171,7 @@ class RustMobileCoreBackend(
     /** 与详情页共用端点归属判定，避免删除正在连接的局域网设备。 */
     override fun deleteDevice(deviceId: String) {
         val current = knownDevices().find { it.deviceId == deviceId }
-        if (current?.ownsSession(activeSession?.state?.value?.endpointId) == true) {
+        if (current?.ownsSession(activeSession?.state?.value?.takeIf { it.hasLiveOwnership }?.endpointId) == true) {
             emitBanner("正在远控该电脑，请先断开连接后再删除", isError = true)
             return
         }
@@ -182,7 +187,7 @@ class RustMobileCoreBackend(
 
     override fun triggerRemotePower(device: DeviceCardUi, command: RemotePowerCommand, pinOrPassword: String) {
         val live = activeSession
-        if (live != null && live.state.value.endpointId.equals(device.endpointId, ignoreCase = true)) {
+        if (live != null && live.state.value.hasLiveOwnership && live.state.value.endpointId.equals(device.endpointId, ignoreCase = true)) {
             live.sendPowerCommand(command)
             return
         }
@@ -190,7 +195,10 @@ class RustMobileCoreBackend(
             runCatching {
                 executeOneShotPower(runtime, device, command, pinOrPassword)
                 emitBanner("已向「${device.name}」发送电源指令", isError = false)
-            }.onFailure { emitBanner(readableError(it), isError = true) }
+            }.onFailure {
+                deviceCredentials.rejected(device.deviceId, device.endpointId, pinOrPassword, it)
+                emitBanner(readableError(it), isError = true)
+            }
         }
     }
 
@@ -265,7 +273,7 @@ class RustMobileCoreBackend(
     ): RemoteSessionController {
         val existing = activeSession
         if (
-            existing != null &&
+            existing != null && existing.state.value.hasLiveOwnership &&
             existing.state.value.endpointId.equals(params.targetTicketOrEndpoint, ignoreCase = true)
         ) {
             params.initialMode?.let { existing.setInteractionMode(it) }
@@ -275,10 +283,8 @@ class RustMobileCoreBackend(
         existing?.disconnect()
 
         val allKnownDevices = _state.value.devices + _state.value.lanPeers
-        val savedCard = allKnownDevices.find {
-            (params.deviceId != null && it.deviceId == params.deviceId) ||
-                it.endpointId.equals(params.targetTicketOrEndpoint, ignoreCase = true)
-        }
+        val savedCard = params.deviceId?.let { id -> allKnownDevices.find { it.deviceId == id } }
+            ?: allKnownDevices.find { it.endpointId.equals(params.targetTicketOrEndpoint, ignoreCase = true) }
         val peerLabel = params.displayNameHint
             ?: savedCard?.name
             ?: shortenEndpointId(params.targetTicketOrEndpoint)
@@ -299,20 +305,23 @@ class RustMobileCoreBackend(
             initialLaunchApp = params.initialLaunchApp,
             clipboardBridge = clipboardBridge,
             onForegroundStateChanged = onSessionActiveChanged,
+            onConnectionFailure = { deviceCredentials.rejected(savedCard?.deviceId, savedCard?.endpointId.orEmpty(), params.pinOrPassword, it) },
             onSessionClosed = { closedCtrl ->
                 if (activeSession === closedCtrl) {
+                    ownershipJob?.cancel()
                     activeSession = null
                     _state.update { it.copy(activeSessionPeerName = null, activeSessionEndpointId = null) }
                     reloadSnapshotFromCore(autoSelectFirstOnline = false)
                 }
             },
         )
+        ownershipJob?.cancel()
         activeSession = controller
-        _state.update {
-            it.copy(
-                activeSessionPeerName = peerLabel,
-                activeSessionEndpointId = req.ticketOrEndpoint,
-            )
+        ownershipJob = scope.launch {
+            controller.state.map { if (it.hasLiveOwnership) it.endpointId to it.peerName else null }
+                .distinctUntilChanged().collect { owner ->
+                    _state.update { if (activeSession !== controller) it else it.copy(activeSessionEndpointId = owner?.first, activeSessionPeerName = owner?.second) }
+                }
         }
         reloadSnapshotFromCore(autoSelectFirstOnline = false)
         return controller
@@ -324,11 +333,13 @@ class RustMobileCoreBackend(
         endpointOrTicket: String,
         peerName: String,
         pinOrPassword: String,
+        deviceId: String?,
     ): TerminalController =
         RustTerminalControllerAdapter(
             runtime = runtime,
-            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, knownDevices()),
+            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, knownDevices(), deviceId),
             peerName = peerName,
+            onConnectionFailure = { deviceCredentials.rejected(deviceId, endpointOrTicket, pinOrPassword, it) },
             clipboardBridge = clipboardBridge,
         )
 
@@ -336,11 +347,13 @@ class RustMobileCoreBackend(
         endpointOrTicket: String,
         peerName: String,
         pinOrPassword: String,
+        deviceId: String?,
     ): FileTransferController =
         RustFileTransferControllerAdapter(
             runtime = runtime,
-            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, knownDevices()),
+            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, knownDevices(), deviceId),
             peerName = peerName,
+            onConnectionFailure = { deviceCredentials.rejected(deviceId, endpointOrTicket, pinOrPassword, it) },
             safUriBridge = safUriBridge,
         )
 
@@ -348,62 +361,26 @@ class RustMobileCoreBackend(
         endpointOrTicket: String,
         peerName: String,
         pinOrPassword: String,
+        deviceId: String?,
     ): PortForwardController =
         RustPortForwardControllerAdapter(
             appContext = appContext,
             runtime = runtime,
-            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, knownDevices()),
+            target = createMobileToolTarget(endpointOrTicket, pinOrPassword, activeSession, knownDevices(), deviceId),
             peerName = peerName,
+            onConnectionFailure = { deviceCredentials.rejected(deviceId, endpointOrTicket, pinOrPassword, it) },
             clipboardBridge = clipboardBridge,
         )
 
-    /** 原子认领端点的加载状态，手动与自动刷新共享一次请求。 */
-    override fun refreshRemoteApps(device: DeviceCardUi, pinOrPassword: String) {
-        val epKey = device.endpointId.trim().lowercase()
-        if (epKey.isEmpty()) return
-        if (device.reachability != DeviceReachability.ONLINE) {
-            _state.update { cur ->
-                val prev = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
-                cur.copy(deviceApps = cur.deviceApps + (epKey to prev.copy(errorMessage = "电脑当前离线，上线后可刷新加载应用列表")))
-            }
-            return
-        }
-        while (true) {
-            val current = _state.value
-            val previous = current.deviceApps[epKey] ?: DeviceAppsSectionUi()
-            if (previous.loading) return
-            val loading = current.copy(deviceApps = current.deviceApps + (epKey to previous.copy(loading = true, errorMessage = null)))
-            if (_state.compareAndSet(current, loading)) break
-        }
-        scope.launch {
-            runCatching {
-                val target = createMobileToolTarget(device.endpointId, pinOrPassword, activeSession, knownDevices())
-                runtime.listRemoteAppsV2(target).map { it.toUiApp() }
-            }.onSuccess { fetchedApps ->
-                _state.update { cur ->
-                    val prev = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
-                    cur.copy(
-                        deviceApps = cur.deviceApps + (epKey to prev.copy(
-                            loading = false,
-                            hasLoadedOnce = true,
-                            remoteApps = fetchedApps,
-                            errorMessage = null,
-                        )),
-                    )
-                }
-            }.onFailure { err ->
-                _state.update { cur ->
-                    val prev = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
-                    cur.copy(
-                        deviceApps = cur.deviceApps + (epKey to prev.copy(
-                            loading = false,
-                            errorMessage = readableError(err),
-                        )),
-                    )
-                }
-            }
-        }
-    }
+    /** 与工具共用可达门禁，失败只撤销此次提交的凭据。 */
+    override fun refreshRemoteApps(device: DeviceCardUi, pinOrPassword: String) = refreshDeviceCatalog(
+        scope, _state, device,
+        fetch = {
+            val target = createMobileToolTarget(device.endpointId, pinOrPassword, activeSession, knownDevices(), device.deviceId)
+            runtime.listRemoteAppsV2(target).map { it.toUiApp() }
+        },
+        onFailure = { deviceCredentials.rejected(device.deviceId, device.endpointId, pinOrPassword, it) },
+    )
 
     override fun runLocalLinkDiagnosis() {
         if (_state.value.localLinkDiagnosing) return
@@ -425,6 +402,7 @@ class RustMobileCoreBackend(
 
     override fun disconnectAllSessions(reason: String) {
         activeSession?.disconnect()
+        ownershipJob?.cancel()
         activeSession = null
         _state.update { it.copy(activeSessionPeerName = null, activeSessionEndpointId = null) }
         scope.launch {
@@ -439,7 +417,7 @@ class RustMobileCoreBackend(
     private fun reloadSnapshotFromCore(autoSelectFirstOnline: Boolean) {
         scope.launch {
             runCatching {
-                val activeEp = activeSession?.state?.value?.endpointId
+                val activeEp = activeSession?.state?.value?.takeIf { it.hasLiveOwnership }?.endpointId
                 val allCards = runtime.listDevices().map { it.toUiCard(activeEp) }
                 val savedOrAccount = allCards.filter { it.discoverySource != DiscoverySourceUi.LAN_MDNS }
                 val lanOnly = allCards.filter {
@@ -450,7 +428,7 @@ class RustMobileCoreBackend(
                 val acct = runtime.accountSnapshot()
 
                 _state.update { cur ->
-                    val liveSession = activeSession?.state?.value
+                    val liveSession = activeSession?.state?.value?.takeIf { it.hasLiveOwnership }
                     val nextExpanded = if (
                         autoSelectFirstOnline ||
                         cur.expandedDeviceId == null ||

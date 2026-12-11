@@ -43,7 +43,7 @@ import com.nndesk.mobile.ui.components.OutlineActionButton
 import com.nndesk.mobile.ui.components.PrimaryActionButton
 
 /**
- * 设备详情「快速启动」非同账号/无缓存凭据设备的密码/验证码输入底部抽屉。
+ * 设备详情「常用应用」非同账号/无缓存凭据设备的密码/验证码输入底部抽屉。
  *
  * 设计原因：非同账号且尚无缓存凭据或活跃复用会话时，点击应用不能盲发空密码走免密握手；
  * 通过底部抽屉引导用户输入 6 位临时验证码或无人值守密码，提交后携带凭据建连并直接拉起目标应用。

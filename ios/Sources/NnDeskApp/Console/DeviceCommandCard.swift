@@ -7,13 +7,13 @@ import SwiftUI
 struct DeviceCommandCard: View {
     @Environment(\.nnDeskColors) private var colors
     let device: DeviceItem
+    let reachable: Bool
     let active: Bool
     let sessionPhase: SessionPhaseKind
     let canWake: Bool
     let primary: () -> Void
     let secondary: () -> Void
 
-    private var online: Bool { device.status.isOnline }
     private var lastSeen: String? { formatRelativeOfflineTime(lastSeenEpochSecs: device.lastSeenUnixSecs) }
     private var metadata: String {
         var parts: [String] = []
@@ -23,53 +23,69 @@ struct DeviceCommandCard: View {
         case .linux: parts.append("Linux")
         case .unknown: break
         }
-        if !online { parts.append(lastSeen ?? "离线") }
+        if !reachable { parts.append(lastSeen ?? "离线") }
         else if device.discoverySource == .lanMdns { parts.append("局域网发现") }
         else if device.discoverySource == .saved && device.sameAccountTrusted { parts.append("账号同步") }
+        let address = device.lanAddresses.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let identity = (reachable ? address : nil) ?? device.shortEndpointId
+        if !identity.isEmpty { parts.append(identity) }
         if canWake { parts.append("已配 WoL") }
         return parts.joined(separator: " · ")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                DeviceOsBadge(os: device.os, online: online, size: 44)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(device.name).font(.headline).foregroundStyle(colors.foreground)
-                            .lineLimit(1).truncationMode(.tail)
-                        StatusPillView(isOnline: online, offlineDetail: lastSeen).fixedSize()
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    DeviceOsBadge(os: device.os, online: reachable, size: 44)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(device.name).font(.headline).foregroundStyle(colors.foreground)
+                                .lineLimit(1).truncationMode(.tail)
+                            StatusPillView(isOnline: reachable, offlineDetail: lastSeen).fixedSize()
+                        }
+                        if !metadata.isEmpty {
+                            Text(metadata).font(.caption).foregroundStyle(colors.muted)
+                                .lineLimit(1).truncationMode(.tail)
+                        }
                     }
-                    if !metadata.isEmpty {
-                        Text(metadata).font(.caption).foregroundStyle(colors.muted)
-                            .lineLimit(1).truncationMode(.tail)
-                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    actionButton(active ? "返回远控画面" : reachable ? "连接桌面" : canWake ? "局域网唤醒" : "设备离线",
+                                 symbol: reachable || active ? "display" : "power", filled: true, action: primary)
+                        .disabled(!active && !reachable && !canWake)
+                    actionButton(active ? "断开连接" : reachable ? "观看模式" : canWake ? "配置 WoL" : "配置远程开机",
+                                 symbol: active ? "xmark" : reachable ? "eye" : "gearshape", filled: false, action: secondary)
+                }
             }
-            if active { Text(sessionPhase.statusLabel).font(.caption).foregroundStyle(colors.success) }
-            HStack(spacing: 8) {
-                actionButton(active ? "返回远控画面" : online ? "连接桌面" : canWake ? "局域网唤醒" : "设备离线",
-                             symbol: online || active ? "display" : "power", filled: true, action: primary)
-                    .disabled(!active && !online && !canWake)
-                actionButton(active ? "断开连接" : online ? "观看模式" : canWake ? "配置 WoL" : "配置远程开机",
-                             symbol: active ? "xmark" : online ? "eye" : "gearshape", filled: false, action: secondary)
+            .padding(14)
+            if active {
+                Rectangle().fill(colors.border).frame(height: 1)
+                HStack(spacing: 6) {
+                    Image(systemName: "display").foregroundStyle(colors.accent)
+                    Text(sessionPhase.statusLabel).foregroundStyle(colors.foreground)
+                    Spacer(minLength: 0)
+                    Text("端到端加密").foregroundStyle(colors.muted)
+                }
+                .font(.caption).padding(.horizontal, 14).padding(.vertical, 8)
+                .background(colors.accentSoft)
             }
         }
-        .padding(14)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
         .background(colors.surface, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(colors.border, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(active ? colors.accent.opacity(0.42) : colors.border, lineWidth: 1))
     }
 
     /// 主次按钮共享触控尺寸，离线与断连状态分别取中性和危险语义。
     private func actionButton(_ title: String, symbol: String, filled: Bool, action: @escaping () -> Void) -> some View {
-        let disabled = filled && !active && !online && !canWake
+        let disabled = filled && !active && !reachable && !canWake
         let tint = disabled ? colors.subtle : filled ? colors.primaryForeground : active ? colors.danger : colors.foreground
         let fill = disabled ? colors.hover : filled ? colors.accent : active ? colors.dangerSoft : colors.surface
         let border = filled ? fill : active ? colors.danger.opacity(0.35) : colors.borderStrong
         let shape = RoundedRectangle(cornerRadius: 8)
         return Button(action: action) {
-            HStack(spacing: 5) { Image(systemName: symbol); Text(title) }
+            HStack(spacing: 5) { Image(systemName: symbol); Text(title).lineLimit(1).minimumScaleFactor(0.85) }
                 .font(.subheadline.weight(.medium)).foregroundStyle(tint)
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .background(fill, in: shape)
@@ -116,7 +132,7 @@ struct DeviceToolCards: View {
                 }.fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.system(size: 14)).foregroundStyle(colors.subtle)
-            }.padding(12).frame(maxWidth: .infinity, minHeight: 68)
+            }.padding(12).frame(maxWidth: .infinity, minHeight: 68, maxHeight: .infinity)
                 .background(colors.surface, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(colors.border, lineWidth: 1))
                 .contentShape(Rectangle())

@@ -92,9 +92,9 @@ fun ConsoleRootScreen(
     bridge: ConsoleBridge,
     onNavigateToSession: (ConnectSessionParams) -> Unit,
     onReturnActiveSession: () -> Unit,
-    onNavigateToTerminal: (endpointOrTicket: String, peerName: String, pinOrPassword: String) -> Unit,
-    onNavigateToFileTransfer: (endpointOrTicket: String, peerName: String, pinOrPassword: String) -> Unit,
-    onNavigateToPortForward: (endpointOrTicket: String, peerName: String, pinOrPassword: String) -> Unit = { _, _, _ -> },
+    onNavigateToTerminal: (endpointOrTicket: String, peerName: String, pinOrPassword: String, deviceId: String) -> Unit,
+    onNavigateToFileTransfer: (endpointOrTicket: String, peerName: String, pinOrPassword: String, deviceId: String) -> Unit,
+    onNavigateToPortForward: (endpointOrTicket: String, peerName: String, pinOrPassword: String, deviceId: String) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val state by bridge.state.collectAsStateWithLifecycle()
@@ -108,7 +108,7 @@ fun ConsoleRootScreen(
     var assistPinDraft by rememberSaveable { mutableStateOf("") }
     var assistHintNameDraft by rememberSaveable { mutableStateOf<String?>(null) }
     // 当前账号内存凭据缓存（设备和规范化端点共同索引），避免同会话反复弹窗且不落盘明文密码。
-    var cachedDeviceCredentials by remember(state.account.loggedIn, state.account.username, state.account.serverUrl) { mutableStateOf<Map<Pair<String, String>, String>>(emptyMap()) }
+    val cachedDeviceCredentials by bridge.deviceCredentials.credentials.collectAsStateWithLifecycle()
 
     val detailDevice = selectedDetailDeviceId?.let { targetId ->
         state.devices.find { it.deviceId == targetId }
@@ -170,10 +170,7 @@ fun ConsoleRootScreen(
                     cachedCredential = cachedDeviceCredentials[credentialKey],
                     legacyServerMode = state.account.isLegacyServerMode && activeDetail.discoverySource == DiscoverySourceUi.SAVED,
                     onCacheCredential = { cred ->
-                        val cleaned = cred.trim()
-                        if (cleaned.isNotEmpty()) {
-                            cachedDeviceCredentials = cachedDeviceCredentials + (credentialKey to cleaned)
-                        } else cachedDeviceCredentials = cachedDeviceCredentials - credentialKey
+                        bridge.deviceCredentials.remember(activeDetail, cred)
                     },
                     bridge = bridge,
                     onBack = { selectedDetailDeviceId = null },
@@ -191,13 +188,13 @@ fun ConsoleRootScreen(
                     },
                     onReturnActiveSession = onReturnActiveSession,
                     onOpenFileTransfer = { pinOrPassword ->
-                        onNavigateToFileTransfer(activeDetail.endpointId, activeDetail.name, pinOrPassword)
+                        onNavigateToFileTransfer(activeDetail.endpointId, activeDetail.name, pinOrPassword, activeDetail.deviceId)
                     },
                     onOpenTerminal = { pinOrPassword ->
-                        onNavigateToTerminal(activeDetail.endpointId, activeDetail.name, pinOrPassword)
+                        onNavigateToTerminal(activeDetail.endpointId, activeDetail.name, pinOrPassword, activeDetail.deviceId)
                     },
                     onOpenPortForward = { pinOrPassword ->
-                        onNavigateToPortForward(activeDetail.endpointId, activeDetail.name, pinOrPassword)
+                        onNavigateToPortForward(activeDetail.endpointId, activeDetail.name, pinOrPassword, activeDetail.deviceId)
                     },
                 )
             } else {
@@ -263,7 +260,7 @@ fun ConsoleRootScreen(
                                                 epKey.isNotEmpty() && it.endpointId.equals(epKey, ignoreCase = true)
                                             }
                                             if (peer != null) {
-                                                cachedDeviceCredentials = cachedDeviceCredentials + ((peer.deviceId to epKey) to cleanedPin)
+                                                bridge.deviceCredentials.remember(peer, cleanedPin)
                                             }
                                         }
                                         onNavigateToSession(

@@ -24,7 +24,7 @@ struct QuickLaunchAddAppSheet: View {
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("配置远端电脑上的程序显示名称与可执行文件完整路径，点击磁贴即可直拉该程序并进入远程桌面。")
+                    Text("配置远端电脑上的程序显示名称与可执行文件完整路径，保存到常用应用后即可启动程序并连接桌面。")
                         .font(.system(size: 13))
                         .foregroundStyle(colors.muted)
 

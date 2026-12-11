@@ -25,7 +25,10 @@ import androidx.compose.ui.unit.dp
 import com.nndesk.mobile.bridge.ConsoleBridge
 import com.nndesk.mobile.bridge.DeviceAppsSectionUi
 import com.nndesk.mobile.bridge.DeviceCardUi
-import com.nndesk.mobile.bridge.DeviceReachability
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import com.nndesk.mobile.bridge.SessionLifecyclePhase
 import com.nndesk.mobile.bridge.RemoteAppItemUi
 import com.nndesk.mobile.bridge.RemotePowerCommand
 import com.nndesk.mobile.bridge.SessionInteractionMode
@@ -56,14 +59,20 @@ internal fun DeviceDetailScreen(
     onCacheCredential: (String) -> Unit = {},
 ) {
     val colors = NnDeskTheme.colors
-    val isOnline = device.reachability == DeviceReachability.ONLINE
     val activeSessionForThisPeer = device.ownsSession(activeSessionEndpointId)
+    val reachable = device.reachable(activeSessionForThisPeer)
+    val controller = if (activeSessionForThisPeer) bridge.activeSessionController() else null
+    val phase = controller?.let { live ->
+        remember(live) { live.state.map { it.phase }.distinctUntilChanged() }
+            .collectAsStateWithLifecycle(initialValue = live.state.value.phase).value
+    }
+    val reusableSession = phase == SessionLifecyclePhase.STREAMING || phase == SessionLifecyclePhase.RECONNECTING
     val needsQuickLaunchCredential = requiresCredentialForQuickLaunch(
         device = device,
         cachedCredential = cachedCredential,
-        hasActiveSession = activeSessionForThisPeer,
+        hasActiveSession = reusableSession,
     )
-    val reusableCredential = if (device.isSameAccountTrusted || activeSessionForThisPeer) {
+    val reusableCredential = if (device.isSameAccountTrusted || reusableSession) {
         ""
     } else {
         cachedCredential.orEmpty().trim()
@@ -73,15 +82,15 @@ internal fun DeviceDetailScreen(
     var showRenameDialog by remember(device.deviceId) { mutableStateOf(false) }
     var showDeleteConfirm by remember(device.deviceId, activeSessionForThisPeer) { mutableStateOf(false) }
     var showWolDialog by remember(device.deviceId) { mutableStateOf(false) }
-    var pendingPowerConfirm by remember(device.deviceId, isOnline) { mutableStateOf<RemotePowerCommand?>(null) }
-    var pendingCredentialAction by remember(device.deviceId, device.endpointId, isOnline) {
+    var pendingPowerConfirm by remember(device.deviceId, reachable) { mutableStateOf<RemotePowerCommand?>(null) }
+    var pendingCredentialAction by remember(device.deviceId, device.endpointId, reachable) {
         mutableStateOf<PendingDeviceCredentialAction?>(null)
     }
-    var offlineHint by remember(device.deviceId, isOnline) { mutableStateOf<String?>(null) }
+    var offlineHint by remember(device.deviceId, reachable) { mutableStateOf<String?>(null) }
 
     /** 离线点击仍解释恢复条件，自定义路径管理不经过远端门禁。 */
     fun requireOnlineOrHint(featureName: String, action: () -> Unit) {
-        if (isOnline) {
+        if (reachable) {
             offlineHint = null
             action()
         } else {
@@ -110,7 +119,7 @@ internal fun DeviceDetailScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.sidebar),
+            .background(colors.surfaceSubtle),
     ) {
         DeviceDetailTopBar(
             device = device,
@@ -119,7 +128,7 @@ internal fun DeviceDetailScreen(
             onBack = onBack,
             onRefreshAll = {
                 bridge.refreshDevices()
-                if (isOnline) {
+                if (reachable) {
                     runWithCredential(PendingDeviceCredentialAction.RefreshApps)
                 }
             },
@@ -129,6 +138,7 @@ internal fun DeviceDetailScreen(
             onDelete = { showDeleteConfirm = true },
         )
 
+        androidx.compose.material3.HorizontalDivider(color = colors.border, thickness = 1.dp)
         if (!activeSessionForThisPeer && !activeSessionPeerName.isNullOrBlank()) {
             ActiveSessionReturnStrip(
                 peerName = activeSessionPeerName,
@@ -163,24 +173,24 @@ internal fun DeviceDetailScreen(
                     )
                 }
 
-                DeviceCommandCard(device, isOnline, activeSessionForThisPeer,
-                    session = if (activeSessionForThisPeer) bridge.activeSessionController() else null,
+                DeviceCommandCard(device, reachable, activeSessionForThisPeer,
+                    phase = phase,
                     onPrimary = {
                         when {
                             activeSessionForThisPeer -> onReturnActiveSession()
-                            isOnline -> runWithCredential(PendingDeviceCredentialAction.EnterDesktop(null, null))
+                            reachable -> runWithCredential(PendingDeviceCredentialAction.EnterDesktop(null, null))
                             device.canWakeOnLan -> bridge.wakeDevice(device.deviceId)
                         }
                     },
                     onSecondary = {
                         when {
                             activeSessionForThisPeer -> bridge.disconnectAllSessions("detail_disconnect")
-                            isOnline -> runWithCredential(PendingDeviceCredentialAction.EnterDesktop(SessionInteractionMode.VIEW_ONLY, null))
+                            reachable -> runWithCredential(PendingDeviceCredentialAction.EnterDesktop(SessionInteractionMode.VIEW_ONLY, null))
                             else -> showWolDialog = true
                         }
                     },
                 )
-                DeviceToolCards(isOnline,
+                DeviceToolCards(reachable,
                     onFiles = { requireOnlineOrHint("文件传输") { runWithCredential(PendingDeviceCredentialAction.OpenFileTransfer) } },
                     onTerminal = { requireOnlineOrHint("远程终端") { runWithCredential(PendingDeviceCredentialAction.OpenTerminal) } },
                     onPorts = { requireOnlineOrHint("端口映射") { runWithCredential(PendingDeviceCredentialAction.OpenPortForward) } },
@@ -188,12 +198,12 @@ internal fun DeviceDetailScreen(
                 )
                 QuickLaunchAppsSection(
                     endpointId = device.endpointId,
-                    isOnline = isOnline,
+                    reachable = reachable,
                     columns = appGridCols,
                     section = appsSection,
                     autoRefreshOnAppear = !needsQuickLaunchCredential,
                     onRefreshApps = {
-                        if (isOnline) {
+                        if (reachable) {
                             runWithCredential(PendingDeviceCredentialAction.RefreshApps)
                         } else {
                             offlineHint = "「${device.name}」当前离线，待电脑上线后即可刷新加载应用"
@@ -218,7 +228,7 @@ internal fun DeviceDetailScreen(
     if (showMoreDrawer) {
         DeviceMoreActionsSheet(
             device = device,
-            isOnline = isOnline,
+            isOnline = reachable,
             onDismiss = { showMoreDrawer = false },
             onLockRemoteScreen = {
                 showMoreDrawer = false
@@ -287,7 +297,7 @@ internal fun DeviceDetailScreen(
         )
     }
 
-    pendingCredentialAction?.takeIf { isOnline }?.let { action ->
+    pendingCredentialAction?.takeIf { reachable }?.let { action ->
         QuickLaunchCredentialSheet(
             deviceName = device.name,
             appName = (action as? PendingDeviceCredentialAction.EnterDesktop)?.app?.name.orEmpty(),
@@ -340,7 +350,7 @@ private sealed interface PendingDeviceCredentialAction {
         is EnterDesktop -> when {
             app != null -> "连接并启动"
             mode == SessionInteractionMode.VIEW_ONLY -> "进入观看模式"
-            else -> "进入远程桌面"
+            else -> "连接远程桌面"
         }
         OpenFileTransfer -> "连接并打开文件"
         OpenTerminal -> "连接并打开终端"

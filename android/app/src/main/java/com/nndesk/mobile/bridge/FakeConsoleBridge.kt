@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 class FakeConsoleBridge(
     initialState: ConsoleUiState = defaultPreviewState(),
 ) : ConsoleBridge {
+    override val deviceCredentials = DeviceCredentialCache()
     private val _state = MutableStateFlow(initialState)
     override val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
 
@@ -307,12 +308,14 @@ class FakeConsoleBridge(
         endpointOrTicket: String,
         peerName: String,
         pinOrPassword: String,
+        deviceId: String?,
     ): TerminalController = FakeTerminalController(peerName = peerName, endpointId = endpointOrTicket)
 
     override fun openFileTransfer(
         endpointOrTicket: String,
         peerName: String,
         pinOrPassword: String,
+        deviceId: String?,
     ): FileTransferController =
         FakeFileTransferController(peerName = peerName, endpointId = endpointOrTicket)
 
@@ -320,6 +323,7 @@ class FakeConsoleBridge(
         endpointOrTicket: String,
         peerName: String,
         pinOrPassword: String,
+        deviceId: String?,
     ): PortForwardController =
         FakePortForwardController(peerName = peerName, endpointId = endpointOrTicket)
 
@@ -327,7 +331,7 @@ class FakeConsoleBridge(
         val epKey = device.endpointId.trim().lowercase()
         _state.update { cur ->
             val existing = cur.deviceApps[epKey] ?: DeviceAppsSectionUi()
-            val sampleApps = if (device.reachability == DeviceReachability.ONLINE) {
+            val sampleApps = if (device.reachable(device.ownsSession(cur.activeSessionEndpointId))) {
                 listOf(
                     RemoteAppItemUi("Microsoft Edge", "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "browser"),
                     RemoteAppItemUi("Windows 终端", "C:\\Users\\kong\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe", "terminal"),
@@ -339,9 +343,9 @@ class FakeConsoleBridge(
             }
             val nextSection = existing.copy(
                 loading = false,
-                hasLoadedOnce = device.reachability == DeviceReachability.ONLINE || existing.hasLoadedOnce,
+                hasLoadedOnce = device.reachable(device.ownsSession(cur.activeSessionEndpointId)) || existing.hasLoadedOnce,
                 remoteApps = sampleApps,
-                errorMessage = if (device.reachability == DeviceReachability.ONLINE) null else "电脑当前离线，连接后可同步已安装应用",
+                errorMessage = if (device.reachable(device.ownsSession(cur.activeSessionEndpointId))) null else "电脑当前离线，连接后可同步已安装应用",
             )
             cur.copy(deviceApps = cur.deviceApps + (epKey to nextSection))
         }

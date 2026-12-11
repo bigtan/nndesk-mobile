@@ -73,9 +73,9 @@ public struct DeviceDetailView: View {
 
     /// 全部远端操作复用同设备授权，离线仍能管理本地路径。
     private func detailContent(for device: DeviceItem) -> some View {
-        let isOnline = device.status.isOnline
         let canWol = device.hasWol || !(device.wolMac?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let activeSessionForThisPeer = container.hasReusableActiveSession(for: device)
+        let reachable = device.reachable(activeSession: activeSessionForThisPeer)
 
         return VStack(spacing: 0) {
             detailTopBar(device: device, isSessionOpen: activeSessionForThisPeer)
@@ -108,16 +108,16 @@ public struct DeviceDetailView: View {
 
                 ScrollView {
                     VStack(spacing: 22) {
-                        DeviceCommandCard(device: device, active: activeSessionForThisPeer, sessionPhase: container.sessionStore.snapshot.phase, canWake: canWol, primary: {
+                        DeviceCommandCard(device: device, reachable: reachable, active: activeSessionForThisPeer, sessionPhase: container.sessionStore.snapshot.phase, canWake: canWol, primary: {
                             if activeSessionForThisPeer { container.returnToActiveSession() }
-                            else if isOnline { requestAuthorizedAction(.enterDesktop(viewOnly: false), for: device) }
+                            else if reachable { requestAuthorizedAction(.enterDesktop(viewOnly: false), for: device) }
                             else if canWol { triggerWakeOnLan(for: device) }
                         }, secondary: {
                             if activeSessionForThisPeer { Task { await container.exitActiveSession() } }
-                            else if isOnline { requestAuthorizedAction(.enterDesktop(viewOnly: true), for: device) }
+                            else if reachable { requestAuthorizedAction(.enterDesktop(viewOnly: true), for: device) }
                             else { prepareWolSheet(for: device) }
                         })
-                        DeviceToolCards(online: isOnline,
+                        DeviceToolCards(online: reachable,
                             files: { requestAuthorizedAction(.openTool(.fileTransfer), for: device) },
                             terminal: { requestAuthorizedAction(.openTool(.terminal), for: device) },
                             ports: { requestAuthorizedAction(.openTool(.portForward), for: device) },
@@ -125,12 +125,12 @@ public struct DeviceDetailView: View {
                         )
 
                         QuickLaunchGridSection(
-                            device: device,
+                            device: device, reachable: reachable,
                             appsState: consoleStore.appsState(for: device.deviceId),
                             columns: gridColumns,
-                            autoRefreshOnAppear: consoleStore.deviceAuthorization.credential(for: device, activeSession: activeSessionForThisPeer) != nil,
+                            autoRefreshOnAppear: consoleStore.deviceAuthorization.credential(for: device, activeSession: activeSessionForThisPeer && container.sessionStore.activeSessionHandle != nil) != nil,
                             onRefreshApps: {
-                                guard isOnline else {
+                                guard reachable else {
                                     container.showToast("「\(device.name)」当前离线，上线后即可同步应用列表", style: .warning)
                                     return
                                 }
@@ -140,7 +140,7 @@ public struct DeviceDetailView: View {
                                 )
                             },
                             onLaunchApp: { app in
-                                guard isOnline else {
+                                guard reachable else {
                                     container.showToast("「\(device.name)」当前离线，无法启动「\(app.name)」", style: .warning)
                                     return
                                 }
@@ -170,7 +170,7 @@ public struct DeviceDetailView: View {
                 }
             }
         }
-        .background(colors.sidebar.ignoresSafeArea())
+        .background(colors.surfaceSubtle.ignoresSafeArea())
         .sheet(isPresented: $showMoreSheet, onDismiss: {
             guard let pending = pendingSheetAfterMoreDismiss else { return }
             pendingSheetAfterMoreDismiss = nil
@@ -183,7 +183,7 @@ public struct DeviceDetailView: View {
             }
         }) {
             DeviceMoreActionsSheet(
-                device: device,
+                device: device, reachable: reachable,
                 onDismiss: { showMoreSheet = false },
                 onLockRemoteDesktop: {
                     showMoreSheet = false
@@ -384,6 +384,7 @@ public struct DeviceDetailView: View {
         .padding(.trailing, 8)
         .frame(height: CGFloat(metrics.topBarHeight))
         .background(colors.sidebar)
+        .overlay(alignment: .bottom) { Rectangle().fill(colors.border).frame(height: 1) }
     }
 
     // MARK: - 异常回退与状态动作辅助
@@ -399,11 +400,11 @@ public struct DeviceDetailView: View {
             .frame(width: 180)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(colors.sidebar.ignoresSafeArea())
+        .background(colors.surfaceSubtle.ignoresSafeArea())
     }
 
     private func requireOnline(device: DeviceItem, feature: String, action: () -> Void) {
-        if device.status.isOnline {
+        if device.reachable(activeSession: container.hasReusableActiveSession(for: device)) {
             action()
         } else {
             container.showToast("「\(device.name)」当前离线，无法打开\(feature)", style: .warning)
@@ -430,11 +431,11 @@ public struct DeviceDetailView: View {
         afterSheetDismiss: Bool = false
     ) {
         guard let target = currentDevice, DeviceCredentialKey(target) == DeviceCredentialKey(device) else { return }
-        guard target.status.isOnline else {
+        guard target.reachable(activeSession: container.hasReusableActiveSession(for: target)) else {
             container.showToast("「\(target.name)」当前离线，需要设备在线", style: .warning)
             return
         }
-        if let credential = consoleStore.deviceAuthorization.credential(for: target, activeSession: container.hasReusableActiveSession(for: target)) {
+        if let credential = consoleStore.deviceAuthorization.credential(for: target, activeSession: container.hasReusableActiveSession(for: target) && container.sessionStore.activeSessionHandle != nil) {
             executeAuthorizedAction(action, on: target, credential: credential)
             return
         }
@@ -463,8 +464,9 @@ public struct DeviceDetailView: View {
             case .powerAction(let powerKind):
                 _ = await container.sendDevicePowerAction(device: device, action: powerKind, credential: credential)
             case .refreshApps:
-                let handle = container.hasReusableActiveSession(for: device) ? container.sessionStore.activeSessionHandle : nil
-                await consoleStore.refreshRemoteApps(for: device, credential: credential, activeSessionHandle: handle)
+                let active = container.hasReusableActiveSession(for: device)
+                let handle = active ? container.sessionStore.activeSessionHandle : nil
+                await consoleStore.refreshRemoteApps(for: device, credential: credential, activeSessionHandle: handle, activeSessionForThisPeer: active)
             }
         }
     }

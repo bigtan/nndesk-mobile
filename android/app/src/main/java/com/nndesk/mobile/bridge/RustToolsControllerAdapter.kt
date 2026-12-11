@@ -28,6 +28,7 @@ internal class RustTerminalControllerAdapter(
     private val runtime: MobileCoreRuntime,
     private val target: MobileToolTarget,
     peerName: String,
+    private val onConnectionFailure: (Throwable) -> Unit = {},
     private val clipboardBridge: ClipboardBridge,
 ) : TerminalController, MobileTerminalListener {
 
@@ -68,6 +69,7 @@ internal class RustTerminalControllerAdapter(
                 }
                 _state.update { it.copy(connecting = false, errorMessage = null) }
             }.onFailure { err ->
+                onConnectionFailure(err)
                 _state.update {
                     it.copy(connecting = false, errorMessage = readableError(err))
                 }

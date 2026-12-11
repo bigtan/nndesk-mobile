@@ -61,6 +61,10 @@ data class DeviceCardUi(
     val canWakeOnLan: Boolean
         get() = !macAddress.isNullOrBlank()
 
+    /** 已建立的本机链路优先于滞后的发现心跳。 */
+    fun reachable(activeSessionForThisPeer: Boolean): Boolean =
+        reachability == DeviceReachability.ONLINE || activeSessionForThisPeer
+
     /** 设备快照可能晚于断开通知，操作门禁只采用本机当前的会话端点。 */
     fun ownsSession(activeEndpoint: String?): Boolean =
         !activeEndpoint.isNullOrBlank() && activeEndpoint.equals(endpointId, ignoreCase = true)

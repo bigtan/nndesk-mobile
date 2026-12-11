@@ -328,11 +328,13 @@ final class StoresAndRustBridgeTests: XCTestCase {
 
         // 快速启动：建连失败时必须留在详情页且不发起 launchRemoteApp
         container.openDeviceDetail(deviceId: untrustedDev.deviceId)
+        container.consoleStore.deviceAuthorization.remember("847 291", for: untrustedDev)
         mockBackend.failNextSessionConnectError = "验证码错误"
         let app = RemoteAppItem(name: "Blender", executablePath: "C:\\Blender\\blender.exe")
         await container.launchQuickAppAndEnterSession(app, on: untrustedDev, credential: "847 291")
         XCTAssertEqual(container.activeRoute, .deviceDetail(deviceId: untrustedDev.deviceId))
         XCTAssertNil(mockBackend.lastLaunchedApp)
+        XCTAssertNil(container.consoleStore.deviceAuthorization.credential(for: untrustedDev, activeSession: false))
 
         // 快速启动：建连成功时复用同一会话 activeSessionHandle 单连接启动并弹出成功 Toast
         mockBackend.failNextSessionConnectError = nil

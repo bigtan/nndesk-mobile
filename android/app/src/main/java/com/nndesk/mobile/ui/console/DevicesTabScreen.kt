@@ -89,6 +89,7 @@ fun DevicesTabScreen(
         items(items = state.devices, key = { it.deviceId }) { device ->
             DeviceSummaryCard(
                 device = device,
+                active = device.ownsSession(state.activeSessionEndpointId),
                 onClick = { onSelectDevice(device) },
             )
         }
@@ -109,16 +110,17 @@ fun DevicesTabScreen(
 }
 
 /**
- * 单台受控电脑列表卡片：点击整卡进入独立设备详情视图（预览卡 + 四格动作条 + 快速启动应用网格）。
+ * 单台受控电脑列表卡片：点击整卡进入独立设备详情视图（指挥卡 + 快捷工具 + 常用应用网格）。
  */
 @Composable
 private fun DeviceSummaryCard(
     device: DeviceCardUi,
+    active: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = NnDeskTheme.colors
     val shapes = NnDeskTheme.shapes
-    val isOnline = device.reachability == DeviceReachability.ONLINE
+    val isOnline = device.reachable(active)
 
     Row(
         modifier = Modifier
@@ -128,7 +130,7 @@ private fun DeviceSummaryCard(
             .background(colors.surface)
             .border(
                 width = 1.dp,
-                color = if (device.activeSessionOpen) colors.accent else colors.border,
+                color = if (active) colors.accent else colors.border,
                 shape = shapes.card,
             )
             .clickable(role = Role.Button, onClick = onClick)
@@ -168,18 +170,18 @@ private fun DeviceSummaryCard(
             Spacer(modifier = Modifier.height(3.dp))
 
             val metaText = when {
-                device.activeSessionOpen -> "远控会话进行中 · 点击管理或进入"
+                active -> "远控会话进行中 · 点击管理或进入"
                 !device.lanAddress.isNullOrBlank() -> formatDeviceAddressLabel(device.lanAddress.orEmpty())
                 else -> device.shortEndpointLabel()
             }
             Text(
                 text = metaText,
-                style = if (device.activeSessionOpen) {
+                style = if (active) {
                     NnDeskTheme.typography.xs
                 } else {
                     NnDeskTheme.typography.monoXs
                 },
-                color = if (device.activeSessionOpen) colors.accent else colors.subtle,
+                color = if (active) colors.accent else colors.subtle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -188,7 +190,7 @@ private fun DeviceSummaryCard(
         Spacer(modifier = Modifier.width(8.dp))
 
         StatusPill(
-            reachability = device.reachability,
+            reachability = if (isOnline) DeviceReachability.ONLINE else device.reachability,
             offlineDetail = formatOfflineRelative(device.lastSeenEpochSecs),
         )
 
@@ -259,7 +261,7 @@ private fun EmptyDevicesBalancedView(
                             color = colors.foreground,
                         )
                         Text(
-                            text = "同账号免密直连 · 快速启动应用 · 文件互传与终端",
+                            text = "同账号免密直连 · 常用应用 · 文件互传与终端",
                             style = NnDeskTheme.typography.xs,
                             color = colors.muted,
                             modifier = Modifier.padding(top = 2.dp),

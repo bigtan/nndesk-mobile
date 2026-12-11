@@ -54,9 +54,9 @@ interface MobileRuntimeBackend {
         onSessionActiveChanged: (active: Boolean, peerName: String?, micActive: Boolean) -> Unit,
     ): RemoteSessionController
     fun activeSessionController(): RemoteSessionController?
-    fun openTerminal(endpointOrTicket: String, peerName: String, pinOrPassword: String): TerminalController
-    fun openFileTransfer(endpointOrTicket: String, peerName: String, pinOrPassword: String): FileTransferController
-    fun openPortForward(endpointOrTicket: String, peerName: String, pinOrPassword: String): PortForwardController
+    fun openTerminal(endpointOrTicket: String, peerName: String, pinOrPassword: String, deviceId: String?): TerminalController
+    fun openFileTransfer(endpointOrTicket: String, peerName: String, pinOrPassword: String, deviceId: String?): FileTransferController
+    fun openPortForward(endpointOrTicket: String, peerName: String, pinOrPassword: String, deviceId: String?): PortForwardController
     fun refreshRemoteApps(device: DeviceCardUi, pinOrPassword: String = "")
     fun runLocalLinkDiagnosis()
     fun disconnectAllSessions(reason: String)
@@ -76,6 +76,7 @@ class AndroidConsoleBridge(
     private val safUriBridge: SafUriFileBridge,
     backendOverride: MobileRuntimeBackend? = null,
 ) : ConsoleBridge {
+    override val deviceCredentials = DeviceCredentialCache()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val localStore = MobileLocalStore(appContext)
@@ -136,6 +137,7 @@ class AndroidConsoleBridge(
                     keystoreProvider = keyProvider,
                     clipboardBridge = clipboardBridge,
                     safUriBridge = safUriBridge,
+                    deviceCredentials = deviceCredentials,
                 )
                 lastInitFailure = null
                 attachReadyBackend(created)
@@ -174,6 +176,11 @@ class AndroidConsoleBridge(
         backendCollectJob?.cancel()
         backendCollectJob = scope.launch {
             readyBackend.state.collect { backendSnapshot ->
+                val prior = _state.value.account
+                val account = backendSnapshot.account
+                if (prior.loggedIn != account.loggedIn || prior.username != account.username || prior.serverUrl != account.serverUrl) {
+                    deviceCredentials.retain(emptyList())
+                } else deviceCredentials.retain(backendSnapshot.devices + backendSnapshot.lanPeers)
                 _state.update { cur ->
                     val mergedApps = mergeCustomAndBackendApps(backendSnapshot.deviceApps, customAppsCache.value)
                     val wasInitBanner = cur.bannerMessage?.startsWith("内核初始化失败") == true ||
@@ -327,8 +334,8 @@ class AndroidConsoleBridge(
 
     override fun activeSessionController(): RemoteSessionController? = backendRef?.activeSessionController()
 
-    override fun openTerminal(endpointOrTicket: String, peerName: String, pinOrPassword: String): TerminalController =
-        backendRef?.openTerminal(endpointOrTicket, peerName, pinOrPassword) ?: run {
+    override fun openTerminal(endpointOrTicket: String, peerName: String, pinOrPassword: String, deviceId: String?): TerminalController =
+        backendRef?.openTerminal(endpointOrTicket, peerName, pinOrPassword, deviceId) ?: run {
             ensureBackendInitializedAsync()
             val msg = unavailableBackendMessage()
             unreadyControllerProxy(
@@ -336,8 +343,8 @@ class AndroidConsoleBridge(
             )
         }
 
-    override fun openFileTransfer(endpointOrTicket: String, peerName: String, pinOrPassword: String): FileTransferController =
-        backendRef?.openFileTransfer(endpointOrTicket, peerName, pinOrPassword) ?: run {
+    override fun openFileTransfer(endpointOrTicket: String, peerName: String, pinOrPassword: String, deviceId: String?): FileTransferController =
+        backendRef?.openFileTransfer(endpointOrTicket, peerName, pinOrPassword, deviceId) ?: run {
             ensureBackendInitializedAsync()
             val msg = unavailableBackendMessage()
             unreadyControllerProxy(
@@ -345,8 +352,8 @@ class AndroidConsoleBridge(
             )
         }
 
-    override fun openPortForward(endpointOrTicket: String, peerName: String, pinOrPassword: String): PortForwardController =
-        backendRef?.openPortForward(endpointOrTicket, peerName, pinOrPassword) ?: run {
+    override fun openPortForward(endpointOrTicket: String, peerName: String, pinOrPassword: String, deviceId: String?): PortForwardController =
+        backendRef?.openPortForward(endpointOrTicket, peerName, pinOrPassword, deviceId) ?: run {
             ensureBackendInitializedAsync()
             val msg = unavailableBackendMessage()
             unreadyControllerProxy(

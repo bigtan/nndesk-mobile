@@ -63,7 +63,7 @@ private sealed interface QuickLaunchGridSlot {
 @Composable
 internal fun QuickLaunchAppsSection(
     endpointId: String,
-    isOnline: Boolean,
+    reachable: Boolean,
     columns: Int,
     section: DeviceAppsSectionUi,
     onRefreshApps: () -> Unit,
@@ -85,11 +85,11 @@ internal fun QuickLaunchAppsSection(
 
     val normalizedEndpoint = endpointId.trim().lowercase()
     var sawOffline by remember(endpointId) { mutableStateOf(false) }
-    LaunchedEffect(normalizedEndpoint, isOnline, autoRefreshOnAppear, section.loading) {
-        if (!isOnline) sawOffline = true
+    LaunchedEffect(normalizedEndpoint, reachable, autoRefreshOnAppear, section.loading) {
+        if (!reachable) sawOffline = true
         if (
             autoRefreshOnAppear &&
-            isOnline &&
+            reachable &&
             normalizedEndpoint.isNotEmpty() &&
             section.needsAutomaticRefresh(sawOffline)
         ) {
@@ -221,8 +221,9 @@ internal fun QuickLaunchAppsSection(
         }
 
         val hint = when {
-            !isOnline -> "设备离线，可管理自定义路径"
+            !reachable -> "设备离线，可管理自定义路径"
             !section.errorMessage.isNullOrBlank() -> "${section.errorMessage} · 点击刷新应用重试"
+            mergedApps.isEmpty() && !section.loading && !autoRefreshOnAppear && !section.hasLoadedOnce -> "点击「刷新应用」验证后加载电脑应用"
             mergedApps.isEmpty() && section.hasLoadedOnce -> "未发现应用"
             else -> null
         }
@@ -280,7 +281,7 @@ internal fun QuickLaunchAppsSection(
                         when (slot) {
                             is QuickLaunchGridSlot.App -> QuickLaunchAppTile(
                                 app = slot.item,
-                                dimmed = !isOnline,
+                                dimmed = !reachable,
                                 onClick = { onLaunchApp(slot.item) },
                                 onLongClick = if (slot.item.isCustom) {
                                     { pendingDeleteCustom = slot.item }

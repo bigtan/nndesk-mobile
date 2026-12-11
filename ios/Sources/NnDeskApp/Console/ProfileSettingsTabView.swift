@@ -327,7 +327,7 @@ public struct ProfileSettingsTabView: View {
 
             PreferenceToggleRow(
                 title: "进入远控自动横屏",
-                subtitle: "进入桌面自动旋转横屏全画幅，退出恢复竖屏",
+                subtitle: "连接桌面后自动旋转横屏全画幅，退出恢复竖屏",
                 isOn: Binding(
                     get: { store.settings.defaultLandscape },
                     set: { val in store.updateSettings { $0.defaultLandscape = val } }

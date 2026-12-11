@@ -265,7 +265,7 @@ public final class AppContainer {
         }
         let req = makeDeviceConnectRequest(for: device, viewOnly: viewOnly, credential: credential)
         activeRoute = .remoteSession
-        let ok = await sessionStore.connect(req)
+        let ok = await sessionStore.connect(req, onConnectionFailure: credentialFailure(for: device, submitted: credential))
         if !ok {
             showToast(sessionStore.snapshot.lastError ?? "建立远程连接失败", style: .error)
         }
@@ -289,7 +289,7 @@ public final class AppContainer {
             }
             consoleStore.setQuickAppLaunching(deviceId: device.deviceId, appKey: app.stableKey)
             let req = makeDeviceConnectRequest(for: device, viewOnly: false, credential: credential)
-            let ok = await sessionStore.connect(req)
+            let ok = await sessionStore.connect(req, onConnectionFailure: credentialFailure(for: device, submitted: credential))
             if !ok {
                 consoleStore.setQuickAppLaunching(deviceId: device.deviceId, appKey: nil)
                 showToast(sessionStore.snapshot.lastError ?? "建立远程连接失败", style: .error)
@@ -346,6 +346,11 @@ public final class AppContainer {
         }
     }
 
+    /// 捕获原始设备与提交值，延迟回调只能撤销该目标当前仍在使用的凭据。
+    private func credentialFailure(for device: DeviceItem, submitted: String) -> @MainActor @Sendable (any Error) -> Void {
+        { [weak self] error in self?.consoleStore.deviceAuthorization.reject(error, submitted: submitted, for: device) }
+    }
+
     public func returnToActiveSession() {
         guard hasActiveSession else { return }
         activeRoute = .remoteSession
@@ -368,14 +373,15 @@ public final class AppContainer {
     public func openStandaloneTool(_ kind: StandaloneToolKind, for device: DeviceItem, credential: String = "") async {
         let reuseHandle = reusableSessionHandle(for: device)
         let target = ToolLaunchTarget.fromDevice(device, activeSessionHandle: reuseHandle, credential: credential)
+        let failed = credentialFailure(for: device, submitted: credential)
         activeRoute = .standaloneTool(kind: kind, target: target)
         switch kind {
         case .terminal:
-            await terminalStore.open(target: target)
+            await terminalStore.open(target: target, onConnectionFailure: failed)
         case .fileTransfer:
-            await fileTransferStore.open(target: target)
+            await fileTransferStore.open(target: target, onConnectionFailure: failed)
         case .portForward:
-            await portForwardStore.open(target: target)
+            await portForwardStore.open(target: target, onConnectionFailure: failed)
         }
     }
 

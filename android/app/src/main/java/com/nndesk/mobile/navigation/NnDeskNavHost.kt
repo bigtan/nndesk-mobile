@@ -114,23 +114,23 @@ fun NnDeskNavHost(
                         }
                     }
                 },
-                onNavigateToTerminal = { endpointOrTicket, peerName, pinOrPassword ->
+                onNavigateToTerminal = { endpointOrTicket, peerName, pinOrPassword, deviceId ->
                     standaloneTerminalController?.close()
-                    standaloneTerminalController = bridge.openTerminal(endpointOrTicket, peerName, pinOrPassword)
+                    standaloneTerminalController = bridge.openTerminal(endpointOrTicket, peerName, pinOrPassword, deviceId)
                     navController.navigate(NnDeskRoutes.STANDALONE_TERMINAL) {
                         launchSingleTop = true
                     }
                 },
-                onNavigateToFileTransfer = { endpointOrTicket, peerName, pinOrPassword ->
+                onNavigateToFileTransfer = { endpointOrTicket, peerName, pinOrPassword, deviceId ->
                     standaloneTransferController?.close()
-                    standaloneTransferController = bridge.openFileTransfer(endpointOrTicket, peerName, pinOrPassword)
+                    standaloneTransferController = bridge.openFileTransfer(endpointOrTicket, peerName, pinOrPassword, deviceId)
                     navController.navigate(NnDeskRoutes.STANDALONE_TRANSFER) {
                         launchSingleTop = true
                     }
                 },
-                onNavigateToPortForward = { endpointOrTicket, peerName, pinOrPassword ->
+                onNavigateToPortForward = { endpointOrTicket, peerName, pinOrPassword, deviceId ->
                     standalonePortForwardController?.close()
-                    standalonePortForwardController = bridge.openPortForward(endpointOrTicket, peerName, pinOrPassword)
+                    standalonePortForwardController = bridge.openPortForward(endpointOrTicket, peerName, pinOrPassword, deviceId)
                     navController.navigate(NnDeskRoutes.STANDALONE_PORT_FORWARD) {
                         launchSingleTop = true
                     }

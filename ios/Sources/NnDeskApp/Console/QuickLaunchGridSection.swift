@@ -9,6 +9,7 @@ public struct QuickLaunchGridSection: View {
     @Environment(\.nnDeskColors) private var colors
     @Environment(\.nnDeskMotion) private var motion
 
+    public let reachable: Bool
     public let device: DeviceItem
     public let appsState: DeviceAppsState
     public let columns: Int
@@ -26,6 +27,7 @@ public struct QuickLaunchGridSection: View {
 
     public init(
         device: DeviceItem,
+        reachable: Bool,
         appsState: DeviceAppsState,
         columns: Int,
         autoRefreshOnAppear: Bool = true,
@@ -34,6 +36,7 @@ public struct QuickLaunchGridSection: View {
         onAddCustomApp: @escaping (RemoteAppItem) -> Void,
         onRemoveCustomApp: @escaping (RemoteAppItem) -> Void
     ) {
+        self.reachable = reachable
         self.device = device
         self.appsState = appsState
         self.columns = columns
@@ -56,9 +59,7 @@ public struct QuickLaunchGridSection: View {
         }
     }
 
-    private var isOnline: Bool {
-        device.status.isOnline
-    }
+
 
     private var safeColumns: Int {
         min(max(columns, 2), 3)
@@ -118,9 +119,9 @@ public struct QuickLaunchGridSection: View {
         .animation(motion.motionAllowed ? .easeInOut(duration: 0.14) : nil, value: mergedApps.count >= 8)
         .onChange(of: device.deviceId) { resetDeviceState() }
         .onChange(of: device.endpointId) { resetDeviceState() }
-        .task(id: "\(device.deviceId)-\(device.endpointId)-\(isOnline)-\(autoRefreshOnAppear)-\(appsState.loading)") {
-            if !isOnline { sawOffline = true }
-            if autoRefreshOnAppear && isOnline && appsState.needsAutomaticRefresh(reconnected: sawOffline) {
+        .task(id: "\(device.deviceId)-\(device.endpointId)-\(reachable)-\(autoRefreshOnAppear)-\(appsState.loading)") {
+            if !reachable { sawOffline = true }
+            if autoRefreshOnAppear && reachable && appsState.needsAutomaticRefresh(reconnected: sawOffline) {
                 sawOffline = false
                 onRefreshApps()
             }
@@ -229,8 +230,9 @@ public struct QuickLaunchGridSection: View {
     }
 
     private var statusHint: String? {
-        if !isOnline { return "设备离线，可管理自定义路径" }
+        if !reachable { return "设备离线，可管理自定义路径" }
         if let error = appsState.errorMessage { return "\(error) · 点击刷新应用重试" }
+        if mergedApps.isEmpty && !appsState.loading && !autoRefreshOnAppear && !appsState.hasLoadedOnce { return "点击「刷新应用」验证后加载电脑应用" }
         if mergedApps.isEmpty && appsState.hasLoadedOnce { return "未发现应用" }
         return nil
     }
@@ -279,13 +281,13 @@ public struct QuickLaunchGridSection: View {
                 .frame(width: 32, height: 32)
                 .background(iconColors.background, in: shape)
                 .overlay(alignment: .topTrailing) {
-                    if item.isRunning && isOnline { Circle().fill(colors.successDot).frame(width: 8, height: 8)
+                    if item.isRunning && reachable { Circle().fill(colors.successDot).frame(width: 8, height: 8)
                         .overlay(Circle().strokeBorder(colors.surface, lineWidth: 1)).accessibilityLabel("运行中") }
                 }
                 Text(item.name).font(.subheadline).foregroundStyle(colors.foreground).lineLimit(2)
                 Spacer(minLength: 0)
             }
-            .opacity(isOnline ? 1 : 0.56)
+            .opacity(reachable ? 1 : 0.56)
             .padding(.horizontal, 9).frame(maxWidth: .infinity, minHeight: 52)
             .background(colors.surface, in: shape)
             .overlay(shape.strokeBorder(colors.border, lineWidth: 1)).contentShape(Rectangle())
@@ -295,7 +297,7 @@ public struct QuickLaunchGridSection: View {
             Button {
                 onLaunchApp(item)
             } label: {
-                Label(item.isRunning ? "切至前台并进入桌面" : "启动并进入桌面", systemImage: "play.fill")
+                Label(item.isRunning ? "切至前台并连接桌面" : "启动并连接桌面", systemImage: "play.fill")
             }
 
             if let firstWindow = item.windowTitles.first, !firstWindow.isEmpty {
