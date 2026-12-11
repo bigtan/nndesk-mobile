@@ -2175,7 +2175,7 @@ dependencies = [
 
 [[package]]
 name = "nndesk-application"
-version = "0.1.12"
+version = "0.1.17"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "nndesk-domain"
-version = "0.1.12"
+version = "0.1.17"
 dependencies = [
  "chrono",
  "serde",
@@ -2203,7 +2203,7 @@ dependencies = [
 
 [[package]]
 name = "nndesk-infrastructure"
-version = "0.1.12"
+version = "0.1.17"
 dependencies = [
  "argon2",
  "async-trait",
@@ -2229,7 +2229,7 @@ dependencies = [
 
 [[package]]
 name = "nndesk-media"
-version = "0.1.12"
+version = "0.1.17"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2246,7 +2246,7 @@ dependencies = [
 
 [[package]]
 name = "nndesk-mobile-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2287,7 +2287,7 @@ dependencies = [
 
 [[package]]
 name = "nndesk-protocol"
-version = "0.1.12"
+version = "0.1.17"
 dependencies = [
  "blake3",
  "nndesk-domain",
@@ -2299,7 +2299,7 @@ dependencies = [
 
 [[package]]
 name = "nndesk-transport"
-version = "0.1.12"
+version = "0.1.17"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2328,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "nndesk-uniffi-bindgen"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "uniffi",
 ]
